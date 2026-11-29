@@ -30,7 +30,8 @@ CLAUDE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
 SESSION_ID = re.compile(r"[0-9A-Za-z-]{8,64}\Z")
 TERMINAL_ID = re.compile(r"[0-9a-f]{32}\Z")
 ORIGIN_FIELDS = {"source": 40, "initiator": 16, "initiatorEvidence": 40, "originator": 80, "entrypoint": 40,
-                 "executionMode": 40, "parentSessionId": 128, "agentRole": 80}
+                 "executionMode": 40, "parentSessionId": 128, "agentRole": 80,
+                 "botOrigin": 5, "botOriginEvidence": 40}
 DISPLAY_FIELDS = {"title": 240, "account": 160, "hostLabel": 160}
 # "run_ended": the board's idle sweep ended a terminal running its own CLI ("run_released"), so
 # the native process ended with it; "connection" only ever closed the board's terminal or view.
@@ -152,7 +153,8 @@ def _record(value):
         if key in value:
             _text(value[key], limit)
     presentation = value.get("presentation", {})
-    if not isinstance(presentation, dict) or set(presentation) - ORIGIN_FIELDS.keys():
+    if (not isinstance(presentation, dict) or set(presentation) - ORIGIN_FIELDS.keys()
+            or presentation.get("botOrigin", "slack") != "slack"):
         raise RecoveryError()
     for key, text in presentation.items():
         _text(text, ORIGIN_FIELDS[key])
@@ -330,6 +332,8 @@ class RecoverySessions:
         presentation = {}
         for key, limit in ORIGIN_FIELDS.items():
             value = source.get(key)
+            if key == "botOrigin" and value != "slack":
+                continue
             if isinstance(value, str) and value:
                 try:
                     presentation[key] = _text(value, limit)
@@ -370,6 +374,12 @@ class RecoverySessions:
                 stamps.pop("openedAt", None)
             elif "openedAt" not in stamps and "updatedAt" in stamps:
                 stamps["openedAt"] = stamps["updatedAt"]
+        prior_presentation = prior.get("presentation", {}) if prior else {}
+        if prior_presentation.get("botOrigin") == "slack" and "presentation" in display:
+            # A later observation with partial metadata cannot erase known bot ownership.
+            for key in ("botOrigin", "botOriginEvidence"):
+                if key in prior_presentation:
+                    display["presentation"].setdefault(key, prior_presentation[key])
         row = {**(prior or {}), "source": native, **display, **stamps, "provenance": origin}
         if "openedAt" not in row:
             row["openedAt"] = int(time.time())
@@ -526,7 +536,7 @@ class RetainedSessions:
     def _decode(stored):
         return _record(json.loads(stored))
 
-    def _find(self, db, identity):
+    def _find(self, db, identity, *, require_unambiguous=False):
         if "sessionId" in identity or identity["agent"] == "codex":
             rows = db.execute("SELECT locator, value FROM sessions WHERE locator=?", (_key(identity),))
         else:
@@ -535,12 +545,14 @@ class RetainedSessions:
         matches = [(key, self._decode(value)) for key, value in rows]
         if len(matches) == 1 and RecoverySessions._matches(matches[0][1], identity):
             return matches[0]
+        if matches and require_unambiguous:
+            raise RecoveryError()
         return None, None
 
-    def get(self, ref):
+    def get(self, ref, *, require_unambiguous=False):
         identity = _identity(ref)
         with self._database() as db:
-            return self._find(db, identity)[1]
+            return self._find(db, identity, require_unambiguous=require_unambiguous)[1]
 
     def visible_for_sources(self, sources):
         """Indexed exact matches for the bounded display-mark store."""

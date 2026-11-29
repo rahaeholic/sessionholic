@@ -18,7 +18,7 @@ import native_chat
 import server
 from events import chat_ref, watch_key
 from push import PushService
-from session_recovery import RetainedSessions, RecoverySessions
+from session_recovery import RecoveryError, RetainedSessions, RecoverySessions
 
 
 HOST = {'name': 'fixture-local', 'label': 'Fixture', 'local': True}
@@ -455,6 +455,83 @@ class RecoveryHttpTest(unittest.TestCase):
         self.assertEqual((rows[observed['id']]['initiator'], rows[observed['id']]['initiatorEvidence']),
                          ('human', 'explicit'))
         self.assert_no_execution()
+
+    def test_slack_origin_blocks_direct_operations_after_leaving_collection(self):
+        envelope = '[슬랙 요청]\n- 요청자: 예제\n- 작업 번호: 12\n[처리 원칙] 봇 정책\n[요청]\n합성 요청'
+        observed = collector.codex_row(
+            {**self.native, 'source': 'exec', 'first_user_message': envelope},
+            '.codex', None, 'Fixture', set(), [])
+        self.assertEqual(observed.get('botOriginEvidence'), 'request_envelope')
+        self.board.runner = lambda *_: {'codex': [observed], 'claude': []}
+        self.board.poll(HOST)
+        self.assertIsNone(self.flow.bot_request(self.ref))
+        with self.assertRaises(ValueError) as listed:
+            self.flow.ensure_direct_session(self.ref)
+        self.assertIn('원래 봇에서 이어가 주세요.', str(listed.exception))
+
+        # Collection can temporarily omit the first message. The existing
+        # listed guard uses the current row, while retention must keep the proof.
+        partial = {key: value for key, value in observed.items() if not key.startswith('botOrigin')}
+        self.board.runner = lambda *_: {'codex': [partial], 'claude': []}
+        self.board.poll(HOST)
+        self.flow.ensure_direct_session(self.ref)
+
+        self.board.runner = lambda *_: {'codex': [], 'claude': []}
+        self.board.poll(HOST)
+        with self.assertRaises(ValueError):
+            self.board.source(self.ref)
+        source = self.flow.resolve_source(self.ref, verify=True)
+        self.assertTrue(source['recoverySource'])
+
+        with self.subTest(path='direct guard'):
+            with self.assertRaises(ValueError) as retained:
+                self.flow.ensure_direct_session(source)
+            self.assertEqual(str(retained.exception), str(listed.exception))
+        requests = (
+            ('/api/chat/send', {'source': self.ref, 'requestId': 'retained-bot-send', 'text': '합성 입력'}),
+            ('/api/chat/connect', {'source': self.ref, 'requestId': 'retained-bot-connect'}),
+            ('/api/plan', {'source': self.ref, 'target': {
+                'host': HOST['name'], 'agent': 'codex', 'account': 'codex:.codex'}}),
+            (f"/api/terminal/{'a' * 32}/input", {'requestId': 'retained-bot-input', 'text': '합성 입력'}),
+        )
+        with patch.object(self.httpd.chat, 'rpc', return_value={'delivery': 'confirmed'}) as dispatch:
+            for path, body in requests:
+                with self.subTest(path=path):
+                    code, result = self.request('POST', path, body)
+                    self.assertEqual((code, result.get('error')), (400, str(listed.exception)))
+            dispatch.assert_not_called()
+        self.assert_no_execution()
+        with self.subTest(path='retained display'):
+            row = next(row for row in self.snapshot()['recoverySessions'] if row['id'] == SID)
+            self.assertEqual(row.get('botOriginEvidence'), 'request_envelope')
+            self.assertEqual(collector.session_category(row), 'bot')
+
+    def test_ordinary_retained_session_still_allows_direct_operations(self):
+        # A legacy locator has no origin fields. A collected ordinary row may
+        # carry presentation metadata without bot origin.
+        for presentation in ({}, {'source': 'cli', 'initiator': 'human'}):
+            with self.subTest(presentation=presentation):
+                self.flow.recoveries.remember({**self.native, **presentation})
+                record = self.flow.recoveries.get(self.ref)
+                self.assertNotIn('botOrigin', record.get('presentation', {}))
+                source = self.flow.resolve_source(self.ref, verify=True)
+                self.assertTrue(source['recoverySource'])
+                self.flow.ensure_direct_session(source)
+
+    def test_direct_operations_refuse_unreadable_retained_catalog(self):
+        with patch.object(self.flow.recoveries, 'get', side_effect=RecoveryError()):
+            with self.assertRaises(RecoveryError):
+                self.flow.ensure_direct_session(self.native)
+
+    def test_direct_operations_refuse_ambiguous_retained_identity(self):
+        worker = {'host': HOST['name'], 'agent': 'claude', 'id': 'fixture-worker',
+                  'cwd': str(self.project), 'kind': 'background'}
+        for session_id in (SID, '019aaaaa-0000-7000-8000-000000000002'):
+            self.flow.recoveries.remember({**worker, 'sessionId': session_id})
+        self.assertIsNone(self.flow.recoveries.get(worker))
+        with self.assertRaises(RecoveryError):
+            self.flow.ensure_direct_session(worker)
+        self.flow.ensure_direct_session({**worker, 'sessionId': SID})
 
     def test_pages_hold_old_released_and_listed_rows_with_bounded_work_and_display_marks(self):
         old = {**self.native, 'id': '019aaaaa-0000-7000-8000-000000000023', 'source': 'cli',
