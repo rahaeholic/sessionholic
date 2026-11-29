@@ -8681,6 +8681,7 @@ body.terminal-docked .detail-head > .chat-model-controls { grid-column: 1 / -1; 
 #woni-dialog .woni-message.assistant .woni-message-body { padding: 11px 15px; background: var(--bubble); }
 #woni-dialog [data-announcement="true"] .woni-message-body { border-color: var(--sep-strong); }
 #woni-dialog [data-announcement="true"] .woni-message-body > p:first-child { font-weight: 650; }
+#woni-dialog [data-announcement="true"] .woni-message-body a { color: var(--accent-strong); }
 #woni-dialog .woni-form { border-top: 0; padding-block-start: 6px; }
 #woni-dialog .woni-hint { color: var(--snippet); }
 #woni-dialog .woni-composer { border-color: var(--label-2); border-radius: 22px; }
