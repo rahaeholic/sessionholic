@@ -79,8 +79,13 @@ class ExactRecoveryTest(unittest.TestCase):
         with patch.object(self.flow.transfers, 'rpc', return_value={'source': fresh}), \
              patch.object(self.flow, 'resume_preview', return_value={'allowed': True}) as preview, \
              patch('server.shutil.which', return_value='/fixture/tmux'), patch('launch.build_launch', side_effect=build):
-            # Without resume an interactive Claude session is still not attached.
-            self.assertFalse(self.flow.plan({'source': ref, 'target': target})['allowed'])
+            # Kept and no longer listed, it reopens as itself like a kept Codex thread: the ended
+            # terminal's "이 세션 다시 열기" (no resume flag) and chat's resume_session alike.
+            plain = self.flow.plan({'source': ref, 'target': target})
+            self.assertEqual((plain['allowed'], plain['mode']), (True, 'resume'))
+            # Refused by its host (still running, ended by the board): not opened.
+            with patch.object(self.flow, 'resume_preview', return_value={'allowed': False, 'reason': '아직 실행 중입니다.'}):
+                self.assertFalse(self.flow.plan({'source': ref, 'target': target})['allowed'])
             plan = self.flow.plan({'source': ref, 'target': target, 'resume': True})
             self.assertTrue(plan['allowed'], plan)
             self.assertEqual(plan['mode'], 'resume')
@@ -96,6 +101,68 @@ class ExactRecoveryTest(unittest.TestCase):
              self.assertRaises(ValueError):
             self.flow.plan({'source': ref, 'target': {'host': 'local', 'agent': 'codex', 'account': PROFILE['id']},
                             'resume': True})
+
+    def test_chat_of_an_unlisted_claude_session_offers_resume_then_connects_and_sends_exactly(self):
+        """The reported case: the board's sweep ended the run, the session left `claude agents` and
+        the board's list, and chat resolves it from its kept record."""
+        sid = '019ccccc-0000-7000-8000-000000000004'
+        native = {'host': 'local', 'agent': 'claude', 'id': sid, 'home': None, 'cwd': SOURCE['cwd'],
+                  'kind': 'interactive', 'sessionId': sid}
+        self.terms.records = [{'id': 'b' * 32, 'nativeSource': native, 'mode': 'new-session', 'program': 'claude',
+                               'closed': True, 'alive': False, 'closedReason': 'released', 'linkConfidence': 'exact'}]
+        self.flow.capture_recoveries()
+        self.flow.profiles = lambda: [PROFILE, {'id': 'claude:default', 'agent': 'claude', 'home': '.claude',
+                                                'label': '기본', 'available': True}]
+        talk = chat.Chat(self.board, self.flow, self.temp.name)
+        ref = {key: native[key] for key in ('host', 'agent', 'id', 'home', 'cwd', 'kind', 'sessionId')}
+        listed, calls = {'now': False}, []
+        def rpc(host, op, args, timeout=None):
+            action = args.get('action') if op == 'chat' else None
+            calls.append(action or op)
+            if op == 'recover_session':
+                return {'source': {**native, 'phase': 'unknown', 'runtimeKnown': False}}
+            if op == 'resume_preview':
+                return {'allowed': not listed['now'], 'blockedByBoard': False}
+            if action == 'read':
+                if listed['now']:
+                    return {'phase': 'idle', 'runtimeKnown': True, 'cwd': SOURCE['cwd'], 'messages': [],
+                            'capabilities': {'canSend': False}}
+                return {'phase': 'closed', 'sessionNotListed': True, 'runtimeKnown': True, 'cwd': SOURCE['cwd'],
+                        'messages': [{'role': 'user', 'text': 'saved fixture'}], 'requiresNativeTerminal': True,
+                        'capabilities': {'canSend': False}}
+            if action == 'capabilities':
+                if not listed['now']:
+                    listed['now'] = calls.count('capabilities') >= 2  # registers a moment after it starts
+                    raise RuntimeError('정확한 원본 Claude 세션을 확인하지 못했습니다.')
+                return {'phase': 'idle', 'kind': 'interactive', 'cwd': SOURCE['cwd']}
+            raise AssertionError((op, action))
+        spec = {'argv': ['/fixture/claude', '--resume', sid], 'cwd': SOURCE['cwd'], 'env': {}, 'mode': 'resume'}
+        self.terms.paste = lambda tid, text, submit=True: calls.append(('paste', tid, text)) or {'ok': True}
+        self.terms.capture = lambda tid, **kwargs: '──────────\n❯ \n──────────'
+        self.terms.send_keys = lambda tid, keys: {'ok': True}
+        with patch.object(self.flow.transfers, 'rpc', side_effect=rpc), \
+             patch('server.shutil.which', return_value='/fixture/tmux'), patch('launch.build_launch', return_value=spec), \
+             patch.object(talk, '_settled', return_value=True), patch.object(talk, 'sleep', lambda s: None), \
+             patch.object(chat, 'SUBMIT_CHECK_SECONDS', 0), patch.object(talk, 'verify_clock', lambda: 0, create=True):
+            state = talk.state({'source': ref})
+            self.assertEqual(state['phase'], 'closed')
+            self.assertEqual(state['messages'][0]['text'], 'saved fixture')
+            self.assertEqual(state['recovery']['action'], 'resume_session')
+            self.assertEqual(state['capability']['action'], 'resume_session')
+            self.assertEqual(state['capability']['reason'], chat.CLAUDE_RELEASED)
+            self.assertEqual(state['route'], talk.watch_identity(talk.resolve(ref, allow_chat_source=True)))
+            connected = talk.connect({'source': ref, 'requestId': 'connect-0001'})
+            self.assertTrue(connected['connected'])
+            self.assertEqual(connected['source'], state['route'])
+            self.assertFalse([call for call in calls if isinstance(call, tuple)], 'connect never pastes')
+            opened = [row for row in self.terms.records if row.get('alive')]
+            self.assertEqual([(row['mode'], row['nativeSource']['sessionId']) for row in opened], [('resume', sid)])
+            try:
+                talk.send({'source': ref, 'requestId': 'request-0001', 'text': '이어서 해줘'})
+            except chat.SendRejected:
+                pass  # delivery verification reads a transcript this fixture does not keep
+        pastes = [call for call in calls if isinstance(call, tuple)]
+        self.assertEqual([(call[1], call[2]) for call in pastes], [(opened[0]['id'], '이어서 해줘')])
 
     def test_arbitrary_or_other_account_reference_never_calls_native(self):
         with patch.object(self.flow.transfers, 'rpc') as rpc:

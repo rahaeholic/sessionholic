@@ -2929,7 +2929,12 @@ class Workflow:
         windows = source_host.get("platform") == "windows"
         if (windows or host.get("platform") == "windows") and not same:
             raise ValueError(WINDOWS_READ_ONLY)
-        resume = payload.get("resume") is True or bool(source.get("recoverySource") and same and source["agent"] == "codex" and source_host.get("platform") != "windows")
+        # A kept (unlisted) session on its own Mac host reopens as itself; resume_preview refuses
+        # one still running. An interactive Claude one is unlisted once its process ended (a
+        # background one is attached as before).
+        resume = payload.get("resume") is True or bool(
+            source.get("recoverySource") and same and source_host.get("platform") != "windows"
+            and (source["agent"] == "codex" or source.get("kind") == "interactive"))
         # A Claude conversation whose process ended reopens on its own Mac host (launch resume_preview).
         if resume and (not same or (source["agent"] != "codex" and windows)):
             raise ValueError("같은 기기·계정의 세션만 다시 열 수 있습니다.")
