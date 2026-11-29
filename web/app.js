@@ -608,6 +608,7 @@ function syncCompactSessionLayout() {
   const shown = host?.setSessionLayout ? document.body.classList.contains("show-detail") : state.detailShown;
   const focused = !!(shown || state.terminalVisible);
   document.documentElement.setAttribute?.("data-compact-mobile", String(compact));
+  syncChatAttachInline($("chat-attach-inline"), $("chat-attach"), compact);
   setClass(document.body, "compact-session", compact && focused);
   if (!state.nativeDetailPending && host?.setSessionFocused &&
       (state.sessionFocusHost !== host || state.sessionFocus !== focused)) {
@@ -7271,8 +7272,7 @@ function buildChatComposer(s) {
     } else if (!attach.disabled) { beginNextDraft(); files.click(); }
   });
   attachInline.id = "chat-attach-inline";
-  attachInline.setAttribute("aria-label", compactSessionLayout() ? "입력 도구와 첨부" : "사진 또는 파일 첨부");
-  attachInline.title = "사진 또는 파일 첨부";
+  syncChatAttachInline(attachInline, attach);
   attachInline.addEventListener("pointerdown", (event) => event.preventDefault());
   const referenceInline = button("@", "chat-reference-inline", () => {
     if (editorCurrent()) openReferencePicker(s, entry, input);
@@ -7880,6 +7880,17 @@ function receiptNotice(entry) {
   if (["completed", "interrupted"].includes(status) && phase === "working") return "";
   return chatReceiptCopy(entry.receipt);
 }
+function syncChatAttachInline(attachInline, attach, compact = compactSessionLayout()) {
+  if (!attachInline || !attach) return;
+  const disabled = compact ? !state.authenticated : attach.disabled;
+  if (attachInline.disabled !== disabled) attachInline.disabled = disabled;
+  const label = compact ? "입력 도구와 첨부" : "사진 또는 파일 첨부";
+  if (attachInline.getAttribute?.("aria-label") !== label) {
+    attachInline.setAttribute("aria-label", label);
+    attachInline.title = label;
+  }
+}
+
 function updateChatComposer(entry, selected = selectedSession() || null, { deferResize = false } = {}) {
   persistChatDraft(entry);
   if (!currentChat(entry, selected) || $("chat-composer")?.dataset.source !== chatKey(entry.source)) return;
@@ -7924,7 +7935,7 @@ function updateChatComposer(entry, selected = selectedSession() || null, { defer
   input.setAttribute("aria-disabled", String(input.disabled || input.readOnly));
   $("chat-attach").disabled = offline || !chatAttachmentsSupported(entry, selected) || entry.sending || !!entry.uploads;
   $("chat-clipboard").disabled = $("chat-attach").disabled;
-  $("chat-attach-inline").disabled = compactSessionLayout() ? !state.authenticated : $("chat-attach").disabled;
+  syncChatAttachInline($("chat-attach-inline"), $("chat-attach"));
   // A word still composing does not lock it: the send commits it first (buildChatComposer).
   $("chat-send").disabled = blocked || (!entry.text.trim() && !entry.attachments.length);
   // A listening mic always stays pressable, so a locked input can still end it.

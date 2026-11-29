@@ -18433,6 +18433,63 @@ test('Android keystrokes within a draft keep the attachments mounted and save th
   assert.equal(attachments.children.length, 0);
 });
 
+test('Android tablet: the ＋ button opens input tools after narrowing during IME composition', () => {
+  const c = client(undefined, noChatTimers), { s, entry } = selectChat(c);
+  const { window: win, document: doc } = c.context;
+  c.context.navigator = { userAgent: 'Mozilla/5.0 Android 15', onLine: true };
+  c.context.screen = { width: 1280, height: 800 };
+  Object.assign(win, { innerWidth: 1280, innerHeight: 800 });
+  win.matchMedia = q => ({ matches: q === '(max-width: 700px)' && win.innerWidth <= 700 });
+  entry.data.capability.attachments = false;
+  wireTree(c, c.buildChatComposer(s));
+  c.updateChatComposer(entry);
+  const plus = c.get('chat-attach-inline'), input = c.get('chat-input');
+  assert.deepEqual([plus.disabled, plus.attributes['aria-label']], [true, '사진 또는 파일 첨부']);
+  doc.activeElement = input;
+  input.events.compositionstart();
+  input.value = '한글 ㅈ';
+  input.selectionStart = input.selectionEnd = 4;
+
+  win.innerWidth = 650;
+  c.updateViewport();
+
+  assert.deepEqual([plus.disabled, plus.attributes['aria-label']], [false, '입력 도구와 첨부']);
+  assert.equal(c.get('chat-input'), input);
+  assert.equal(doc.activeElement, input);
+  assert.equal(entry.composing, true);
+  assert.deepEqual([input.value, input.selectionStart, input.selectionEnd], ['한글 ㅈ', 4, 4]);
+  plus.events.click();
+  assert.equal(c.get('action-sheet').open, true);
+  assert.equal(c.get('action-title').textContent, '입력 도구');
+  assert.equal(c.get('action-list').children.find(item => item.textContent === '첨부').disabled, true);
+});
+
+test('Android tablet: the ＋ button follows attachment availability after widening during dictation', () => {
+  const { c, recognitions, FakeRecognition, result } = dictationClient();
+  const { s, entry } = selectChat(c), win = c.context.window;
+  c.context.webkitSpeechRecognition = FakeRecognition;
+  c.context.navigator = { userAgent: 'Mozilla/5.0 Android 15', onLine: true };
+  c.context.screen = { width: 1280, height: 800 };
+  Object.assign(win, { innerWidth: 650, innerHeight: 800 });
+  win.matchMedia = q => ({ matches: q === '(max-width: 700px)' && win.innerWidth <= 700 });
+  entry.data.capability.attachments = false;
+  wireTree(c, c.buildChatComposer(s));
+  c.updateChatComposer(entry);
+  const plus = c.get('chat-attach-inline');
+  assert.deepEqual([plus.disabled, plus.attributes['aria-label']], [false, '입력 도구와 첨부']);
+  c.get('chat-mic').events.click();
+  const recognition = recognitions[0];
+  recognition.onstart();
+
+  win.innerWidth = 1280;
+  c.updateViewport();
+
+  assert.deepEqual([plus.disabled, plus.attributes['aria-label']], [true, '사진 또는 파일 첨부']);
+  assert.equal(recognition.stopped + recognition.aborted, 0);
+  recognition.onresult(result('계속 받아쓰기'));
+  assert.equal(c.get('chat-input').value, '계속 받아쓰기');
+});
+
 test('mobile session menu keeps model controls and opens only board settings with a draft', () => {
   const c = client(undefined, noChatTimers), { s, entry } = selectChat(c);
   c.context.window.matchMedia = q => ({ matches: q === '(max-width: 700px)' });
