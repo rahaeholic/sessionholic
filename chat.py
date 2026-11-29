@@ -32,8 +32,15 @@ CLAUDE_CONNECTING = 'Claude 세션을 하던일 터미널과 연결하는 중이
 # A background session takes web input only through a board terminal the user opened.
 CLAUDE_OPEN_TERMINAL = '보내려면 먼저 터미널을 여세요.'
 CLAUDE_NOT_READY = 'Claude 터미널이 준비되지 않았습니다. 잠시 뒤 다시 보내거나 터미널을 열어 상태를 확인해 주세요.'
+# A Claude session whose process ended (not in `claude agents`); its transcript remains.
+CLAUDE_RELEASED = '보드가 오래 쉬던 세션을 정리했어요 · 세션 다시 열기로 같은 대화를 이어갈 수 있어요.'
+CLAUDE_ENDED = '실행이 끝난 세션이에요 · 세션 다시 열기로 같은 대화를 이어갈 수 있어요.'
+CLAUDE_RESUME_UNCONFIRMED = ('세션을 다시 열었지만 같은 대화로 실행되는지 아직 확인하지 못해 보내지 않았습니다. '
+                             '잠시 뒤 다시 보내 주세요.')
 CONTROL = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]')
 CLAUDE_READY_SECONDS = 12
+# How long a reopened Claude session (claude --resume) may take to be listed as itself.
+CLAUDE_RESUME_SECONDS = 20
 CLAUDE_LINK_WINDOW_SECONDS = 120
 CLAUDE_PROBE = 160
 # Claude Code records a pasted image path as "[Image #1]" in the prompt (before, after or
@@ -772,6 +779,13 @@ class Chat:
                 capability['reason'] = '연결이 끝난 세션입니다. 같은 대화를 다시 열어 이어갈 수 있습니다.'
             elif recovery.get('reason'):
                 capability['reason'] = recovery['reason']
+        elif claude and result.get('sessionNotListed') is True and not windows and terminal is None and not terminal_failed:
+            # Its process ended; the host read its own transcript (native_chat._saved_claude_row).
+            recovery = self._claude_recovery(source)
+            if recovery.get('action') == 'resume_session':
+                capability.update(action='resume_session', reason=recovery['reason'])
+            elif recovery.get('reason'):
+                capability['reason'] = recovery['reason']
         route = self.watch_identity(source) if claude else identity
         response = {'route': route, 'phase': phase,
                     'capability': capability,
@@ -1035,6 +1049,62 @@ class Chat:
             return False, CLAUDE_WINDOWS_OPEN, 'open_terminal'
         # An interactive session cannot be attached (launch.build_launch), so no button is offered.
         return False, CLAUDE_EXTERNAL, None
+
+    def _claude_recovery(self, source):
+        """The 세션 다시 열기 offer of a Claude session whose process ended (resume_preview on its host)."""
+        try:
+            preview = self.workflow.resume_preview(source)
+        except (RuntimeError, ValueError, OSError):
+            return {'supported': True, 'closedByBoard': False, 'action': 'refresh_host',
+                    'reason': '다시 열 수 있는지 확인하지 못했습니다. 기기 연결을 다시 확인해 주세요.'}
+        allowed = preview.get('allowed') is True
+        return {'supported': allowed, 'closedByBoard': preview.get('blockedByBoard') is True,
+                'action': 'resume_session' if allowed else None,
+                'reason': (CLAUDE_RELEASED if self._run_released(source) else CLAUDE_ENDED) if allowed
+                else preview.get('reason')}
+
+    def _run_released(self, source):
+        """The board's idle sweep ended this session's run (its kept record says run_ended)."""
+        recoveries = getattr(self.workflow, 'recoveries', None)
+        try:
+            record = recoveries.get(source) if recoveries is not None else None
+        except (RuntimeError, ValueError, OSError, KeyError):
+            return False
+        return isinstance(record, dict) and (record.get('provenance') or {}).get('closure') == 'run_ended'
+
+    def _resume_claude_terminal(self, ref, source, host, request_id):
+        """Reopen an ended Claude conversation (`claude --resume <sessionId>`, server plan resume),
+        then wait until `claude agents` lists exactly it (interactive, this sessionId and folder)
+        again: only then may a message be pasted. The terminal's nativeSource is the request's,
+        so this listing is the proof that the resumed process is this conversation."""
+        if source.get('sessionId'):
+            ref = {**ref, 'sessionId': source['sessionId']}
+        plan = self.workflow.plan({'source': ref, 'target': {
+            'host': source['host'], 'agent': 'claude', 'account': 'claude:default'}, 'resume': True})
+        if not plan.get('allowed'):
+            raise SendRejected(plan.get('reason') or CLAUDE_EXTERNAL, 409)
+        launch_id = 'chat_resume_' + hashlib.sha256(request_id.encode()).hexdigest()[:40]
+        terminal = self.workflow.launch(plan['id'], launch_id)['terminal']
+        info = {**(terminal.get('metadata') or {}), **terminal}
+        if info.get('linkConfidence') == 'estimated' or not self._same_native(info.get('nativeSource'), source):
+            raise SendRejected('같은 Claude 대화의 터미널인지 확인하지 못했습니다.', 409)
+        listed = {**source, 'kind': 'interactive'}
+        listed.pop('listedKind', None)
+        deadline = time.monotonic() + CLAUDE_RESUME_SECONDS
+        while True:
+            try:
+                current = self.rpc(host, 'capabilities', listed)
+                if current.get('kind') == 'interactive' and current.get('cwd') == source.get('cwd'):
+                    break
+            except (RuntimeError, OSError, ValueError):
+                pass
+            if time.monotonic() >= deadline:
+                raise SendRejected(CLAUDE_RESUME_UNCONFIRMED, 409)
+            self.sleep(0.5)
+        if not self._settled(terminal['id']):
+            self.unsettled.add(terminal['id'])
+            raise SendRejected(CLAUDE_NOT_READY, 409)
+        return terminal
 
     def _claude_connecting(self, source):
         """A new-session launcher may take a short time to record its exact Claude link."""
@@ -1315,7 +1385,10 @@ class Chat:
         try:
             terminal = self._board_terminal(source)
             if source['agent'] == 'claude':
-                if terminal is None:
+                if terminal is None and source.get('kind') != 'background' and host.get('platform') != 'windows':
+                    # Offered only as 세션 다시 열기 (its process ended); a running session is refused there.
+                    terminal = self._resume_claude_terminal(data['source'], source, host, request_id)
+                elif terminal is None:
                     terminal = self._open_claude_terminal(data['source'], source, request_id)
                 elif terminal['id'] in self.unsettled and not self._settled(terminal['id']):
                     raise ValueError(CLAUDE_NOT_READY)

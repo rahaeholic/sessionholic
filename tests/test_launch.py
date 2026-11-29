@@ -381,6 +381,43 @@ class LaunchTest(unittest.TestCase):
             rpc.call.side_effect = TimeoutError()
             self.assertFalse(launch.resume_preview(self.source, self.home)['allowed'])
 
+    def test_ended_claude_conversation_resumes_its_own_id_only_when_not_listed(self):
+        import transfer_native
+        sid = str(uuid.uuid4())
+        project = self.home / '.claude/projects/fixture'
+        project.mkdir(parents=True)
+        (project / (sid + '.jsonl')).write_text(json.dumps({'sessionId': sid, 'cwd': str(self.cwd)}) + '\n')
+        source = {'host': 'local', 'agent': 'claude', 'id': sid, 'sessionId': sid, 'home': None,
+                  'kind': 'interactive', 'cwd': str(self.cwd), 'phase': 'unknown', 'resume': True}
+        other = {'id': 'w0rker99', 'sessionId': str(uuid.uuid4()), 'kind': 'interactive', 'cwd': str(self.cwd)}
+        with patch.object(transfer_native, '_claude_run', return_value=json.dumps([other]).encode()):
+            preview = launch.resume_preview(source, self.home)
+            result = self.build(self.profile('claude', '.claude'), source, [])
+        self.assertTrue(preview['allowed'], preview)
+        self.assertEqual(result['mode'], 'resume')
+        # Its own id: no --fork-session, no new --session-id, no prompt.
+        self.assertEqual(result['argv'], ['/native/claude', '--resume', sid])
+        self.assertEqual(result['cwd'], str(self.cwd))
+        self.assertEqual(result['nativeSource']['sessionId'], sid)
+        # A listed run of it (any kind or worker id) is still running: never a second process.
+        for listed in ({**other, 'sessionId': sid}, {**other, 'id': sid, 'kind': 'background'}):
+            with patch.object(transfer_native, '_claude_run', return_value=json.dumps([listed]).encode()):
+                self.assertFalse(launch.resume_preview(source, self.home)['allowed'], listed)
+                with self.assertRaisesRegex(ValueError, '실행 중'):
+                    self.build(self.profile('claude', '.claude'), source, [])
+        # An unreadable list, another folder or conversation, or a board termination refuse it.
+        with patch.object(transfer_native, '_claude_run', return_value=b'{}'):
+            self.assertFalse(launch.resume_preview(source, self.home)['allowed'])
+        with patch.object(transfer_native, '_claude_run', return_value=b'[]'):
+            for altered in ({'cwd': str(self.home)}, {'sessionId': str(uuid.uuid4())}, {'sessionId': 'not-a-uuid'}):
+                self.assertFalse(launch.resume_preview({**source, **altered}, self.home)['allowed'], altered)
+            blocked = launch.resume_preview({**source, 'blockedByBoard': True}, self.home)
+            self.assertFalse(blocked['allowed'])
+            self.assertTrue(blocked['blockedByBoard'])
+            # Without resume an interactive session is still never attached.
+            with self.assertRaisesRegex(ValueError, 'interactive'):
+                self.build(self.profile('claude', '.claude'), {**source, 'resume': False}, [])
+
     def test_claude_background_attach_never_uses_resume_or_session_name(self):
         source = dict(self.source, agent="claude", home=".claude", kind="background",
                       id="a1b2c3d4", sessionId=str(uuid.uuid4()), title="ambiguous title")

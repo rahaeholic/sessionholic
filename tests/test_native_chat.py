@@ -913,6 +913,61 @@ class NativeChatTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 chat.handle({'action': 'read', 'source': source}, home=self.home)
 
+    def test_unlisted_claude_session_reads_its_own_saved_transcript_only(self):
+        sid = str(uuid.uuid4())
+        source = {'host': 'local', 'agent': 'claude', 'home': None, 'id': sid, 'sessionId': sid,
+                  'kind': 'interactive', 'listedKind': 'interactive', 'cwd': str(self.cwd)}
+        folder = self.home / '.claude/projects/p'
+        folder.mkdir(parents=True)
+        transcript = folder / (sid + '.jsonl')
+        transcript.write_text(json.dumps({'type': 'user', 'sessionId': sid, 'cwd': str(self.cwd),
+                                          'message': {'content': 'fixture saved'}}) + '\n')
+        unrelated = {'id': 'w0rker99', 'sessionId': str(uuid.uuid4()), 'kind': 'interactive',
+                     'state': 'idle', 'cwd': str(self.cwd)}
+
+        def agents(rows):
+            return patch.object(chat.native, '_claude_run', return_value=json.dumps(rows).encode())
+        with patch.object(chat.native, '_claude_binary', return_value='/fixture/claude'):
+            with agents([unrelated]):
+                result = chat.handle({'action': 'read', 'source': source}, home=self.home)
+                self.assertEqual(result['phase'], 'closed')
+                self.assertTrue(result['sessionNotListed'])
+                self.assertFalse(result['capabilities']['canSend'])
+                self.assertEqual(result['messages'][0]['text'], 'fixture saved')
+                # Sending or its capabilities never take the saved transcript as a running session.
+                for action in ('capabilities', 'send'):
+                    with self.assertRaisesRegex(ValueError, '정확한 원본 Claude 세션'):
+                        chat.handle({'action': action, 'source': source, 'requestId': self.request}, home=self.home)
+                # Another folder, or a transcript naming another conversation or folder, is not it.
+                with self.assertRaises(ValueError):
+                    chat.handle({'action': 'read', 'source': {**source, 'cwd': str(self.home)}}, home=self.home)
+            # Listed in another kind or folder, or a list not read: no saved fallback.
+            for rows in ([{**unrelated, 'sessionId': sid, 'kind': 'background'}],
+                         [{**unrelated, 'sessionId': sid, 'cwd': str(self.home)}], {'rows': []}):
+                with agents(rows), self.assertRaises(ValueError):
+                    chat.handle({'action': 'read', 'source': source}, home=self.home)
+            transcript.write_text(json.dumps({'type': 'user', 'sessionId': sid, 'cwd': str(self.home),
+                                              'message': {'content': 'moved'}}) + '\n')
+            with agents([unrelated]), self.assertRaises(ValueError):
+                chat.handle({'action': 'read', 'source': source}, home=self.home)
+
+    def test_resumed_claude_session_under_a_new_worker_id_matches_by_conversation(self):
+        sid = str(uuid.uuid4())
+        source = {'agent': 'claude', 'home': '.claude', 'id': 'oldw0rk1', 'sessionId': sid,
+                  'kind': 'interactive', 'cwd': str(self.cwd)}
+        folder = self.home / '.claude/projects/p'
+        folder.mkdir(parents=True)
+        (folder / (sid + '.jsonl')).write_text(json.dumps({'type': 'user', 'message': {'content': 'fixture'}}) + '\n')
+        row = {'id': 'neww0rk2', 'sessionId': sid, 'kind': 'interactive', 'state': 'idle', 'cwd': str(self.cwd)}
+        with patch.object(chat.native, '_claude_binary', return_value='/fixture/claude'):
+            with patch.object(chat.native, '_claude_run', return_value=json.dumps([row]).encode()):
+                self.assertEqual(chat.handle({'action': 'capabilities', 'source': source}, home=self.home)['phase'], 'idle')
+            # A resume that came up as another conversation (a copy) is never taken for it.
+            with patch.object(chat.native, '_claude_run', return_value=json.dumps(
+                    [{**row, 'sessionId': str(uuid.uuid4())}]).encode()):
+                with self.assertRaises(ValueError):
+                    chat.handle({'action': 'capabilities', 'source': source}, home=self.home)
+
     def test_claude_read_rejects_reused_worker_id_for_another_transcript(self):
         requested_sid, current_sid = str(uuid.uuid4()), str(uuid.uuid4())
         source = {'agent': 'claude', 'id': 'fixture-worker', 'kind': 'interactive',

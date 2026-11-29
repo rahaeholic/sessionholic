@@ -445,6 +445,11 @@ test("an ended terminal says why without claiming a released run still executes"
   const attach = { id: "a".repeat(32), mode: "attach", host: "workstation", closed: true };
   assert.match(c.terminalEndedCopy({ ...attach, closedReason: "released" }), /보지 않아.*연결.*정리.*실행 상태.*확인/);
   assert.doesNotMatch(c.terminalEndedCopy({ ...attach, closedReason: "released" }), /계속됩니다/);
+  // A run of its own CLI the board's idle sweep ended: said as it is, with the way back.
+  for (const run of [{ ...attach, mode: "new-session" }, { ...attach, mode: undefined, metadata: { mode: "resume" } }]) {
+    assert.match(c.terminalEndedCopy({ ...run, closedReason: "released" }), /보드가 오래 쉬던 세션을 정리했어요 · 세션 다시 열기/);
+    assert.doesNotMatch(c.terminalEndedCopy({ ...run, closedReason: "released" }), /보지 않아/);
+  }
   assert.match(c.terminalEndedCopy({ ...attach, closedReason: "connection_ended" }), /잠들었거나 2분/);
   assert.doesNotMatch(c.terminalEndedCopy({ ...attach, host: "board", closedReason: "connection_ended" }), /잠들었/);
   assert.equal(c.terminalEndedCopy({ ...attach, closedReason: "user" }), c.terminalCloseCopy(attach).ended);
@@ -12236,6 +12241,40 @@ test('a recoverable closed Codex session connects from send without a separate p
   assert.deepEqual(calls[1].body.source, calls[0].body.source);
   assert.equal(calls[1].body.requestId, calls[0].body.requestId);
   assert.equal(entry.text, '');
+});
+
+test('an ended Claude session offers 세션 다시 열기 and its send reopens it before sending', async () => {
+  const calls = [];
+  const c = client(async (url, options) => {
+    const body = JSON.parse(options.body || '{}'); calls.push({ url, body });
+    return { ok: true, status: 200, json: async () => url === '/api/chat/connect' ? { connected: true, source: body.source }
+      : url === '/api/plan' ? { id: 'plan', allowed: false, reason: 'fixture stop', mode: 'resume' }
+      : { status: 'accepted', receipt: { requestId: body.requestId, confirmed: true } } };
+  }, noChatTimers);
+  vm.runInContext('refreshTerminals = async () => {}; loadChatState = async () => {}; queueQuestionsRefresh = () => {};', c.context);
+  const { s, entry } = selectChat(c, { agent: 'claude', home: null, id: '019ccccc-0000-7000-8000-000000000005' });
+  Object.assign(s, { kind: 'interactive', sessionId: s.id, cwd: '/fixture/project', retained: true, phase: 'unknown' });
+  entry.text = '이어서 해줘';
+  entry.data = { route: c.sourceOf(s), phase: 'closed', runtimeKnown: true,
+    capability: { supported: false, action: 'resume_session', reason: '보드가 오래 쉬던 세션을 정리했어요 · 세션 다시 열기로 같은 대화를 이어갈 수 있어요.' },
+    recovery: { supported: true, action: 'resume_session', closedByBoard: false,
+      reason: '보드가 오래 쉬던 세션을 정리했어요 · 세션 다시 열기로 같은 대화를 이어갈 수 있어요.' } };
+  c.buildChatComposer(s); c.updateChatComposer(entry);
+  assert.equal(c.chatRecovery(entry, s)?.action, 'resume_session');
+  assert.equal(c.get('chat-send').disabled, false);
+  assert.equal(calls.length, 0, 'reading and drafting never resume a session');
+  // The button asks the same-account resume plan (claude:default), never another route.
+  c.state.route = { host: 'other-device', agent: 'codex', account: 'other-account' };
+  await c.recoverChatSession(s);
+  const plan = calls.find(call => call.url === '/api/plan');
+  assert.equal(plan.body.resume, true);
+  assert.deepEqual(plan.body.target, { host: 'workstation', agent: 'claude', account: 'claude:default' });
+  calls.length = 0;
+  c.closePlan?.();
+  await c.sendChat(entry);
+  assert.deepEqual(calls.map(call => call.url), ['/api/chat/connect', '/api/chat/send']);
+  assert.deepEqual(calls[1].body.source, calls[0].body.source);
+  assert.equal(calls[1].body.source.sessionId, s.sessionId);
 });
 
 test('connection failure preserves attachments and a lost send response is never replayed', async () => {

@@ -1838,6 +1838,7 @@ function renderRecoveries(sessions = allSessions()) {
     row.recoveryTitle.textContent = listed?.title || ref.title || "이전에 연결한 대화";
     row.recoveryMeta.textContent = [ref.hostLabel || ref.host, AGENTS[ref.agent],
       ref.account || (ref.agent === "codex" ? ref.home : ""), ref.lastSeenAt ? `${ago(ref.lastSeenAt)} 열었던 대화` : "이전 연결",
+      ref.closedReason === "run_released" ? "보드가 오래 쉬던 세션을 정리함" :
       ref.closedReason === "released" ? "터미널 연결 정리됨" : ref.closedReason ? "터미널 연결 종료됨" : "목록에서 찾지 못한 대화"].filter(Boolean).join(" · ");
     row.disabled = !!state.recoveryBusy || state.launchBusy;
     row.setAttribute("aria-label", `${row.recoveryTitle.textContent}. ${row.recoveryMeta.textContent}. 원래 대화 열기`);
@@ -12873,9 +12874,14 @@ function terminalContextCopy(terminal, copy = terminalCloseCopy(terminal)) {
     return `${copy.context} 단, 실행 기기가 잠들거나 연결이 2분 넘게 끊기면 실행이 끝납니다.`;
   return copy.context;
 }
+// Terminals that run their own CLI (terminal.py RUN_MODES); closing one ends its process.
+const RUN_TERMINAL_MODES = ["new-session", "resume", "handoff", "transfer"];
 // What an ended terminal says: why, when the board knows (closedReason), and what remains.
 function terminalEndedCopy(terminal) {
   const copy = terminalCloseCopy(terminal);
+  // A run of its own CLI left resting for hours (the board's idle sweep): its session ended with it.
+  if (terminal?.closedReason === "released" && RUN_TERMINAL_MODES.includes(terminal?.mode || terminal?.metadata?.mode))
+    return "보드가 오래 쉬던 세션을 정리했어요 · 세션 다시 열기로 같은 대화를 이어갈 수 있어요.";
   // Unread for 10 minutes, or for a minute when the board needed room for another terminal.
   if (terminal?.closedReason === "released")
     return "한동안 보지 않아 이 보드의 연결을 정리했습니다. 현재 실행 상태는 원래 대화에서 다시 확인해 주세요.";

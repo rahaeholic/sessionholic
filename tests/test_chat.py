@@ -2281,6 +2281,99 @@ class ChatClaudeTest(unittest.TestCase):
             self.assertTrue(self.chat._settled(TERMINAL_ID))
             self.assertGreaterEqual(time.monotonic() - started, 1.4)
 
+    def ended_claude_session(self):
+        """An interactive session whose process ended: its host reads only its saved transcript
+        (native_chat sessionNotListed), and `claude agents` lists it again once resumed."""
+        self.kind('interactive')
+        base, listed = self.flow.transfers.rpc, {'now': False}
+        def rpc(host, op, args, timeout):
+            if op == 'chat' and args.get('action') == 'read' and not listed['now']:
+                self.calls.append((op, 'read'))
+                return {'phase': 'closed', 'sessionNotListed': True, 'runtimeKnown': True, 'cwd': str(self.project),
+                        'messages': [{'role': 'user', 'text': 'saved fixture'}], 'requiresNativeTerminal': True,
+                        'capabilities': {'canSend': False}}
+            if op == 'chat' and args.get('action') == 'capabilities' and not listed['now']:
+                raise RuntimeError('정확한 원본 Claude 세션을 확인하지 못했습니다.')
+            return base(host, op, args, timeout)
+        self.flow.transfers.rpc = rpc
+        return listed
+
+    def test_ended_claude_session_offers_resume_and_send_reopens_the_exact_conversation_first(self):
+        listed = self.ended_claude_session()
+        record = {'provenance': {'kind': 'terminal-native', 'closure': 'run_ended', 'closedReason': 'run_released'}}
+        with patch.object(self.flow, 'resume_preview', return_value={'allowed': True}), \
+                patch.object(self.flow.recoveries, 'get', return_value=record):
+            state = self.state()
+        self.assertEqual(state['phase'], 'closed')
+        self.assertEqual(state['messages'][0]['text'], 'saved fixture')
+        self.assertEqual(state['recovery']['action'], 'resume_session')
+        self.assertTrue(state['recovery']['supported'])
+        self.assertEqual(state['capability']['action'], 'resume_session')
+        self.assertEqual(state['capability']['reason'], chat.CLAUDE_RELEASED)
+        with patch.object(self.flow, 'resume_preview', return_value={'allowed': True}), \
+                patch.object(self.flow.recoveries, 'get', return_value=None):
+            self.assertEqual(self.state()['capability']['reason'], chat.CLAUDE_ENDED)
+        # A session the board ended on purpose, or one still running, is not offered.
+        for preview in ({'allowed': False, 'blockedByBoard': True, 'reason': 'ended'},
+                        {'allowed': False, 'reason': '아직 실행 중입니다.'}):
+            with patch.object(self.flow, 'resume_preview', return_value=preview):
+                state = self.state()
+            self.assertNotEqual(state['capability'].get('action'), 'resume_session')
+            self.assertNotEqual(state['recovery'].get('action'), 'resume_session')
+
+        # 보내기: chat connect reopens it (plan resume), waits for `claude agents` to list it again
+        # as this conversation, and only then does the send paste into that terminal.
+        plans, looks = [], []
+        def plan(payload):
+            plans.append(payload)
+            return {'id': 'plan-resume', 'allowed': True}
+        def launch(plan_id, request_id):
+            terminal = self.terminal(kind='interactive')
+            terminal['mode'] = 'resume'
+            return {'terminal': terminal, 'mode': 'resume'}
+        base = self.flow.transfers.rpc
+        def rpc(host, op, args, timeout):
+            if op == 'chat' and args.get('action') == 'capabilities' and not listed['now']:
+                looks.append(args['source'].get('sessionId'))
+                if len(looks) >= 2:
+                    listed['now'] = True  # the resumed process registered itself
+            return base(host, op, args, timeout)
+        self.flow.transfers.rpc = rpc
+        with patch.object(self.flow, 'plan', side_effect=plan), patch.object(self.flow, 'launch', side_effect=launch), \
+                patch.object(self.chat, '_settled', return_value=True), patch.object(self.chat, 'sleep', lambda seconds: None):
+            connected = self.chat.connect({'source': CLAUDE_REF, 'requestId': 'connect-0001'})
+            self.assertTrue(connected['connected'])
+            self.assertEqual(connected['terminalId'], TERMINAL_ID)
+            self.assertEqual(self.terms.pastes, [], 'connect never types')
+            self.assertIs(plans[0]['resume'], True)
+            self.assertEqual(plans[0]['source']['sessionId'], CLAUDE_SID)
+            self.assertEqual(looks, [CLAUDE_SID, CLAUDE_SID])
+            self.terms.screen = '──────────\n❯ \n──────────'
+            self.send()
+        self.assertEqual([paste[0] for paste in self.terms.pastes], [TERMINAL_ID])
+
+    def test_resumed_claude_that_is_not_listed_as_the_same_conversation_gets_no_message(self):
+        self.ended_claude_session()
+        launched = []
+        def launch(plan_id, request_id):
+            launched.append(request_id)
+            terminal = self.terminal(kind='interactive')
+            return {'terminal': terminal, 'mode': 'resume'}
+        with patch.object(self.flow, 'plan', return_value={'id': 'plan-resume', 'allowed': True}), \
+                patch.object(self.flow, 'launch', side_effect=launch), \
+                patch.object(chat, 'CLAUDE_RESUME_SECONDS', 0.05), patch.object(self.chat, 'sleep', lambda s: time.sleep(0.01)):
+            with self.assertRaisesRegex(chat.SendRejected, '같은 대화로 실행되는지'):
+                self.chat.connect({'source': CLAUDE_REF, 'requestId': 'connect-0001'})
+        self.assertEqual(len(launched), 1)
+        self.assertEqual(self.terms.pastes, [])
+        # A refused plan (running elsewhere, ended by the board) opens nothing.
+        self.terms.rows.clear()
+        with patch.object(self.flow, 'plan', return_value={'id': 'p', 'allowed': False, 'reason': '아직 실행 중입니다.'}), \
+                patch.object(self.flow, 'launch', side_effect=AssertionError('no launch')):
+            with self.assertRaisesRegex(chat.SendRejected, '아직 실행 중'):
+                self.chat.connect({'source': CLAUDE_REF, 'requestId': 'connect-0002'})
+        self.assertEqual(self.terms.pastes, [])
+
     def test_chat_connect_serializes_claude_attach_and_never_pastes(self):
         entered, release = threading.Event(), threading.Event()
         results = []
