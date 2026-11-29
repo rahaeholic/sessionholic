@@ -1808,6 +1808,48 @@ test('explicit Codex recovery uses the original request and preserves a newer dr
   assert.equal(entry.pending, null);
 });
 
+test('Codex send recovery reconnects a resumable closed session and retries only once', async () => {
+  const calls = [];
+  const c = client(async (url, options) => {
+    const body = JSON.parse(options.body);
+    calls.push({ url, body });
+    if (calls.length === 1 && url === '/api/chat/send') throw new Error('connection closed before acknowledgement');
+    return { ok: true, status: 200, json: async () => url === '/api/chat/connect' ? { connected: true }
+      : { status: 'accepted', receipt: { requestId: body.requestId, confirmed: true } } };
+  }, noChatTimers);
+  vm.runInContext('loadChatState = async () => {}; queueQuestionsRefresh = () => {};', c.context);
+  const { s, entry } = selectChat(c);
+  entry.text = '첫 요청';
+  await c.sendChat(entry);
+  const original = calls[0].body;
+  calls.length = 0;
+  assert.equal(entry.outbox[0].state, 'uncertain');
+  entry.text = '다음 초안'; entry.revision++;
+  s.nativeSource = true; s.phase = 'closed';
+  entry.data = { route: c.sourceOf(s), phase: 'closed', capability: { supported: false, action: 'resume_session' },
+    recovery: { supported: false, action: 'resume_session', closedByBoard: false } };
+  c.buildChatComposer(s);
+  c.renderMessages(s, []);
+  const recover = byClass(c.get('messages'), 'msg-recovery').find(button => button.textContent === '전송 복구');
+  assert.equal(recover.disabled, false);
+  await recover.events.click();
+  assert.deepEqual(calls, [], 'an unsupported session must not connect or send');
+  assert.equal(entry.pending.requestId, original.requestId);
+
+  entry.data.recovery.supported = true;
+  c.updateChatComposer(entry);
+  assert.equal(c.chatSupported(entry), false);
+  assert.equal(c.get('chat-recovery').hidden, true);
+  await Promise.all([recover.events.click(), recover.events.click()]);
+  await recover.events.click(); // Even a stale button cannot retry after confirmation.
+  assert.deepEqual(calls, [
+    { url: '/api/chat/connect', body: { source: original.source, requestId: original.requestId } },
+    { url: '/api/chat/send', body: { ...original, recoverReceipt: true } },
+  ]);
+  assert.equal(entry.pending, null);
+  assert.equal(entry.text, '다음 초안');
+});
+
 test('IME and mismatched native routes block chat submission', async () => {
   let sends = 0;
   const c = client(async () => { sends++; throw new Error('should not send'); }, noChatTimers);

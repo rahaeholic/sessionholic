@@ -9465,7 +9465,7 @@ async function sendChat(entry, message = null) {
 function recoverChatSend(entry, item) {
   const pending = entry.pending?.requestId === item.requestId ? entry.pending : item.pending;
   if (!pending || item.state !== "uncertain" || pending.source?.agent !== "codex" ||
-      networkOffline() || !currentChat(entry) || !chatSupported(entry) || entry.sending ||
+      networkOffline() || !currentChat(entry) || !chatCanSend(entry) || entry.sending ||
       chatKey(pending.source) !== chatKey(entry.source) || pending.source?.sessionId !== entry.source?.sessionId) return;
   item.state = "sending";
   return dispatchChat(entry, pending, state.authEpoch, true);
