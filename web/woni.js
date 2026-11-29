@@ -204,22 +204,26 @@
     if (!target) { notify("이 화면에서는 기디언을 열 수 없어요."); return; }
     dialog.close(); target.click();
   }
-  // Gideon opens a task from the hash of the page it sits in (#gideon/<task id>, handled on hashchange). This is the
-  // frame's own location: in a split pane that frame holds both Woni and Gideon, so never the parent's.
+  // Gideon's own integration opens one task (SessionholicGideon.openTask). The hash is not touched: a fragment
+  // navigation fires the board's popstate first, which would close the open conversation or arm the Android exit guard.
+  // In a split pane each frame has its own Gideon, so this is always this frame's API.
   const gideonTaskPattern = /^[A-Za-z0-9_.:-]{1,64}$/, gideonHashPattern = /^#gideon(?:\/([A-Za-z0-9_.:-]{1,64}))?$/;
   function openGideonTask(id) {
     if (!gideonLaunch()) { notify("이 화면에서는 기디언을 열 수 없어요."); return; }
-    dialog.close();
-    globalThis.location.hash = id ? `#gideon/${id}` : "#gideon";
+    const gideon = globalThis.SessionholicGideon;
+    if (typeof gideon?.openTask !== "function") { openGideonPanel(); return; }  // an older Gideon: its list, without the task
+    dialog.close(); gideon.openTask(id || null);
   }
   // A #gideon link in an answer that points at this board opens in this tab; any other link keeps its new tab.
+  // Where Gideon cannot open here, the link keeps its new tab too.
   messages.addEventListener("click", (event) => {
     const link = event?.target?.closest?.("a[href]");
     if (!link || event.defaultPrevented || event.button > 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     let url;
     try { url = new URL(link.href, globalThis.location.href); } catch (_) { return; }
     const match = gideonHashPattern.exec(url.hash);
-    if (url.origin !== globalThis.location.origin || !match) return;
+    if (url.origin !== globalThis.location.origin || !match || !gideonLaunch()) return;
+    if (!["/", "/pane", globalThis.location.pathname].includes(url.pathname) || url.search) return;
     event.preventDefault(); openGideonTask(match[1]);
   });
   function answerTime(seconds) {

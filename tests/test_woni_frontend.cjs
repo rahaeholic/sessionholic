@@ -1837,16 +1837,18 @@ test('원이 하단에서 기디언을 열 수 없으면 창을 유지하고 이
 const boardOrigin = 'https://board.example.test';
 const gideonMissing = '이 화면에서는 기디언을 열 수 없어요.';
 // A board whose Woni window shows `chats`. location/top/parent stand in for the page: only the frame's own location may change.
-async function noticeBoard(chats, { launch = {} } = {}) {
-  const place = { origin: boardOrigin, href: `${boardOrigin}/`, hash: '' };
+async function noticeBoard(chats, { launch = {}, gideonApi = true } = {}) {
+  const place = { origin: boardOrigin, href: `${boardOrigin}/`, pathname: '/', search: '', hash: '' };
   const outer = { location: { hash: '' } };
+  const gideon = { opened: [], openTask(id) { this.opened.push(id); } };
   const call = async url => url.includes('availability') ? { enabled: true } : { chats, activity: {} };
-  const board = fixture(call, new Map(), undefined, { location: place, URL, top: outer, parent: outer });
+  const board = fixture(call, new Map(), undefined, { location: place, URL, top: outer, parent: outer,
+    ...(gideonApi ? { SessionholicGideon: gideon } : {}) });
   const entry = launch === null ? null : { hidden: false, clicks: 0, click() { this.clicks++; }, ...launch };
   board.document.querySelector = selector => selector === '.gideon-launch' ? entry : undefined;
   await board.app.check(call); board.nodes['woni-open'].click(); await settle();
   const list = () => board.nodes['woni-messages'].children;
-  return { ...board, place, outer, entry, list,
+  return { ...board, place, outer, entry, gideon, list,
     dividers: () => list().filter(node => node.className === 'woni-divider'),
     bubble: id => list().find(node => node.dataset.chatId === id && node.className.startsWith('woni-message assistant')) };
 }
@@ -1924,28 +1926,36 @@ test('기디언 작업이 달린 알림만 말풍선 아래에 상태에 맞는 
   assert.equal(article.className, 'woni-message assistant');
 });
 
-test('기디언 버튼은 원이 창을 닫고 이 프레임의 해시만 바꾼다(상위 창·기디언 진입 버튼은 건드리지 않는다)', async () => {
-  const { bubble, nodes, place, outer, entry } = await noticeBoard(noticeChats());
+test('기디언 버튼은 원이 창을 닫고 이 프레임 기디언의 openTask를 부른다(해시·상위 창·진입 버튼은 건드리지 않는다)', async () => {
+  const { bubble, nodes, place, outer, entry, gideon } = await noticeBoard(noticeChats());
   assert.equal(nodes['woni-dialog'].open, true);
   byClass(bubble('n-decision'), 'woni-gideon-open')[0].click();
   assert.equal(nodes['woni-dialog'].open, false);
-  assert.equal(place.hash, '#gideon/task-1');
+  assert.deepEqual(gideon.opened, ['task-1']);
+  assert.equal(place.hash, '');  // 해시 이동은 보드의 popstate를 먼저 일으켜 보던 화면을 닫는다
   assert.equal(entry.clicks, 0);  // 진입 버튼을 누르면 작업 상세 없이 기디언만 열린다
   assert.equal(outer.location.hash, '');
   assert.notEqual(nodes['woni-notice'].textContent, gideonMissing);  // 열 수 있을 때는 안내를 띄우지 않는다
   // 처리된 결정도 같은 방식으로 그 작업을 연다.
   nodes['woni-open'].click(); await settle();
   byClass(bubble('n-resolved'), 'woni-gideon-open')[0].click();
-  assert.equal(place.hash, '#gideon/task-3');
-  assert.equal(outer.location.hash, '');
+  assert.deepEqual(gideon.opened, ['task-1', 'task-3']);
+  assert.equal(place.hash, ''); assert.equal(outer.location.hash, '');
+});
+
+test('openTask가 없는 옛 기디언이면 해시를 쓰지 않고 진입 버튼으로 기디언 목록만 연다', async () => {
+  const { bubble, nodes, place, entry } = await noticeBoard(noticeChats(), { gideonApi: false });
+  byClass(bubble('n-decision'), 'woni-gideon-open')[0].click();
+  assert.equal(nodes['woni-dialog'].open, false);
+  assert.equal(entry.clicks, 1); assert.equal(place.hash, '');
 });
 
 test('기디언 진입 버튼이 없거나 숨겨진 화면에서는 창을 유지하고 안내만 보여 준다', async () => {
   for (const launch of [null, { hidden: true }]) {
-    const { bubble, nodes, place } = await noticeBoard(noticeChats(), { launch });
+    const { bubble, nodes, place, gideon } = await noticeBoard(noticeChats(), { launch });
     byClass(bubble('n-decision'), 'woni-gideon-open')[0].click();
     assert.equal(nodes['woni-dialog'].open, true);
-    assert.equal(place.hash, '');
+    assert.equal(place.hash, ''); assert.deepEqual(gideon.opened, []);
     assert.equal(nodes['woni-notice'].textContent, gideonMissing);
   }
 });
@@ -1956,35 +1966,38 @@ test('답변 본문의 이 보드 #gideon 링크는 같은 탭 전환으로 가�
     messages.listeners.click({ target: { closest: () => (href ? { href } : null) }, preventDefault: () => prevented++, ...event });
     return prevented;
   };
-  const { nodes, place, outer, entry } = await noticeBoard(noticeChats());
+  const { nodes, place, outer, entry, gideon } = await noticeBoard(noticeChats());
   const messages = nodes['woni-messages'];
-  // 같은 출처의 #gideon/<id>와 #gideon.
+  // 같은 출처의 #gideon/<id>와 #gideon(분할 창 /pane 주소 포함).
   assert.equal(click(messages, `${boardOrigin}/#gideon/task-7`), 1);
-  assert.equal(place.hash, '#gideon/task-7'); assert.equal(nodes['woni-dialog'].open, false);
-  nodes['woni-open'].click(); place.hash = '';
+  assert.deepEqual(gideon.opened, ['task-7']); assert.equal(nodes['woni-dialog'].open, false);
+  nodes['woni-open'].click();
   assert.equal(click(messages, `${boardOrigin}/#gideon`), 1);
-  assert.equal(place.hash, '#gideon');
+  nodes['woni-open'].click();
+  assert.equal(click(messages, `${boardOrigin}/pane#gideon/task-8`), 1);
+  assert.deepEqual(gideon.opened, ['task-7', null, 'task-8']); assert.equal(place.hash, '');
   // 가로채지 않는 것: 다른 출처·다른 해시·잘못된 번호·글자 링크가 아닌 곳·수식키/가운데 클릭.
   for (const [href, event] of [
     ['https://other.example.test/#gideon/task-7', {}], [`${boardOrigin}/#gideon-other`, {}], [`${boardOrigin}/#other`, {}],
     [`${boardOrigin}/#gideon/a%20b`, {}], [`${boardOrigin}/#gideon/${'a'.repeat(65)}`, {}], [`${boardOrigin}/#gideon/x/y`, {}],
     [`${boardOrigin}/other`, {}], ['https://news.example.test/page', {}], ['not a url', {}], [null, {}],
+    [`${boardOrigin}/other#gideon/task-7`, {}], [`${boardOrigin}/?x=1#gideon/task-7`, {}],
     [`${boardOrigin}/#gideon/task-7`, { ctrlKey: true }], [`${boardOrigin}/#gideon/task-7`, { metaKey: true }],
     [`${boardOrigin}/#gideon/task-7`, { shiftKey: true }], [`${boardOrigin}/#gideon/task-7`, { button: 1 }]]) {
     nodes['woni-open'].click(); place.hash = '';
     assert.equal(click(messages, href, event), 0, String(href));
     assert.equal(place.hash, '', String(href)); assert.equal(nodes['woni-dialog'].open, true, String(href));
   }
+  assert.deepEqual(gideon.opened, ['task-7', null, 'task-8']);
   assert.equal(entry.clicks, 0); assert.equal(outer.location.hash, '');
 });
 
-test('기디언을 열 수 없는 화면에서 이 보드 #gideon 링크를 누르면 버튼처럼 안내하고 창을 유지한다', async () => {
-  const { nodes, place } = await noticeBoard(noticeChats(), { launch: null });
+test('기디언을 열 수 없는 화면에서 이 보드 #gideon 링크는 가로채지 않고 기존 새 탭으로 둔다', async () => {
+  const { nodes, place, gideon } = await noticeBoard(noticeChats(), { launch: null });
   let prevented = 0;
   nodes['woni-messages'].listeners.click({ target: { closest: () => ({ href: `${boardOrigin}/#gideon/task-7` }) }, preventDefault: () => prevented++ });
-  assert.equal(prevented, 1);
-  assert.equal(place.hash, ''); assert.equal(nodes['woni-dialog'].open, true);
-  assert.equal(nodes['woni-notice'].textContent, gideonMissing);
+  assert.equal(prevented, 0);
+  assert.equal(place.hash, ''); assert.equal(nodes['woni-dialog'].open, true); assert.deepEqual(gideon.opened, []);
 });
 
 test('검색 결과의 흐름 없는 알림은 유형 라벨을, 일반 대화는 흐름 없음을 쓴다', async () => {
