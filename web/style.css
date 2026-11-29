@@ -8617,8 +8617,11 @@ body.terminal-docked .detail-head > .chat-model-controls { grid-column: 1 / -1; 
 :root[data-compact-mobile="true"] #detail .stale-notice { display: block; }
 :root[data-compact-mobile="true"] .compact-connection { display: inline-block; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--orange); }
 :root[data-compact-mobile="true"] .compact-connection[data-connected="true"] { background: var(--green); }
+.terminal-header > .ryan-recording:not([hidden]),
 :root[data-compact-mobile="true"] .ryan-recording { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 44px; height: 44px; padding: 0; }
+.terminal-header > .ryan-recording::before,
 :root[data-compact-mobile="true"] .ryan-recording::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--recording); }
+.terminal-header > .ryan-recording[data-paused="true"]::before,
 :root[data-compact-mobile="true"] .ryan-recording[data-paused="true"]::before { width: 3px; height: 10px; border-radius: 1px; box-shadow: 5px 0 var(--recording); margin-right: 5px; }
 :root[data-compact-mobile="true"] #terminal-screen > .terminal-header { min-height: 48px; padding: 0 4px; }
 :root[data-compact-mobile="true"] .terminal-inline #terminal-screen > .terminal-header { display: none; }

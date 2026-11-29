@@ -621,8 +621,11 @@ function syncCompactSessionLayout() {
     draft.originalPlaceholder ??= draft.placeholder;
     draft.placeholder = compact ? "터미널 입력…" : draft.originalPlaceholder;
   }
+  const top = document.querySelector?.(".terminal-header");
+  if (ryanOneCompact() && top && !top.querySelector(".ryan-recording")) top.append(ryanOneRecordingButton());
   if (!compact) {
     placeModeTabs($("detail"), !state.chromeVisible);
+    syncRyanOneRecording();
     return;
   }
   const head = $("detail")?.querySelector?.(".detail-head");
@@ -642,17 +645,14 @@ function syncCompactSessionLayout() {
       head.querySelector(".detail-titles")?.prepend?.(dot);
     }
   }
-  const top = document.querySelector?.(".terminal-header");
   if (top && !top.querySelector(".compact-terminal-menu")) {
     const menu = button("⋯", "compact-terminal-menu terminal-button", () => openCompactSessionMenu(menu));
     menu.setAttribute("aria-label", "터미널 메뉴");
     menu.setAttribute("aria-haspopup", "dialog");
-    if (ryanOneCompact()) top.append(ryanOneRecordingButton());
     top.append(menu);
     const dot = el("span", "compact-connection"); dot.setAttribute("role", "status");
     top.querySelector(".terminal-title-group")?.prepend(dot);
   }
-  if (top && ryanOneCompact() && !top.querySelector(".ryan-recording")) top.append(ryanOneRecordingButton());
   syncRyanOneRecording();
   syncCompactConnection();
 }
