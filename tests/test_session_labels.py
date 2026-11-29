@@ -787,6 +787,57 @@ class HistoryHTTPTest(unittest.TestCase):
         self.assertEqual(self.request('GET', '/api/history/message?' + urlencode({**params, 'sessionId': str(uuid.uuid4())}))[0].status, 400)
         self.assertEqual(len(calls), 1)
 
+    def test_claude_history_selects_each_transcript_for_a_shared_worker_id(self):
+        from urllib.parse import urlencode
+        first, second = str(uuid.uuid4()), str(uuid.uuid4())
+        source = {'host': self.host['name'], 'agent': 'claude', 'id': 'claude-worker-123', 'home': '.claude'}
+        transcripts = {first: self.question(1), second: self.question(2)}
+        native_ids = []
+
+        def run(host, args, timeout):
+            self.assertEqual(args[0], 'history')
+            payload = json.loads(args[1])
+            native = payload['sources'][0]
+            native_ids.append(native['id'])
+            question = transcripts[native['id']]
+            if payload.get('questions'):
+                data = {'questions': [question], 'before': None}
+            else:
+                data = {'bodyHash': question['bodyHash'], 'text': question['snippet'], 'textOffset': 0}
+            return {'readOnly': True, 'results': [{'source': native, 'complete': True, **data}]}
+
+        self.board.runner = run
+        listed = self.board.state[self.host['name']]['data']
+        for kind in ('background', 'interactive'):
+            rows = [{**source, 'kind': kind, 'cwd': '/example/claude', 'sessionId': sid} for sid in transcripts]
+            for endpoint in ('message', 'questions'):
+                route = f'/api/history/{endpoint}?'
+                for case, catalog, sid, status in (
+                    ('first', rows, first, 200),
+                    ('second', rows, second, 200),
+                    ('missing', rows, None, 400),
+                    ('unlisted', rows, str(uuid.uuid4()), 400),
+                    ('duplicate', rows + [dict(rows[0])], first, 400),
+                    ('single', rows[:1], first, 200),
+                ):
+                    with self.subTest(kind=kind, endpoint=endpoint, case=case):
+                        listed['claude'] = catalog
+                        params = dict(source)
+                        if sid is not None:
+                            params['sessionId'] = sid
+                        if endpoint == 'message':
+                            params['bodyHash'] = transcripts.get(sid, transcripts[first])['bodyHash']
+                        before = len(native_ids)
+                        response, data = self.request('GET', route + urlencode(params))
+                        self.assertEqual(response.status, status, data)
+                        self.assertEqual(native_ids[before:], [sid] if status == 200 else [])
+                        if status == 200:
+                            question = transcripts[sid]
+                            if endpoint == 'message':
+                                self.assertEqual(data['text'], question['snippet'])
+                            else:
+                                self.assertEqual(data['questions'], [question])
+
     def test_message_read_is_authenticated_bound_to_listed_source_and_read_only(self):
         from urllib.parse import urlencode
         calls = []

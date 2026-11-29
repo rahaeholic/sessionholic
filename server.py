@@ -4185,14 +4185,17 @@ class Handler(BaseHTTPRequestHandler):
         its sessionId when it has no worker id), refusing a changed or ambiguous one."""
         if isinstance(given, dict) and given.get('agent') == 'codex' and not given.get('home'):
             raise ValueError('Codex 세션의 계정 홈을 확인해 주세요.')
-        data = {'source': given}
-        ref = label_reference(data['source'])
+        ref = label_reference(given)
+        session_id = (given.get('sessionId') or None) if ref['agent'] == 'claude' else None
+        selector = {**ref, 'sessionId': session_id} if session_id else ref
         board = self.server.board
         with board.lock:
-            board.source(ref)  # Validate the registered host and listed native selector.
+            board.source(selector)  # Validate the registered host and listed native selector.
             host = board.state[ref['host']]
             matches = []
             for row in (host.get('data') or {}).get(ref['agent'], []):
+                if session_id and row.get('sessionId') != session_id:
+                    continue
                 candidate = {**copy.deepcopy(row), 'host': ref['host'], 'agent': ref['agent']}
                 try:
                     if label_reference(candidate) == ref:
@@ -4202,7 +4205,7 @@ class Handler(BaseHTTPRequestHandler):
             if len(matches) != 1:
                 raise ValueError('세션의 계정 홈 또는 중복 식별자를 확인해 주세요. 목록에서 다시 선택해 주세요.')
             source = {**matches[0], **ref, 'hostLabel': host['label'], 'online': host['ok'], 'fetchedAt': host['fetchedAt']}
-            if ref['agent'] == 'claude' and (data['source'].get('sessionId') or None) != (source.get('sessionId') or None):
+            if ref['agent'] == 'claude' and session_id != (source.get('sessionId') or None):
                 raise ValueError('Claude 세션의 대화 식별자가 바뀌었습니다. 목록에서 다시 선택해 주세요.')
         return source
 
