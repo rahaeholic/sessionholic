@@ -287,6 +287,17 @@
 .woni-message-line .woni-message-body { min-width: 0; }
 .woni-sent-time { flex: none; padding-bottom: 2px; color: var(--label-2); font-size: var(--fs-cap); line-height: 1.4; white-space: nowrap; }
 .woni-divider { margin: 20px 0 6px; color: var(--label-2); font-size: var(--fs-cap); font-weight: 600; line-height: 1.4; text-align: center; }
+/* The kind of a message Woni started sits after its time as a small badge; only a decision still waiting for an answer
+   takes the accent colour, and a resolved one says so beside it. */
+.woni-notice-badge { display: inline-block; max-width: 100%; margin-inline-start: 2px; padding: 1px 8px; border-radius: 999px; background: var(--fill-soft); color: var(--label-2); font-size: var(--fs-cap); font-weight: 600; line-height: 1.5; white-space: nowrap; vertical-align: baseline; }
+.woni-notice-badge.is-decision { background: var(--accent-fill); color: var(--on-accent); }
+.woni-notice-badge.is-decision.is-resolved { background: var(--fill-soft); color: var(--label-2); }
+.woni-notice-state { margin-inline-start: 2px; color: var(--label-2); font-weight: 500; white-space: nowrap; }
+/* Under an alert that names a Gideon task: the bubble is inline, so the button takes its own line. */
+.woni-message.assistant > .woni-gideon-open { display: block; width: fit-content; max-width: 100%; min-height: 40px; margin-top: 6px; padding: 8px 14px; border: 0; border-radius: 999px; background: var(--accent-tint); color: var(--accent-strong); font: inherit; font-size: var(--fs-sub); font-weight: 600; line-height: 1.4; text-align: left; overflow-wrap: anywhere; cursor: pointer; touch-action: manipulation; }
+@media (hover: hover) { .woni-message.assistant > .woni-gideon-open:hover { background: var(--accent-tint-press); } }
+.woni-message.assistant > .woni-gideon-open:active { transform: scale(var(--press-scale)); }
+.woni-message.assistant > .woni-gideon-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .woni-message-time { margin-left: auto; padding: 0 4px; color: var(--label-2); font-size: var(--fs-cap); line-height: 1.4; white-space: nowrap; }
 .woni-send-status { margin: 4px 4px 0; color: var(--label-2); font-size: var(--fs-cap); text-align: right; }
 .woni-send-status button { margin-left: 8px; padding: 4px 8px; border: 0; border-radius: 8px; color: var(--accent); background: transparent; font: inherit; cursor: pointer; }
@@ -493,7 +504,7 @@
 @media (prefers-reduced-motion: reduce) {
   .woni-detail, .woni-notice, .woni-message[data-state="working"] .woni-message-body { animation: none; }
   .woni-check::before, .woni-composer, .woni-message-body, .woni-main, .woni-side, .woni-scrim { transition: none !important; }
-  .woni-message-actions button:active, .woni-suggestions button:active, .woni-chips button:active, .woni-note-card:active, .woni-find-row:active, .woni-check:active:not(:disabled)::before { transform: none; }
+  .woni-message-actions button:active, .woni-suggestions button:active, .woni-chips button:active, .woni-note-card:active, .woni-find-row:active, .woni-check:active:not(:disabled)::before, .woni-message.assistant > .woni-gideon-open:active { transform: none; }
 }
 @media (max-width: 600px) {
   .woni-dialog { width: calc(100% - 16px); height: calc(var(--app-height, 100dvh) - 16px); }

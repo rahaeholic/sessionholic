@@ -191,8 +191,27 @@ CHAT_KEYS = ("id", "kind", "text", "answer", "status", "progress", "createdAt", 
              "retriedBy", "errorKind", "toolsRan")  # 실패·중단 안내와 다시 보내기
 
 
+NOTICES = ("decision", "deployed", "result", "todo")
+NOTICE_STATES = ("open", "resolved")
+GIDEON_TASK_ID = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
+
+
+def notice_fields(row):
+    # What kind of alert a chat is, the state of a decision and the Gideon task it concerns. Each field passes only when it
+    # is one of the known values, else it is left out: the screen shows a plain alert and no button.
+    output = {}
+    if isinstance(row.get("notice"), str) and row["notice"] in NOTICES:
+        output["notice"] = row["notice"]
+    if isinstance(row.get("noticeState"), str) and row["noticeState"] in NOTICE_STATES:
+        output["noticeState"] = row["noticeState"]
+    if isinstance(row.get("gideonTaskId"), str) and GIDEON_TASK_ID.fullmatch(row["gideonTaskId"]):
+        output["gideonTaskId"] = row["gideonTaskId"]
+    return output
+
+
 def clean_chat(chat):
     item = {key: chat[key] for key in CHAT_KEYS if key in chat}
+    item.update(notice_fields(chat))
     if type(chat.get("seq")) is int and chat["seq"] >= 0:
         item["seq"] = chat["seq"]  # the chat's place in Woni's whole list: pages fetched apart are merged by it
     item["attachments"] = [{key: file[key] for key in ("id", "name", "size", "mime") if key in file}
@@ -218,6 +237,7 @@ def clean_chat_search(result):
     hit = ("id", "kind", "status", "createdAt", "finishedAt", "stream", "streamTitle", "question", "snippet")
     def clean(row):
         item = pick(row, hit)
+        item.update(notice_fields(row))
         if type(row.get("seq")) is int:
             item["seq"] = row["seq"]
         return item

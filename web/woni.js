@@ -194,11 +194,34 @@
     }
     return nav;
   }
-  function openGideonPanel() {
+  // The board's own Gideon entry button: missing or hidden means this screen cannot open Gideon.
+  function gideonLaunch() {
     const target = document.querySelector?.(".gideon-launch");
-    if (!target || target.hidden) { notify("이 화면에서는 기디언을 열 수 없어요."); return; }
+    return target && !target.hidden ? target : null;
+  }
+  function openGideonPanel() {
+    const target = gideonLaunch();
+    if (!target) { notify("이 화면에서는 기디언을 열 수 없어요."); return; }
     dialog.close(); target.click();
   }
+  // Gideon opens a task from the hash of the page it sits in (#gideon/<task id>, handled on hashchange). This is the
+  // frame's own location: in a split pane that frame holds both Woni and Gideon, so never the parent's.
+  const gideonTaskPattern = /^[A-Za-z0-9_.:-]{1,64}$/, gideonHashPattern = /^#gideon(?:\/([A-Za-z0-9_.:-]{1,64}))?$/;
+  function openGideonTask(id) {
+    if (!gideonLaunch()) { notify("이 화면에서는 기디언을 열 수 없어요."); return; }
+    dialog.close();
+    globalThis.location.hash = id ? `#gideon/${id}` : "#gideon";
+  }
+  // A #gideon link in an answer that points at this board opens in this tab; any other link keeps its new tab.
+  messages.addEventListener("click", (event) => {
+    const link = event?.target?.closest?.("a[href]");
+    if (!link || event.defaultPrevented || event.button > 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    let url;
+    try { url = new URL(link.href, globalThis.location.href); } catch (_) { return; }
+    const match = gideonHashPattern.exec(url.hash);
+    if (url.origin !== globalThis.location.origin || !match) return;
+    event.preventDefault(); openGideonTask(match[1]);
+  });
   function answerTime(seconds) {
     if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds <= 0) return null;
     const date = new Date(seconds * 1000);
@@ -268,7 +291,34 @@
     return rows.filter((row) => row.kind !== "question").at(-1)?.id || null;
   }
   function latestAnswerId(chats) { return latestRowId(chatRows(chats)); }
-  // Row key -> centered line: the first row of a day shows the day, a message Woni started shows its time.
+  // What a message Woni started is (the publisher names it in chat.notice); an unnamed or unknown one is a plain 알림.
+  const noticeLabels = new Map([["decision", "결정 필요"], ["deployed", "배포 완료"], ["result", "작업 결과"], ["todo", "할 일 알림"]]);
+  function noticeLabel(chat) { return noticeLabels.get(chat?.notice) || "알림"; }
+  const decisionResolved = (chat) => chat?.notice === "decision" && chat.noticeState === "resolved";
+  // The small badge after an alert's time; only a decision needing an answer takes the accent colour, and a resolved
+  // one says so next to it.
+  function noticeBadges(chat) {
+    const decision = chat?.notice === "decision", resolved = decisionResolved(chat);
+    const badge = el("span", `woni-notice-badge${decision ? " is-decision" : ""}${resolved ? " is-resolved" : ""}`, noticeLabel(chat));
+    return resolved ? [badge, el("span", "woni-notice-state", " 처리됨")] : [badge];  // the space keeps the two words apart for text and screen readers
+  }
+  function noticeDivider(text, chat) {
+    const line = el("p", "woni-divider", chat ? `${text} ` : text);
+    if (chat) line.append(...noticeBadges(chat));
+    return line;
+  }
+  // Under an alert that names a Gideon task: opens that task in this tab. A decision asks for the decision (or its
+  // progress once resolved), any other notice shows the result.
+  function gideonOpenButton(chat) {
+    if (typeof chat?.gideonTaskId !== "string" || !gideonTaskPattern.test(chat.gideonTaskId)) return null;
+    const decision = chat.notice === "decision";
+    const label = !decision ? "기디언에서 결과 보기" : decisionResolved(chat) ? "기디언에서 진행 보기" : "기디언에서 결정 열기";
+    const node = action(label, () => openGideonTask(chat.gideonTaskId));
+    node.className = "woni-gideon-open"; node.dataset.gideonTask = chat.gideonTaskId;
+    return node;
+  }
+  // Row key -> { text, chat }: the first row of a day shows the day, a message Woni started shows its time (and its chat,
+  // which draws the notice badge).
   function timeDividers(rows, chats, now = Date.now() / 1000) {
     const out = new Map(); let lastDay = null;
     for (const row of rows) {
@@ -276,8 +326,8 @@
       if (!validSeconds(at)) continue;
       const day = dayNumber(at), newDay = day !== lastDay, alert = chats.get(row.id)?.kind === "alert";
       lastDay = day;
-      if (alert) out.set(row.key, `${newDay ? dayLabel(at, now) + " " : ""}${clockLabel(at)} · 먼저 알림`);
-      else if (newDay) out.set(row.key, dayLabel(at, now));
+      if (alert) out.set(row.key, { text: `${newDay ? dayLabel(at, now) + " " : ""}${clockLabel(at)}`, chat: chats.get(row.id) });
+      else if (newDay) out.set(row.key, { text: dayLabel(at, now) });
     }
     return out;
   }
@@ -405,6 +455,8 @@
       line.append(time, content); article.append(line);
     } else article.append(content);
     if (link) article.append(link);
+    const gideon = role === "assistant" && chat?.kind === "alert" ? gideonOpenButton(chat) : null;
+    if (gideon) article.append(gideon);
     const answered = role === "assistant" ? answerClock(chat) : "";
     if (answered) {
       const time = el("time", "woni-answer-time", answered);
@@ -1284,7 +1336,7 @@
   }
   function hitRow(hit, query) {
     const card = button("", "woni-find-row", () => openSearchResult(hit)), top = el("span", "woni-find-top");
-    top.append(el("span", "woni-find-stream", hit.streamTitle || (hit.kind === "alert" ? "먼저 알림" : "흐름 없음")),
+    top.append(el("span", "woni-find-stream", hit.streamTitle || (hit.kind === "alert" ? noticeLabel(hit) : "흐름 없음")),
       el("span", "woni-find-time", listTime(Number(hit.createdAt))));
     card.append(top);
     if (hit.question) card.append(highlighted("woni-find-question", `나: ${hit.question}`, query));
@@ -1538,7 +1590,8 @@
     shownRows = rows;
     for (const item of rows) {
       const chat = byId.get(item.id);
-      if (dividers.has(item.key)) nodes.push(el("p", "woni-divider", dividers.get(item.key)));
+      const divider = dividers.get(item.key);
+      if (divider) nodes.push(noticeDivider(divider.text, divider.chat));
       const first = nodes.length;
       if (item.kind !== "answer") askRow(nodes, chat, item);
       if (item.kind !== "question") answerRow(nodes, chat, item, latestId);
