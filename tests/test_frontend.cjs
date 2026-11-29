@@ -18590,6 +18590,67 @@ test('Android tablet and wider board child panes keep full session controls', ()
   assert.equal(compact(), false, 'narrow pane inside the wide workspace');
 });
 
+test('Android 태블릿의 넓은 터미널 헤더에서 Ryan One 녹음을 제어한다', () => {
+  const c = client(undefined, noChatTimers), { document: doc, window: win } = c.context;
+  const header = node(), root = doc.documentElement;
+  const createElement = doc.createElement;
+  doc.createElement = tag => {
+    const element = createElement(tag);
+    element.getAttribute = name => element.attributes[name] ?? null;
+    return element;
+  };
+  root.setAttribute = (name, value) => { root[name] = value; };
+  header.querySelector = selector => byClass(header, selector.slice(1))[0] || null;
+  doc.querySelector = selector => selector === '.terminal-header' ? header : null;
+  doc.querySelectorAll = selector => byClass(header, selector.slice(1));
+  const controls = () => byClass(header, 'ryan-recording');
+  c.context.navigator = { userAgent: 'Mozilla/5.0 Android 15' };
+  c.context.screen = { width: 1280, height: 800 };
+  Object.assign(win, { innerWidth: 1280, innerHeight: 800, ryanOneRecording: 'recording' });
+  win.matchMedia = query => ({ matches: query === '(max-width: 700px)' && win.innerWidth <= 700 });
+
+  c.updateViewport();
+  assert.equal(controls().length, 0, 'a wide browser without RyanOneHost has no recording control');
+
+  let opened = 0;
+  win.RyanOneHost = { compact: true, openRecording() { opened++; } };
+  c.windowEvents['ryanone-ready']();
+  assert.equal(root['data-compact-mobile'], 'false');
+  assert.equal(controls().length, 1, 'one recording control in the wide terminal header');
+  assert.equal(header.querySelector('.compact-terminal-menu'), null);
+  const [control] = controls();
+  assert.equal(control.hidden, false);
+  assert.equal(control.dataset.paused, 'false');
+  assert.equal(control.getAttribute('aria-label'), '녹음 중 · 제어 열기');
+  control.events.click();
+  assert.equal(opened, 1);
+
+  win.ryanOneRecording = 'paused';
+  c.windowEvents['ryanone-recording']();
+  assert.equal(control.hidden, false);
+  assert.equal(control.dataset.paused, 'true');
+  assert.equal(control.getAttribute('aria-label'), '녹음 일시정지 · 제어 열기');
+  for (const width of [600, 1280]) {
+    win.innerWidth = width;
+    c.updateViewport();
+    assert.equal(root['data-compact-mobile'], String(width <= 700));
+    assert.deepEqual(controls(), [control]);
+    assert.equal(control.hidden, false);
+  }
+
+  win.ryanOneRecording = 'idle';
+  c.windowEvents['ryanone-recording']();
+  assert.equal(control.hidden, true);
+});
+
+test('넓은 터미널 헤더에서 활성 녹음 버튼과 상태 표시가 보인다', () => {
+  const css = styleSheet();
+  assert.ok(/\.terminal-header > \.ryan-recording:not\(\[hidden\]\)[^{]*\{[^}]*display: inline-flex/.test(css), 'the wide header displays the active button');
+  assert.ok(/\.terminal-header > \.ryan-recording::before[^{]*\{[^}]*background: var\(--recording\)/.test(css), 'the wide header shows the recording dot');
+  assert.ok(/\.terminal-header > \.ryan-recording\[data-paused="true"\]::before[^{]*\{[^}]*box-shadow:/.test(css), 'the wide header shows pause bars');
+  assert.ok(/^\[hidden\]\s*\{\s*display: none !important/m.test(css), 'hidden overrides the layout display');
+});
+
 test('Android window and visual viewport events measure one layout per frame', () => {
   const c = client(undefined, noChatTimers), win = c.context.window;
   const events = {}, heights = [];
