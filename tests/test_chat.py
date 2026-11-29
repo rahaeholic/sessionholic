@@ -2352,6 +2352,34 @@ class ChatClaudeTest(unittest.TestCase):
             self.send()
         self.assertEqual([paste[0] for paste in self.terms.pastes], [TERMINAL_ID])
 
+    def test_resumed_claude_waiting_on_the_folder_trust_gate_is_answered_only_for_its_own_folder(self):
+        listed = self.ended_claude_session()
+        cwd = str(self.project)
+        gate = ('Accessing workspace:\n\n ' + cwd + '\n\n Quick safety check: Is this a project you created or one you trust?\n'
+                ' Security guide\n\n ❯ No, exit\n   Yes, I trust this folder\n\n Enter to confirm · Esc to cancel\n')
+        self.assertEqual(chat.claude_trust_keys(gate, cwd), ['Down', 'Enter'])
+        self.assertEqual(chat.claude_trust_keys(gate.replace('❯ No', '  No').replace('   Yes', ' ❯ Yes'), cwd), ['Enter'])
+        self.assertIsNone(chat.claude_trust_keys(gate, cwd + '/other'), 'another folder is never trusted')
+        self.assertIsNone(chat.claude_trust_keys('❯ 1. 예\n  2. 아니요\n', cwd))
+        def launch(plan_id, request_id):
+            terminal = self.terminal(kind='interactive')
+            terminal['mode'] = 'resume'
+            return {'terminal': terminal, 'mode': 'resume'}
+        base = self.flow.transfers.rpc
+        def rpc(host, op, args, timeout):
+            if op == 'chat' and args.get('action') == 'capabilities' and not listed['now'] and self.terms.keys:
+                listed['now'] = True  # registers only after the gate was answered
+            return base(host, op, args, timeout)
+        self.flow.transfers.rpc = rpc
+        self.terms.screen = gate
+        with patch.object(self.flow, 'plan', return_value={'id': 'plan-resume', 'allowed': True}), \
+                patch.object(self.flow, 'launch', side_effect=launch), \
+                patch.object(self.chat, '_settled', return_value=True), patch.object(self.chat, 'sleep', lambda seconds: None):
+            connected = self.chat.connect({'source': CLAUDE_REF, 'requestId': 'connect-0001'})
+        self.assertTrue(connected['connected'])
+        self.assertEqual(self.terms.keys, [(TERMINAL_ID, ['Down', 'Enter'])], 'answered once')
+        self.assertEqual(self.terms.pastes, [])
+
     def test_resumed_claude_that_is_not_listed_as_the_same_conversation_gets_no_message(self):
         self.ended_claude_session()
         launched = []

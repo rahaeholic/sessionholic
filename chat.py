@@ -1091,6 +1091,7 @@ class Chat:
         listed = {**source, 'kind': 'interactive'}
         listed.pop('listedKind', None)
         deadline = time.monotonic() + CLAUDE_RESUME_SECONDS
+        trusted = False
         while True:
             try:
                 current = self.rpc(host, 'capabilities', listed)
@@ -1098,6 +1099,8 @@ class Chat:
                     break
             except (RuntimeError, OSError, ValueError):
                 pass
+            if not trusted:
+                trusted = self._trust_resumed_folder(terminal['id'], source.get('cwd'))
             if time.monotonic() >= deadline:
                 raise SendRejected(CLAUDE_RESUME_UNCONFIRMED, 409)
             self.sleep(0.5)
@@ -1105,6 +1108,20 @@ class Chat:
             self.unsettled.add(terminal['id'])
             raise SendRejected(CLAUDE_NOT_READY, 409)
         return terminal
+
+    def _trust_resumed_folder(self, terminal_id, cwd):
+        """Claude asks again on every start whether to trust the home folder ("Yes lasts for this
+        session only"), so a reopened conversation from there waits on that gate and never lists.
+        Ryan chose (2026-11-30) that the board answers Yes, only on the terminal it just opened
+        for this exact conversation and only when the gate names the conversation's own folder."""
+        try:
+            keys = claude_trust_keys(self.workflow.terminals.capture(terminal_id), cwd)
+            if keys:
+                self.workflow.terminals.send_keys(terminal_id, keys)
+                return True
+        except (RuntimeError, OSError, ValueError):
+            pass
+        return False
 
     def _claude_connecting(self, source):
         """A new-session launcher may take a short time to record its exact Claude link."""
@@ -2324,3 +2341,25 @@ class Chat:
             return result
         finally:
             lock.release()
+
+
+def claude_trust_keys(screen, cwd):
+    """Keys that pick "Yes, I trust this folder" on Claude Code's folder trust gate for `cwd`;
+    None for any other screen or folder."""
+    if not isinstance(screen, str) or not isinstance(cwd, str) or not cwd:
+        return None
+    lines = [line.strip() for line in screen.splitlines() if line.strip()]
+    try:
+        at = lines.index('Accessing workspace:')
+    except ValueError:
+        return None
+    if at + 1 >= len(lines) or lines[at + 1] != cwd or 'Quick safety check' not in screen:
+        return None
+    options = [line for line in lines[at + 2:] if line.lstrip('❯ ').startswith(('No, exit', 'Yes, I trust this folder'))]
+    if [o.lstrip('❯ ') for o in options] != ['No, exit', 'Yes, I trust this folder']:
+        return None
+    if options[1].startswith('❯'):
+        return ['Enter']
+    if options[0].startswith('❯'):
+        return ['Down', 'Enter']
+    return None
