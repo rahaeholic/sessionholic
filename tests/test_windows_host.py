@@ -403,6 +403,72 @@ class WindowsRoutingTest(unittest.TestCase):
                 self.flow.close_idle_runs()
             self.assertNotIn('a' * 32, self.flow.runs_at_rest)
 
+    def test_board_sweep_keeps_a_pinned_claude_run_and_waits_a_day_for_another(self):
+        self.board.hosts = [{**host, 'platform': 'macos'} for host in self.board.hosts]
+        other = '019aaaaa-0000-7000-8000-000000000011'
+        def claude(sid):
+            return {'host': HOST['name'], 'agent': 'claude', 'id': sid, 'home': None, 'cwd': CLAUDE_ROW['cwd'],
+                    'kind': 'interactive', 'sessionId': sid}
+        pinned, unpinned = claude(CLAUDE_REF['id']), claude(other)
+        self.board.state[HOST['name']]['data']['claude'] = [
+            {**CLAUDE_ROW, 'phase': 'idle'}, {**CLAUDE_ROW, 'id': other, 'sessionId': other, 'phase': 'idle'}]
+        codex = {'host': HOST['name'], 'agent': 'codex', 'id': SID, 'home': '.codex', 'cwd': ROW['cwd']}
+        rest = '\x1b[0m› \x1b[2mImplement {feature}\x1b[0m\n'
+        hours = 3600
+        rows = [{'id': 'a' * 32, 'host': HOST['name'], 'mode': 'new-session', 'program': 'claude',
+                 'nativeSource': pinned, 'idleSeconds': 48 * hours},
+                {'id': 'b' * 32, 'host': HOST['name'], 'mode': 'resume', 'agent': 'claude',
+                 'nativeSource': unpinned, 'idleSeconds': 4 * hours},
+                {'id': 'c' * 32, 'host': HOST['name'], 'mode': 'new-session', 'nativeSource': codex,
+                 'idleSeconds': 4 * hours}]
+        released = []
+        self.terms.idle_runs = lambda: [row for row in rows if row['id'] not in {tid for tid, _ in released}]
+        self.terms.release_run = lambda tid, min_idle=None: released.append((tid, min_idle)) or {'id': tid, 'host': HOST['name']}
+        self.terms.capture = lambda tid, styled=False, touch=True: rest
+        self.board.state[HOST['name']]['fetchedAt'] = int(time.time())
+        # Pinned on the board (a pin keeps the host, agent, worker id and conversation, no cwd).
+        self.flow.session_pinned.mark({key: pinned[key] for key in ('host', 'agent', 'id', 'home', 'sessionId')},
+                                      int(time.time()))
+        clock = [1000.0]
+        def sweep():
+            self.flow.close_idle_runs()
+            clock[0] += self.flow.RUN_REST_SECONDS
+            return self.flow.close_idle_runs()
+        with patch.object(self.flow, 'end_hold'), patch.object(server.time, 'monotonic', lambda: clock[0]):
+            # Three hours unused closes the Codex run as before; neither Claude run yet.
+            self.assertEqual(sweep(), ['c' * 32])
+            self.assertEqual(released, [('c' * 32, None)])
+            # A day unused closes the unpinned Claude run (checked again at a day); the pinned one never.
+            rows[1]['idleSeconds'] = terminal.CLAUDE_RUN_IDLE
+            self.assertEqual(sweep(), ['b' * 32])
+            self.assertEqual(released[-1], ('b' * 32, terminal.CLAUDE_RUN_IDLE))
+            rows[0]['idleSeconds'] = 30 * 24 * hours
+            self.assertEqual(sweep(), [])
+            # A pin store it cannot read closes no run that names a session.
+            released.clear()
+            rows[1]['nativeSource'] = unpinned
+            with patch.object(self.flow.session_pinned, 'sources', side_effect=server.GoalError('x', 'session_pinned')):
+                self.assertEqual(sweep(), [])
+        self.assertTrue(terminal.CLAUDE_RUN_IDLE >= 24 * hours > terminal.RUN_IDLE)
+
+    def test_a_run_the_sweep_ended_is_kept_as_a_run_ended_not_a_closed_view(self):
+        native = {'host': HOST['name'], 'agent': 'claude', 'id': CLAUDE_REF['id'], 'home': None,
+                  'cwd': CLAUDE_ROW['cwd'], 'kind': 'interactive', 'sessionId': CLAUDE_REF['id']}
+        run = {'id': 'd' * 32, 'mode': 'new-session', 'closed': True, 'closedReason': 'released',
+               'nativeSource': native, 'linkConfidence': 'exact'}
+        self.assertEqual(server.Workflow._recovery_entry(run)[2], 'run_released')
+        view = {**run, 'id': 'e' * 32, 'mode': 'attach'}
+        self.assertEqual(server.Workflow._recovery_entry(view)[2], 'released')
+        self.flow.remember_recovery(run)
+        origin = self.flow.recoveries.get(native)['provenance']
+        self.assertEqual((origin['closedReason'], origin['closure']), ('run_released', 'run_ended'))
+        # Kept for 세션 다시 열기, never taken as the user's own termination.
+        from launch import SavedSessionMissing
+        missing = transfer.WorkerError('gone', SavedSessionMissing.transfer_stage)
+        self.assertFalse(self.flow._forget_missing(self.flow.recoveries.get(native), missing, now=time.time() + 10 ** 6))
+        self.board.state[HOST['name']]['data']['claude'] = []  # its process ended: no longer listed
+        self.assertTrue(self.flow.resolve_source(native)['recoverySource'])
+
     def test_spare_connections_close_with_their_held_run(self):
         released = []
         self.terms.spare_attaches = lambda: [{'id': 'c' * 32}]

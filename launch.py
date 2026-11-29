@@ -248,6 +248,8 @@ def resume_preview(source, home=None):
     identity = _identity(source)
     result = {"source": {**identity, "cwd": source.get("cwd")}, "mode": "resume",
               "allowed": False, "blockedByBoard": False, "reason": None}
+    if identity["agent"] == "claude":
+        return _claude_resume_preview(source, identity, result, home)
     if identity["agent"] != "codex":
         return {**result, "reason": "저장된 Codex 세션만 같은 ID로 재개할 수 있습니다."}
     try:
@@ -265,6 +267,37 @@ def resume_preview(source, home=None):
         return {**result, **runtime}
     except (OSError, ValueError, sqlite3.Error):
         return {**result, "reason": "원본 계정과 저장된 세션을 확인하지 못했습니다."}
+
+
+def _claude_resume_preview(source, identity, result, home):
+    """A Claude conversation whose process ended reopens as `claude --resume <sessionId>` in
+    its own folder: its saved transcript must name exactly it (recover_saved_session), and
+    `claude agents` must list no run of it (a second process would write the same transcript)."""
+    from session_control import SessionControl
+    import transfer_native as native
+    try:
+        if source.get("blockedByBoard") is True or SessionControl(home).close_provenance(identity)["blockedByBoard"]:
+            return {**result, "blockedByBoard": True, "reason": "웹보드에서 종료한 세션입니다. 자동으로 다시 시작하지 않습니다."}
+        sid = source.get("sessionId")
+        if not isinstance(sid, str) or str(uuid.UUID(sid)) != sid:
+            return {**result, "reason": "Claude 대화 식별자를 확인하지 못해 다시 열지 않습니다."}
+        saved = recover_saved_session(source, home)["source"]
+        if saved.get("sessionId") != sid or not Path(saved["cwd"]).is_dir():
+            return {**result, "reason": "원본 작업 경로가 이 기기에 없습니다."}
+        profile = next((row for row in discover_profiles(home) if row["id"] == "claude:default"), None)
+        if not profile or not profile.get("available"):
+            return {**result, "reason": (profile or {}).get("reason") or "원본 계정을 사용할 수 없습니다."}
+        rows = json.loads(native._claude_run(native._claude_binary(home), ["agents", "--json", "--all"],
+                                             time.monotonic() + 8))
+        if not isinstance(rows, list):
+            return {**result, "reason": "원본 Claude 실행 상태를 확인하지 못했습니다. 다시 확인해 주세요."}
+        if any(isinstance(row, dict) and (row.get("sessionId") == sid or row.get("id") == identity["id"]) for row in rows):
+            return {**result, "runtimeKnown": True,
+                    "reason": "이 Claude 대화가 아직 실행 중입니다. 실행 중인 터미널에서 이어가 주세요."}
+        return {**result, "allowed": True, "runtimeKnown": True, "remoteAvailable": False,
+                "source": {**result["source"], "sessionId": sid, "cwd": saved["cwd"]}}
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        return {**result, "reason": "원본 계정과 저장된 Claude 대화를 확인하지 못했습니다."}
 
 
 def _resume_runtime(identity, record, home):
@@ -888,6 +921,17 @@ def build_launch(source, targetProfile, messages, state_dir, *, home=None):
             else:
                 result["argv"] = [binary, "resume", session_id, "--remote", "unix://" + str(path),
                                   "--cd", str(cwd)]
+        elif source.get("resume") is True:
+            # A conversation whose process ended, reopened under its own id (no --fork-session).
+            recovery = resume_preview(source, home)
+            if not recovery["allowed"]:
+                raise ValueError(recovery["reason"] or "이 Claude 대화를 다시 열 수 없습니다.")
+            session_id = recovery["source"]["sessionId"]
+            if Path(recovery["source"]["cwd"]).resolve() != cwd:
+                raise ValueError("저장된 대화와 원본 작업 경로가 다릅니다.")
+            result.update(mode="resume", argv=[binary, "--resume", session_id])
+            result["nativeSource"] = {"agent": "claude", "id": source["id"], "home": None, "host": source_host,
+                                      "cwd": recovery["source"]["cwd"], "kind": "interactive", "sessionId": session_id}
         else:
             if source.get("kind") != "background":
                 raise ValueError("Claude background 세션만 exact attach를 지원합니다. interactive 세션은 기존 터미널에서 열어야 합니다.")

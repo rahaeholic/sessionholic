@@ -706,20 +706,56 @@ def _listed_row(action, args, home):
     return {key: source.get(key) for key in ("state", "status", "kind", "cwd", "sessionId")}, path
 
 
+class ClaudeNotListed(ValueError):
+    """`claude agents` was read and does not list this session (by its worker id or conversation)."""
+
+
+def _saved_claude_row(source, home):
+    """For a read of a session `claude agents` no longer lists (its process ended): the row of
+    its own saved transcript, once that names exactly this conversation (sessionId) in exactly
+    this folder (launch.recover_saved_session); else None."""
+    sid = source.get("sessionId")
+    if source.get("kind") not in ("interactive", "background") or not isinstance(sid, str):
+        return None
+    try:
+        uuid.UUID(sid)
+        saved = launch.recover_saved_session(source, home)["source"]
+    except (ValueError, OSError, AttributeError):
+        return None
+    if saved.get("sessionId") != sid or saved.get("cwd") != source.get("cwd"):
+        return None
+    path = _transcript(home, sid)
+    if path is None:
+        return None
+    return {"state": None, "status": None, "kind": source["kind"], "cwd": saved["cwd"], "sessionId": sid}, path
+
+
 def _claude(identity, action, home, deadline, args):
     source = args.get("source") or {}
     listed = _listed_row(action, args, home)
+    saved = False
     if listed:
         row, transcript = listed
     else:
-        row, transcript = _agents_row(identity, home, deadline, source), None
-    result = {"source": identity, "phase": collector.claude_phase(row.get("state"), row.get("status")),
+        try:
+            row, transcript = _agents_row(identity, home, deadline, source), None
+        except ClaudeNotListed:
+            # Only a read shows the saved conversation; a send or capabilities still needs the
+            # listed session (chat connect reopens it first, server plan resume).
+            found = _saved_claude_row(source, home) if action == "read" else None
+            if found is None:
+                raise
+            (row, transcript), saved = found, True
+    result = {"source": identity, "phase": "closed" if saved else collector.claude_phase(row.get("state"), row.get("status")),
               "kind": row.get("kind"), "cwd": row.get("cwd"), "requiresNativeTerminal": True,
               "capabilities": {"canRead": True, "canSend": False, "canAttachImages": False,
                                "canAnswerApprovals": False, "canAnswerQuestions": False, "fallback": FALLBACK,
                                # The board delivers Claude input through its own attached terminal.
                                "reason": "Claude 입력은 보드가 연결한 터미널로 전달합니다."}}
     result['modelSettings'] = model_settings({**row, 'reasoningEffort': row.get('effort') or row.get('effortLevel')})
+    if saved:
+        # Its process ended (closed by the board's idle sweep, or by itself): not listed now.
+        result.update(sessionNotListed=True, runtimeKnown=True)
     if action == "read":
         sid = row.get("sessionId")
         if not isinstance(sid, str) or not collector.SESSION_ID.fullmatch(sid):
@@ -763,24 +799,31 @@ def _agents_row(identity, home, deadline, source):
     """The session's row as `claude agents` lists it now (exactly one, in the listed folder)."""
     binary = native._claude_binary(home)
     rows = json.loads(native._claude_run(binary, ["agents", "--json", "--all"], deadline))
+    sid = source.get("sessionId")
+    # Read and listing no row of this worker id or conversation (any kind, any folder).
+    absent = isinstance(rows, list) and not any(
+        isinstance(r, dict) and (r.get("id") == identity["id"] or (sid and r.get("sessionId") == sid)) for r in rows)
     if isinstance(rows, list) and source.get("listedKind"):
         rows = [row for row in rows if isinstance(row, dict) and row.get("kind") == source["listedKind"]]
     matches = [r for r in rows if isinstance(r, dict) and r.get("id") == identity["id"]] if isinstance(rows, list) else []
     if len(matches) > 1 and source.get("listedKind"):
         matches = [row for row in matches if row.get("cwd") == source.get("cwd")
                    and (not source.get("sessionId") or row.get("sessionId") == source["sessionId"])]
-    if not matches and source.get("kind") == "interactive" and source.get("sessionId") == identity["id"]:
-        # Board-created --session-id UUID differs from agents' terminal row ID.
-        # The server supplies this binding; cwd and native sessionId must agree.
+    if not matches and source.get("kind") == "interactive" and isinstance(sid, str):
+        # Board-created --session-id UUID differs from agents' terminal row ID, and a session
+        # reopened with --resume runs under a new worker id. The server supplies the
+        # conversation; cwd and native sessionId (a full UUID) must agree.
         try:
-            bound_id = str(uuid.UUID(identity["id"]))
+            bound_id = str(uuid.UUID(sid))
         except (ValueError, AttributeError):
             bound_id = None
-        if bound_id == identity["id"] and isinstance(rows, list) and source.get("cwd"):
+        if bound_id != sid:
+            bound_id = None
+        if bound_id and isinstance(rows, list) and source.get("cwd"):
             matches = [r for r in rows if isinstance(r, dict) and r.get("kind") == "interactive"
                        and r.get("sessionId") == bound_id and r.get("cwd") == source["cwd"]]
     if len(matches) != 1:
-        raise ValueError("정확한 원본 Claude 세션을 확인하지 못했습니다.")
+        raise (ClaudeNotListed if absent and not matches else ValueError)("정확한 원본 Claude 세션을 확인하지 못했습니다.")
     row = matches[0]
     if source.get("cwd") is not None and source["cwd"] != row.get("cwd"):
         raise ValueError("실제 Claude 세션의 작업 폴더가 변경되었습니다. 목록을 다시 읽어 주세요.")

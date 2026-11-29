@@ -59,6 +59,44 @@ class ExactRecoveryTest(unittest.TestCase):
         self.assertEqual([call.args[1] for call in rpc.call_args_list], ['recover_session', 'recover_session'])
         self.assertEqual(len(self.terms.calls), 1)
 
+    def test_an_ended_claude_conversation_plans_and_launches_a_resume_of_its_own_id(self):
+        sid = '019ccccc-0000-7000-8000-000000000003'
+        native = {'host': 'local', 'agent': 'claude', 'id': sid, 'home': None, 'cwd': SOURCE['cwd'],
+                  'kind': 'interactive', 'sessionId': sid}
+        self.terms.records = [{'id': 'b' * 32, 'nativeSource': native, 'mode': 'new-session', 'program': 'claude',
+                               'closed': True, 'alive': False, 'closedReason': 'released', 'linkConfidence': 'exact'}]
+        self.flow.capture_recoveries()
+        self.assertEqual(self.flow.recoveries.get(native)['provenance']['closure'], 'run_ended')
+        claude = {'id': 'claude:default', 'agent': 'claude', 'home': '.claude', 'label': '기본', 'available': True}
+        self.flow.profiles = lambda: [PROFILE, claude]
+        ref = {key: native[key] for key in ('host', 'agent', 'id', 'home', 'cwd', 'kind', 'sessionId')}
+        target = {'host': 'local', 'agent': 'claude', 'account': 'claude:default'}
+        fresh = {**native, 'phase': 'unknown', 'runtimeKnown': False}
+        seen = []
+        def build(source, profile, messages, state_dir):
+            seen.append(source)
+            return {'argv': ['/fixture/claude', '--resume', sid], 'cwd': SOURCE['cwd'], 'env': {}, 'mode': 'resume'}
+        with patch.object(self.flow.transfers, 'rpc', return_value={'source': fresh}), \
+             patch.object(self.flow, 'resume_preview', return_value={'allowed': True}) as preview, \
+             patch('server.shutil.which', return_value='/fixture/tmux'), patch('launch.build_launch', side_effect=build):
+            # Without resume an interactive Claude session is still not attached.
+            self.assertFalse(self.flow.plan({'source': ref, 'target': target})['allowed'])
+            plan = self.flow.plan({'source': ref, 'target': target, 'resume': True})
+            self.assertTrue(plan['allowed'], plan)
+            self.assertEqual(plan['mode'], 'resume')
+            result = self.flow.launch(plan['id'], 'claude-resume-0001')
+        self.assertTrue(preview.called)
+        self.assertIs(seen[0]['resume'], True)
+        self.assertEqual(seen[0]['sessionId'], sid)
+        terminal = result['terminal']
+        self.assertEqual((terminal['mode'], terminal['nativeSource']['sessionId']), ('resume', sid))
+        # Another account or agent never resumes it.
+        with patch.object(self.flow.transfers, 'rpc', return_value={'source': fresh}), \
+             patch('server.shutil.which', return_value='/fixture/tmux'), \
+             self.assertRaises(ValueError):
+            self.flow.plan({'source': ref, 'target': {'host': 'local', 'agent': 'codex', 'account': PROFILE['id']},
+                            'resume': True})
+
     def test_arbitrary_or_other_account_reference_never_calls_native(self):
         with patch.object(self.flow.transfers, 'rpc') as rpc:
             for changed in ({'id': SOURCE['id'][:-1] + '2'}, {'home': OTHER['home']}, {'host': 'other'}):

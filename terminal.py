@@ -68,6 +68,11 @@ CODEX_ATTACH_IDLE = 1800
 # SSH) unused this long is named for a screen check (Terminals.idle_runs): the board closes it
 # only when it rests at an empty prompt and the session it names is not at work.
 RUN_IDLE = 3 * 3600
+# A run of Claude Code is the session itself: closing its tmux ends the process and it leaves
+# `claude agents`. The board's own sweep (server close_idle_runs) leaves a pinned session's run
+# alone and closes another Claude run only after this long unused; a closed one can be opened
+# again from its transcript (세션 다시 열기). idle_runs' own default stays RUN_IDLE.
+CLAUDE_RUN_IDLE = 24 * 3600
 RUN_MODES = ("new-session", "resume", "handoff", "transfer")
 ACTIVITY_SAVE_INTERVAL = 30
 ACTIVITY_RECONNECT_GRACE = 300

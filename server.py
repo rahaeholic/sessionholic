@@ -1727,6 +1727,8 @@ class Workflow:
     def __init__(self, board, terminals, state_dir=STATE_DIR):
         self.board, self.terminals, self.state_dir = board, terminals, Path(state_dir)
         self.goals = Goals(state_dir)
+        # The board's pins (make_server shares its own store): close_idle_runs keeps their runs.
+        self.session_pinned = SessionPinned(state_dir)
         self.plans, self.requests = {}, {}
         from session_recovery import RetainedSessions
         self.recoveries = RetainedSessions(state_dir)
@@ -1798,6 +1800,10 @@ class Workflow:
         reason = info.get("closedReason")
         if reason == "user" and info.get("closeEffect") in ("view", "terminal"):
             reason = "view_closed"
+        from terminal import RUN_MODES
+        if reason == "released" and info.get("mode") in RUN_MODES:
+            # The board's sweep ended a run of its own CLI (close_idle_runs), not just a view.
+            reason = "run_released"
         return source, info.get("id"), reason
 
     def remember_recovery(self, terminal):
@@ -1943,8 +1949,8 @@ class Workflow:
             return False
         now = time.time() if now is None else now
         origin = record.get("provenance", {})
-        if origin.get("kind") == "listed-native" or origin.get("closure") == "connection":
-            return False  # A previously closed connection stays until the user hides it.
+        if origin.get("kind") == "listed-native" or origin.get("closure") in ("connection", "run_ended"):
+            return False  # A previously closed connection or run stays until the user hides it.
         if now - (record.get("openedAt") or now) < self.RECOVERY_GRACE:
             return False
         held = record.get("provenance", {}).get("terminalId")
@@ -2536,11 +2542,23 @@ class Workflow:
         if idle is None:
             return []
         from chat import screen_at_rest
+        from terminal import CLAUDE_RUN_IDLE
         now, closed, resting = time.monotonic(), [], set()
+        pins = None
         for row in idle():
             native = row.get("nativeSource")
             name = row.get('host') or (native or {}).get('host')
             if any(h['name'] == name and h.get('platform') == 'windows' for h in self.board.hosts):
+                continue
+            # A Claude run is its session: a pinned one stays, another only after CLAUDE_RUN_IDLE.
+            claude = (row.get("program") == "claude" or row.get("agent") == "claude"
+                      or (isinstance(native, dict) and native.get("agent") == "claude"))
+            if isinstance(native, dict):
+                if pins is None:
+                    pins = self.pinned_sources()
+                if pins is False or any(self.same_pinned(pin, native) for pin in pins):
+                    continue
+            if claude and (not isinstance(row.get("idleSeconds"), int) or row["idleSeconds"] < CLAUDE_RUN_IDLE):
                 continue
             if isinstance(native, dict):
                 host = self.board.state.get(native.get("host")) or {}
@@ -2567,7 +2585,8 @@ class Workflow:
             if now - self.runs_at_rest.setdefault(row["id"], now) < self.RUN_REST_SECONDS:
                 continue
             try:
-                ended = self.terminals.release_run(row["id"])
+                ended = (self.terminals.release_run(row["id"], min_idle=CLAUDE_RUN_IDLE) if claude
+                         else self.terminals.release_run(row["id"]))
             except (RuntimeError, OSError, ValueError, KeyError):
                 continue
             if ended is None:
@@ -2580,6 +2599,29 @@ class Workflow:
             closed.append(row["id"])
         self.runs_at_rest = {key: value for key, value in self.runs_at_rest.items() if key in resting}
         return closed
+
+    def pinned_sources(self):
+        """The pinned sessions' sources, or False when the pin store cannot be read (the
+        sweep then closes no run that names a session)."""
+        store = getattr(self, "session_pinned", None)
+        if store is None:
+            return []
+        try:
+            return store.sources()
+        except (GoalError, ValueError, OSError, RuntimeError):
+            return False
+
+    @classmethod
+    def same_pinned(cls, pin, native):
+        """A pin names this run's session (keeping a run, so a near match counts): for Claude
+        its worker id or conversation on the same host (a pin keeps no cwd), else its thread."""
+        if (not isinstance(pin, dict) or not isinstance(native, dict) or pin.get("agent") != native.get("agent")
+                or pin.get("host") != native.get("host")):
+            return False
+        if native.get("agent") == "claude":
+            names = {native.get("id"), native.get("sessionId")} - {None, ""}
+            return bool(names & ({pin.get("id"), pin.get("sessionId")} - {None, ""}))
+        return cls.identity(pin) == cls.identity(native)
 
     def start_hold_sweep(self):
         def run():
@@ -2888,8 +2930,9 @@ class Workflow:
         if (windows or host.get("platform") == "windows") and not same:
             raise ValueError(WINDOWS_READ_ONLY)
         resume = payload.get("resume") is True or bool(source.get("recoverySource") and same and source["agent"] == "codex" and source_host.get("platform") != "windows")
-        if resume and (not same or source["agent"] != "codex"):
-            raise ValueError("같은 기기·계정의 Codex 세션만 다시 열 수 있습니다.")
+        # A Claude conversation whose process ended reopens on its own Mac host (launch resume_preview).
+        if resume and (not same or (source["agent"] != "codex" and windows)):
+            raise ValueError("같은 기기·계정의 세션만 다시 열 수 있습니다.")
         resume = resume or (same and source["agent"] == "codex" and source.get("phase") in ("closed", "notLoaded"))
         allowed, reason, profile = True, None, None
         warnings, transfer_preview = [], None
@@ -2940,7 +2983,8 @@ class Workflow:
                              if item.get("alive") and not item.get("closed") and item.get("linkConfidence") != "estimated"
                              and isinstance(item.get("nativeSource"), dict)
                              and self.same_native(item["nativeSource"], source)), None)
-        if same and source["agent"] == "claude" and source.get("kind") != "background" and not windows and not existing:
+        if (same and source["agent"] == "claude" and source.get("kind") != "background" and not windows and not existing
+                and not resume):
             allowed, reason = False, "이 Claude 세션은 기존 터미널에서 실행 중입니다. 백그라운드 세션만 직접 연결할 수 있어요."
         if allowed and resume:
             preview = self.resume_preview(source)
@@ -5369,6 +5413,7 @@ def make_server(bind, port, board, token, terminals=None, workflow=None, state_d
         server.terminals.preserve_before_trim = server.workflow.preserve_terminal_locators
     server.workflow.capture_recoveries()
     server.workflow.goals = server.goals
+    server.workflow.session_pinned = server.session_pinned
     from session_history import Histories
     server.session_history = Histories(state_dir, lambda source, args: history_rpc(server, source, args))
     server.work = WorkService(board, server.goals, state_dir)

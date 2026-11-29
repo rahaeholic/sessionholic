@@ -445,6 +445,11 @@ test("an ended terminal says why without claiming a released run still executes"
   const attach = { id: "a".repeat(32), mode: "attach", host: "workstation", closed: true };
   assert.match(c.terminalEndedCopy({ ...attach, closedReason: "released" }), /보지 않아.*연결.*정리.*실행 상태.*확인/);
   assert.doesNotMatch(c.terminalEndedCopy({ ...attach, closedReason: "released" }), /계속됩니다/);
+  // A run of its own CLI the board's idle sweep ended: said as it is, with the way back.
+  for (const run of [{ ...attach, mode: "new-session" }, { ...attach, mode: undefined, metadata: { mode: "resume" } }]) {
+    assert.match(c.terminalEndedCopy({ ...run, closedReason: "released" }), /보드가 오래 쉬던 세션을 정리했어요 · 세션 다시 열기/);
+    assert.doesNotMatch(c.terminalEndedCopy({ ...run, closedReason: "released" }), /보지 않아/);
+  }
   assert.match(c.terminalEndedCopy({ ...attach, closedReason: "connection_ended" }), /잠들었거나 2분/);
   assert.doesNotMatch(c.terminalEndedCopy({ ...attach, host: "board", closedReason: "connection_ended" }), /잠들었/);
   assert.equal(c.terminalEndedCopy({ ...attach, closedReason: "user" }), c.terminalCloseCopy(attach).ended);

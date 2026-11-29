@@ -32,8 +32,16 @@ TERMINAL_ID = re.compile(r"[0-9a-f]{32}\Z")
 ORIGIN_FIELDS = {"source": 40, "initiator": 16, "initiatorEvidence": 40, "originator": 80, "entrypoint": 40,
                  "executionMode": 40, "parentSessionId": 128, "agentRole": 80}
 DISPLAY_FIELDS = {"title": 240, "account": 160, "hostLabel": 160}
-CLOSURES = ("none", "connection", "legacy_user_close", "explicit_termination")
-REASONS = (None, "user", "released", "connection_ended", "view_closed")
+# "run_ended": the board's idle sweep ended a terminal running its own CLI ("run_released"), so
+# the native process ended with it; "connection" only ever closed the board's terminal or view.
+CLOSURES = ("none", "connection", "run_ended", "legacy_user_close", "explicit_termination")
+REASONS = (None, "user", "released", "connection_ended", "view_closed", "run_released")
+
+
+def closure_of(reason):
+    """The closure a terminal's close reason records."""
+    return ("legacy_user_close" if reason == "user" else "run_ended" if reason == "run_released"
+            else "connection" if reason else "none")
 
 
 def same_claude_conversation(left, right):
@@ -155,8 +163,7 @@ def _record(value):
             or ("terminalId" in origin and (not isinstance(origin["terminalId"], str)
                                            or not TERMINAL_ID.fullmatch(origin["terminalId"])))):
         raise RecoveryError()
-    expected = ("legacy_user_close" if origin.get("closedReason") == "user"
-                else "connection" if origin.get("closedReason") else "none")
+    expected = closure_of(origin.get("closedReason"))
     if origin["closure"] not in (expected, "explicit_termination"):
         raise RecoveryError()
     return value
@@ -350,7 +357,7 @@ class RecoverySessions:
         if terminal_id is not None:
             origin["terminalId"] = terminal_id
         if closed_reason is not None:
-            origin.update(closedReason=closed_reason, closure="legacy_user_close" if closed_reason == "user" else "connection")
+            origin.update(closedReason=closed_reason, closure=closure_of(closed_reason))
         view_proven = closed_reason == "view_closed" and terminal_id is not None and prior and (
             prior["provenance"].get("terminalId") == terminal_id)
         if prior and prior["provenance"]["closure"] == "legacy_user_close" and not view_proven:
