@@ -9583,6 +9583,55 @@ test('consecutive tool records fold into one "도구 실행 N개" line that open
   assert.match(styleSheet(), /\.tool-item\.is-full \.tool-item-text \{[^}]*white-space: pre-wrap;/);
 });
 
+test('tool records return to their original groups when an answer reappears', (t) => {
+  const c = client(undefined, noChatTimers); const { s } = selectChat(c);
+  const list = c.get('messages');
+  const toolA = { role: 'tool', text: '$ npm test' };
+  const toolB = { role: 'tool', text: '$ git status\n두 번째 줄' };
+  const answer = { role: 'assistant', text: '테스트를 실행했습니다.' };
+  const separated = [toolA, answer, toolB];
+  c.renderMessages(s, separated);
+  const [first, , second] = list.children;
+  const [firstList, secondList] = [first.toolList, second.toolList];
+  const [recordA] = firstList.children;
+  const [recordB] = secondList.children;
+  second.toolToggle.events.click();
+  recordB.events.click();
+
+  // A browser moves a node out of its old parent when insertBefore reparents it.
+  for (const [target, other] of [[firstList, secondList], [secondList, firstList]]) {
+    const insertBefore = target.insertBefore;
+    target.insertBefore = function (record, before) {
+      if (other.children.includes(record)) other.removeChild(record);
+      return insertBefore.call(this, record, before);
+    };
+  }
+
+  c.renderMessages(s, [toolA, toolB]);
+  assert.deepEqual(list.children, [first]);
+  assert.deepEqual(firstList.children, [recordA, recordB]);
+  assert.equal(secondList.children.length, 0, 'the second group is empty after reparenting');
+
+  c.renderMessages(s, separated);
+  assert.equal(list.children.length, 3);
+  assert.equal(list.children[0], first);
+  assert.equal(list.children[2], second);
+  assert.deepEqual(firstList.children, [recordA]);
+  assert.equal(secondList.children.length, 1, 'the restored group displays its record');
+  assert.equal(secondList.children[0], recordB);
+  assert.equal(secondList.hidden, false);
+  assert.equal(recordB.attributes['aria-expanded'], 'true');
+
+  const mutations = [firstList, secondList].flatMap((box) =>
+    ['append', 'insertBefore', 'removeChild', 'replaceChildren'].map((method) => t.mock.method(box, method)));
+  c.renderMessages(s, separated.map((message) => ({ ...message })));
+  for (const mutation of mutations) assert.equal(mutation.mock.callCount(), 0, 'an unchanged group keeps its records mounted');
+  assert.equal(list.children[2], second);
+  assert.equal(secondList.children[0], recordB);
+  assert.equal(secondList.hidden, false);
+  assert.equal(recordB.attributes['aria-expanded'], 'true');
+});
+
 test('a tool record without toolKind is classified from the collector text', () => {
   const c = client(undefined, noChatTimers);
   const kinds = ['$ npm test', '파일 수정 · a.py', '웹 검색 · 날씨', 'Bash · 목록', 'Edit · a.py', 'Write · b', 'Read · c',
