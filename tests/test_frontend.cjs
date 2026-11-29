@@ -18712,6 +18712,77 @@ test('native board changes the visible session only for the matching layout ackn
   assert.equal(classes.has('show-detail'), true);
 });
 
+for (const scenario of ['native draft', 'native IME', 'native dictation', 'browser draft']) {
+  test(`phone session entry preserves composer layout: ${scenario}`, async () => {
+    const draft = '첫 번째 줄\n두 번째 줄\n세 번째 줄';
+    const storage = draftStorage(), first = client(undefined, noChatTimers);
+    first.context.localStorage = storage;
+    const saved = selectChat(first).entry;
+    saved.text = draft;
+    first.updateChatComposer(saved);
+
+    const c = client(undefined, noChatTimers), win = c.context.window, doc = c.context.document;
+    const classes = new Set(), requests = [];
+    const shown = () => classes.has('show-detail');
+    doc.body.classList = { add: name => classes.add(name), remove: name => classes.delete(name), contains: name => classes.has(name) };
+    doc.body.append = (measure) => Object.defineProperty(measure, 'scrollHeight', {
+      get: () => 20 + 22 * measure.value.split('\n').length,
+    });
+    c.context.navigator = { userAgent: 'Mozilla/5.0 Android 15', onLine: false };
+    Object.assign(win, { innerWidth: 384, innerHeight: 727,
+      matchMedia: q => ({ matches: q === '(max-width: 700px)' }),
+      getComputedStyle: () => ({ lineHeight: '22px' }) });
+    const native = scenario !== 'browser draft';
+    if (native) win.RyanOneHost = { compact: true, layoutViewport: true, setSessionLayout: (...args) => requests.push(args) };
+    c.windowEvents.DOMContentLoaded();
+    c.context.localStorage = storage;
+    const { s, entry } = selectChat(c);
+    c.state.selected = null;
+    c.select(s.key);
+    const detail = wireTree(c, c.get('detail'));
+    const actions = detail.querySelector('.detail-head-actions');
+    actions.prepend = (child) => actions.children.unshift(child);
+    const input = c.get('chat-input');
+    // A textarea in the hidden phone pane has no layout box.
+    Object.defineProperties(input, {
+      clientWidth: { get: () => shown() ? 300 : 0 },
+      scrollHeight: { get: () => shown() ? 86 : 0 },
+    });
+    await Promise.resolve();
+    assert.equal(input.value, draft);
+    if (native) {
+      assert.deepEqual(requests, [[true, 1]]);
+      assert.equal(shown(), false);
+      const editing = scenario !== 'native draft';
+      if (editing) {
+        input.style.height = '76px';
+        input.style.overflowY = 'auto';
+        input.scrollTop = 12;
+        doc.activeElement = input;
+        // Make a focus transfer in the display callback observable in the fixture.
+        const back = detail.querySelector('.back');
+        back.focus = () => { doc.activeElement = back; };
+        if (scenario === 'native IME') input.events.compositionstart();
+        else c.state.dictation = { field: input };
+      }
+      win.innerHeight = 857;
+      c.windowEvents.resize();
+      c.windowEvents['ryanone-layout']({ detail: 1 });
+    }
+    assert.equal(shown(), true);
+    if (scenario === 'native IME' || scenario === 'native dictation') {
+      assert.equal(input.style.height, '76px');
+      assert.equal(input.style.overflowY, 'auto');
+      assert.equal(input.scrollTop, 12);
+      assert.equal(doc.activeElement === input, true);
+      assert.equal(scenario === 'native IME' ? entry.composing : c.state.dictation.field === input, true);
+    } else {
+      assert.equal(input.style.height, '88px');
+      assert.equal(input.style.overflowY, 'hidden');
+    }
+  });
+}
+
 test('host-controlled keyboard resizes the board only when the native layout changes', () => {
   const c = client(undefined, noChatTimers), win = c.context.window, doc = c.context.document;
   const events = {}, heights = [];

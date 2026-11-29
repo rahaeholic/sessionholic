@@ -694,26 +694,36 @@ function setDetailShown(shown, { direction = null, focus = false } = {}) {
   const changed = host?.setSessionLayout
     ? document.body.classList.contains("show-detail") !== shown || !!state.nativeDetailPending
     : state.detailShown !== shown;
+  const waitForNativeLayout = host?.setSessionLayout && changed && !state.terminalVisible;
   state.detailShown = shown;
   const apply = () => {
     if (shown) document.body.classList.add("show-detail");
     else document.body.classList.remove("show-detail");
     syncCompactSessionLayout();
+    let preserveInput = false;
     // A phone lays the conversation out only now: a scroll set while it was
     // hidden did nothing, so a pinned one is put at its end once it has a size.
     if (shown) {
+      if (waitForNativeLayout && phoneLayout()) {
+        const selected = selectedSession(), input = $("chat-input");
+        if (selected && input) {
+          const entry = chatEntry(selected);
+          preserveInput = entry.composing || dictationListening(input);
+          if (!preserveInput) resizeChatInput(entry, selected);
+        }
+      }
       const list = $("messages");
       keepAtEnd(list);
       if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => keepAtEnd(list));
     }
-    if (focus) {
+    if (focus && !preserveInput) {
       // Entered from the keyboard (enterSession): its input, when it takes text already.
       if (shown) focusPendingInput() || focusDetailBack();
       else restoreSelectedCardFocus();
     }
   };
   let transition = null;
-  if (host?.setSessionLayout && changed && !state.terminalVisible) {
+  if (waitForNativeLayout) {
     const id = state.nativeDetailRequest = (state.nativeDetailRequest || 0) + 1;
     clearTimeout(state.nativeDetailPending?.timer);
     state.nativeDetailPending = { id, apply, timer: setTimeout(() => finishNativeDetail(id), 750) };
@@ -7330,6 +7340,8 @@ function queueChatInputResize(entry, input) {
 }
 function resizeChatInput(entry, selected = selectedSession() || null) {
   if (!currentChat(entry, selected) || $("chat-composer")?.dataset.source !== chatKey(entry.source)) return;
+  // The native resize can arrive while the phone's detail pane still has no layout box.
+  if (state.nativeDetailPending && phoneLayout() && !document.body.classList.contains("show-detail")) return;
   const input = $("chat-input");
   // Do not collapse a live IME candidate region to zero height during a poll or input event.
   if (entry.composing) return;
