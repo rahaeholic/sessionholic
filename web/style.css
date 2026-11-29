@@ -8668,3 +8668,45 @@ body.terminal-docked .detail-head > .chat-model-controls { grid-column: 1 / -1; 
 .agent-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .agent-row[aria-current="true"] { background: var(--accent-tint); }
 .agent-empty { margin: 4px 4px 0; color: var(--label-2); font-size: var(--fs-sub); }
+
+/* Ryan One layout for the two agent windows. */
+.agent-mobile-nav, .agent-mobile-nav[hidden] { display: none; }
+#woni-dialog, #woni-dialog .woni-main { background: var(--bg); }
+#woni-dialog .woni-head { min-height: 58px; padding: 7px 12px; }
+#woni-dialog .woni-head h2 { font-size: var(--fs-large); }
+#woni-dialog .woni-status:empty { display: none; }
+#woni-dialog .woni-messages, #woni-dialog .woni-panel, #woni-dialog .woni-work { border-top: 0; }
+#woni-dialog .woni-messages { padding-block-start: 10px; }
+#woni-dialog .woni-message-body { border: 1px solid transparent; }
+#woni-dialog .woni-message.assistant .woni-message-body { padding: 11px 15px; background: var(--bubble); }
+#woni-dialog [data-announcement="true"] .woni-message-body { border-color: var(--sep-strong); }
+#woni-dialog [data-announcement="true"] .woni-message-body > p:first-child { font-weight: 650; }
+#woni-dialog .woni-form { border-top: 0; padding-block-start: 6px; }
+#woni-dialog .woni-hint { color: var(--snippet); }
+#woni-dialog .woni-composer { border-color: var(--label-2); border-radius: 22px; }
+#woni-dialog .woni-composer:focus-within { border-color: var(--accent); }
+#woni-dialog .woni-activity-strip { display: flex; flex: none; flex-wrap: wrap; gap: 6px; max-width: 760px; width: 100%; margin-inline: auto; padding: 0 20px; }
+#woni-dialog .woni-activity-strip[hidden] { display: none; }
+#woni-dialog .woni-activity-strip button { min-height: 44px; padding: 6px 12px; border: 0; border-radius: var(--radius); background: var(--fill-soft); color: var(--accent-strong); font-weight: 600; }
+#woni-dialog .woni-work .agent-caption { color: var(--label); font-size: var(--fs-head); }
+#woni-dialog .woni-work .agent-group { background: var(--surface); border: 1px solid var(--sep); }
+#woni-dialog .woni-work .agent-row > :is(strong, span) { white-space: normal; overflow-wrap: anywhere; }
+
+@media (max-width: 899px) {
+  #woni-dialog .woni-tabs { display: none; }
+  .agent-mobile-nav { display: grid; flex: none; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 2px; margin: 0 12px max(6px, env(safe-area-inset-bottom)); padding: 3px; border: 1px solid var(--sep-strong); border-radius: var(--radius-l); background: var(--surface); }
+  .agent-mobile-nav button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; min-width: 0; min-height: 48px; padding: 3px 1px; border: 0; border-radius: var(--radius); background: transparent; color: var(--label-2); font: inherit; font-size: var(--fs-cap); font-weight: 600; line-height: 1.2; white-space: nowrap; }
+  .agent-mobile-nav button[aria-current="page"] { background: var(--accent-tint); color: var(--accent-strong); }
+  .agent-mobile-nav button:active { background: var(--fill-press); }
+  .agent-mobile-nav button:focus-visible { outline-offset: -2px; }
+}
+@media (max-width: 640px) {
+  #woni-dialog { inset: 0; width: 100%; height: var(--app-height, 100dvh); margin: 0; border-radius: 0; }
+  #woni-dialog .woni-head { padding-block-start: max(7px, var(--top-inset, 0px)); }
+  #woni-dialog .woni-messages, #woni-dialog .woni-activity-strip { padding-inline: 16px; }
+  #woni-dialog .woni-form { padding: 6px 12px 7px; }
+  #woni-dialog .woni-hint { display: none; }
+  #woni-dialog .woni-message { max-width: 94%; }
+  #woni-dialog .woni-message.user { max-width: 88%; }
+  #woni-dialog .woni-composer textarea { padding-top: 9px; }
+}

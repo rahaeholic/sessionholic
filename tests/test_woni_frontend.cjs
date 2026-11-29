@@ -14,6 +14,7 @@ function fixture(call, storage = new Map(), host = undefined, extra = {}) {
       setAttribute(name, value) { this[name] = value; },
       click() { return this.listeners.click?.(); },
       append(...items) { this.children.push(...items); },
+      insertBefore(node, anchor) { const at = this.children.indexOf(anchor); this.children.splice(at < 0 ? 0 : at, 0, node); },
       replaceChildren(...items) { this.children = items; },
       querySelector() { return this.submit; },
       focus() { this.focused = true; },
@@ -484,7 +485,7 @@ test('≡ 메뉴는 화면·최근 흐름 5개·오늘 정리·새로고침·설
   const dialog = nodes['woni-dialog'], menu = nodes['woni-menu'];
   const sideKeys = () => nodes['woni-side'].children.filter(node => node.dataset?.side).map(node => node.dataset.side);
   assert.deepEqual(sideKeys(), ['view:chat', 'view:tasks', 'view:notes', 'view:work', 'view:find',
-    'stream:flow-0', 'stream:flow-1', 'stream:flow-2', 'stream:flow-3', 'stream:flow-4', 'streams:all', 'do:today', 'do:refresh', 'do:settings']);
+    'stream:flow-0', 'stream:flow-1', 'stream:flow-2', 'stream:flow-3', 'stream:flow-4', 'streams:all', 'do:today', 'do:refresh', 'do:gideon', 'do:settings']);
   const item = key => nodes['woni-side'].children.find(node => node.dataset?.side === key);
   assert.equal(item('view:chat')['aria-current'], 'page');
   assert.equal(item('view:tasks').children[1].children[1].textContent, '3');  // 확인 필요 수
@@ -859,7 +860,9 @@ test('원이 반복 조회는 같은 말풍선을 유지하고 바뀐 답변·�
   running = 2;
   await tick();
   assert.equal(list.children[0], first);
-  assert.match(nodes['woni-status'].textContent, /작업 중 2/);
+  const activity = nodes['woni-main'].children.find(node => node.className === 'woni-activity-strip');
+  assert.equal(activity.hidden, false);
+  assert.equal(activity.children[0].textContent, '작업 중 2건');
   assert.equal(list.scrollTop, 160);
   chats = [{ ...chats[0], status: 'complete', answer: '답변 도착',
     attachments: [{ name: '자료.pdf' }], replyTo: { id: 'older', who: '원이', excerpt: '이전 답변' } }];
@@ -867,6 +870,9 @@ test('원이 반복 조회는 같은 말풍선을 유지하고 바뀐 답변·�
   assert.notEqual(list.children[0], first);
   assert.match(textOf(list), /이전 답변.*자료.pdf.*답변 도착/);
   assert.equal(list.scrollTop, 160);
+  activity.children[0].click();
+  assert.equal(nodes['woni-work'].hidden, false);
+  nodes['woni-chat-tab'].click();
 });
 
 test('작성 중인 웹 초안이나 미확인 전송은 네이티브 이동 대신 웹에서 이어 간다', async () => {
@@ -1807,7 +1813,7 @@ test('빠른 답장은 공유 문구를 한 번만 보내고 작성 중인 글�
   assert.equal(options.hidden, true);
 });
 
-test('원이 머리 상태 줄은 할 일 수가 늦게 와도 배지와 같은 수를 말한다', () => {
+test('할 일 수가 늦게 와도 원이의 바로가기는 배지와 함께 갱신된다', () => {
   // 2026-11-21: 배지는 '할 일 1'인데 상태 줄은 '지금 기다리는 일 없어요'로 남았다.
   const source = fs.readFileSync(require('node:path').join(__dirname, '..', 'web', 'woni.js'), 'utf8');
   const badge = source.slice(source.indexOf('function taskBadge() {'), source.indexOf('function shownTasks() {'));
