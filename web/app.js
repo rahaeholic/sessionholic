@@ -10785,8 +10785,12 @@ function toolGroupNode() {
   return row;
 }
 function updateToolGroup(row, items) {
+  const box = row.toolList;
   const previous = row.messageItem.items;
-  if (previous.length === items.length && previous.every((item, index) => item === items[index])) return;
+  // Another group can move the records while leaving the cached items intact.
+  const children = box.children;
+  if (previous.length === items.length && children.length === items.length &&
+    previous.every((item, index) => item === items[index] && children[index] === item.row)) return;
   const title = toolGroupTitle(items);
   const kinds = toolGroupKinds(items);
   if (row.toolTitle.textContent !== title) row.toolTitle.textContent = title;
@@ -10794,7 +10798,6 @@ function updateToolGroup(row, items) {
   row.toolToggle.setAttribute("aria-label", `${title}, ${kinds}`);
   // Records already shown stay mounted, so their own open state survives.
   const nodes = items.map((item) => item.row);
-  const box = row.toolList;
   for (const child of [...box.children]) if (!nodes.includes(child)) box.removeChild(child);
   nodes.forEach((node, index) => {
     if (box.children[index] !== node) box.insertBefore(node, box.children[index] || null);
