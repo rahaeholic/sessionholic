@@ -2715,7 +2715,7 @@ class Workflow:
                 continue
             wrong_host = native["host"] != host if host else program == "ssh" and native["host"] == origin
             wrong_agent = program in ("codex", "claude") and native["agent"] != program
-            if not (wrong_host or wrong_agent):
+            if not (wrong_host or wrong_agent or program == "claude-agents"):
                 continue
             deferred.add(terminal["id"])
             try:

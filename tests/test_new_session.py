@@ -793,6 +793,46 @@ class LinkNewSessionTest(unittest.TestCase):
         self.assertEqual(relinked['a']['nativeSource'], server.Workflow._native_of('remote', 'codex', actual))
         self.assertEqual(relinked['a']['linkConfidence'], 'estimated')
 
+    def test_confirmed_claude_agents_clears_its_saved_estimate_without_taking_a_new_one(self):
+        estimated_id, exact_id, codex_id = 'a' * 32, 'b' * 32, 'c' * 32
+        candidate = codex_row('1', 1003)
+        estimate = server.Workflow._native_of('local', 'codex', candidate)
+        exact = server.Workflow._native_of('local', 'codex', codex_row('2', 1004))
+        launcher = {'mode': 'new-session', 'host': 'local', 'createdAt': 1000, 'program': 'claude-agents'}
+        fixtures = {
+            estimated_id: {**launcher, 'nativeSource': estimate, 'linkConfidence': 'estimated'},
+            exact_id: {**launcher, 'nativeSource': exact, 'linkConfidence': 'exact'},
+            codex_id: {**launcher, 'program': 'codex'},
+        }
+        socket = 'fixture-claude-agents-unlink'
+        state = Path(self.temp.name) / 'terminals'
+        state.mkdir(mode=0o700)
+        saved = state / 'sessions.json'
+        saved.write_text(json.dumps([
+            {'id': uid, 'name': 'sb-' + uid, 'key': 'fixture-' + uid, 'socket': socket, 'metadata': metadata}
+            for uid, metadata in fixtures.items()
+        ]), encoding='utf-8')
+        manager = terminal.TerminalManager(state_dir=state, socket_name=socket)
+        self.addCleanup(manager.close)
+        self.flow.terminals = manager
+        self.rows['local']['codex'] = [candidate, codex_row('2', 1004)]
+        self.board.poll(LOCAL)
+
+        with patch.object(manager, '_live_names', return_value={'sb-' + uid for uid in fixtures}):
+            cleared = {row['id']: row for row in self.flow.linked_terminals()}
+            self.assertNotIn('nativeSource', cleared[estimated_id])
+            self.assertNotIn('linkConfidence', cleared[estimated_id])
+            self.assertEqual(cleared[exact_id]['metadata'], fixtures[exact_id])
+            self.assertNotIn('nativeSource', cleared[codex_id])
+            stored = {row['id']: row['metadata'] for row in json.loads(saved.read_text(encoding='utf-8'))}
+            self.assertEqual(stored, {**fixtures, estimated_id: launcher})
+
+            relinked = {row['id']: row for row in self.flow.linked_terminals()}
+            self.assertNotIn('nativeSource', relinked[estimated_id])
+            self.assertEqual(relinked[exact_id]['metadata'], fixtures[exact_id])
+            self.assertEqual(relinked[codex_id]['nativeSource'], estimate)
+            self.assertEqual(relinked[codex_id]['linkConfidence'], 'estimated')
+
     def test_cleared_estimate_preserves_holds_if_either_competitor_closes(self):
         a_id, b_id = 'a' * 32, 'b' * 32
         ssh = {'mode': 'new-session', 'host': 'local', 'program': 'ssh', 'programHost': 'remote'}
