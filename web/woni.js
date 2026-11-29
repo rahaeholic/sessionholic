@@ -196,7 +196,7 @@
   }
   function openGideonPanel() {
     const target = document.querySelector?.(".gideon-launch");
-    if (!target || target.hidden) return;
+    if (!target || target.hidden) { notify("이 화면에서는 기디언을 열 수 없어요."); return; }
     dialog.close(); target.click();
   }
   function answerTime(seconds) {
@@ -1679,7 +1679,7 @@
   }
   document.addEventListener("visibilitychange", refresh);
   function openPanel(next = "chat", allowNative = true) {
-    if (dialog.open) { setView(next); markVisibleRead(); return; }
+    if (dialog.open) { setView(next); return; }
     pending = savedPending();
     if (allowNative && !input.value && !attachments.length && !uploading && !pending && !replyTarget && !sending) {
       try {
@@ -1697,12 +1697,15 @@
       }
       replyBox.hidden = true;
     }
+    document.querySelector?.(".gideon-dialog[open]")?.close();
     renderAttachments(); dialog.showModal(); setView(next);
     loadTasks();  // once on opening, for the count on the to-do tab
     loadStreams();  // the menu's latest streams
     if (latestData || pending) show(latestData || { chats: [], activity: {} });
-    markVisibleRead();
-    if (next === "chat" && !touchDevice()) input.focus({ preventScroll: true });
+    if (next === "chat") {
+      markVisibleRead();
+      if (!touchDevice()) input.focus({ preventScroll: true });
+    }
     refresh();
   }
   open.addEventListener("click", () => openPanel());

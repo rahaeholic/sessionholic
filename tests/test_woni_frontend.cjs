@@ -1820,3 +1820,14 @@ test('할 일 수가 늦게 와도 원이의 바로가기는 배지와 함께 �
   assert.match(badge, /renderStatus\(\)/, 'the task badge refresh rewrites the status line too');
   assert.match(source, /statusRunning = running; renderStatus\(\);/);
 });
+
+test('원이 하단에서 기디언을 열 수 없으면 창을 유지하고 이유를 보여준다', async () => {
+  const call = async url => url.includes('availability') ? { enabled: true } : { chats: [], activity: {} };
+  const { app, nodes } = fixture(call);
+  await app.check(call);
+  nodes['woni-open'].click();
+  const nav = nodes['woni-main'].children.find(node => node.className === 'agent-mobile-nav');
+  nav.children.find(node => node.dataset.destination === 'gideon').click();
+  assert.equal(nodes['woni-dialog'].open, true);
+  assert.equal(nodes['woni-notice'].textContent, '이 화면에서는 기디언을 열 수 없어요.');
+});
