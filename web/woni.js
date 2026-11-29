@@ -11,6 +11,7 @@
   const resending = new Set();  // failed asks being resent (one request each)
   let attachments = [], uploading = false, uploadAbort = null, composing = false, compositionEndedAt = 0, authEpoch = 0;
   let replyTarget = null, filter = null, view = "chat", latestData = null, workData = null, workError = "";
+  let mobileNavigation, activityBar;
   let archiveStale = false, archiveRevision = null;
   let pendingState = "uncertain";
   let enabled = false, focusId = null;
@@ -176,6 +177,28 @@
   function action(label, fn) {
     const button = el("button", "", label); button.type = "button"; button.addEventListener("click", fn); return button;
   }
+  const agentItems = [
+    ["chat", "원이", "M20 11.5a8 8 0 0 1-8 8 8.6 8.6 0 0 1-3.4-.7L4 20l1.2-3.9A8 8 0 1 1 20 11.5ZM8.5 11.5h7"],
+    ["gideon", "기디언", "m8 8-4 4 4 4M16 8l4 4-4 4M13.5 5l-3 14"],
+    ["board", "하던일", "M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"],
+    ["tasks", "할 일", "m3 7 2 2 4-4m-6 9 2 2 4-4m3-4h9m-9 7h9"],
+    ["notes", "기록", "M5 9v6m4-9v12m3-15v18m3-15v12m4-9v6"],
+  ];
+  function makeAgentNav(active, select) {
+    const nav = el("nav", "agent-mobile-nav"); nav.setAttribute("aria-label", "하던일 화면 이동");
+    for (const [key, name, path] of agentItems) {
+      const item = action(name, () => select(key)); item.dataset.destination = key;
+      item.innerHTML = `<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${path}"/></svg><span>${name}</span>`;
+      if (key === active) item.setAttribute("aria-current", "page");
+      nav.append(item);
+    }
+    return nav;
+  }
+  function openGideonPanel() {
+    const target = document.querySelector?.(".gideon-launch");
+    if (!target || target.hidden) { notify("이 화면에서는 기디언을 열 수 없어요."); return; }
+    dialog.close(); target.click();
+  }
   function answerTime(seconds) {
     if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds <= 0) return null;
     const date = new Date(seconds * 1000);
@@ -289,11 +312,17 @@
   }
   function setView(value) {
     view = value; const isChat = value === "chat";
+    dialog.dataset.view = value;
     messages.hidden = !isChat; form.hidden = !isChat; work.hidden = value !== "work";
     tasksBox.hidden = value !== "tasks"; notesBox.hidden = value !== "notes"; findBox.hidden = value !== "find";
     filterBox.hidden = !isChat || !filter;
     for (const [tab, name] of [[chatTab, "chat"], [tasksTab, "tasks"], [notesTab, "notes"], [workTab, "work"], [findOpen, "find"]]) tab.setAttribute("aria-pressed", String(value === name));
     original.hidden = true;
+    if (mobileNavigation) for (const item of mobileNavigation.children) {
+      if (item.dataset.destination === (value === "work" || value === "find" ? "chat" : value)) item.setAttribute("aria-current", "page");
+      else item.setAttribute("aria-current", "false");
+    }
+    renderStatus();
     if (isChat && dialog.open) markVisibleRead();
     if (value === "work") { renderWork(); refresh(); }
     if (value === "tasks") { renderTasks(); loadTasks(); }
@@ -352,6 +381,7 @@
   function row(role, text, files = [], chat = null, tagFor = null, { askOf = null, link = null } = {}) {
     // The speaker name stays for screen readers only; the bubble side and colour show who is talking.
     const article = el("article", `woni-message ${role}`), label = el("span", "sr-only", role === "user" ? "라이언" : "원이");
+    if (chat?.kind === "alert") article.dataset.announcement = "true";
     const content = el("div", "woni-message-body");
     if (role === "user" && chat?.replyTo) {
       const quote = el("button", "woni-message-quote", `↩ ${chat.replyTo.who || "원문"} · ${chat.replyTo.excerpt || "원문 보기"}`);
@@ -522,7 +552,7 @@
       const group = el("div", "agent-group");
       for (const item of rows) {
         const busy = item.status === "queued" || item.status === "running";
-        const state = item.status === "queued" ? "순서를 기다리고 있어요" : item.status === "running" ? (item.progress || item.steps?.at(-1)?.tool || "작업하고 있어요")
+        const state = item.status === "queued" ? "순서를 기다리고 있어요" : item.status === "running" ? (item.progress || "작업하고 있어요")
           : item.status === "complete" ? "답변 완료" : "확인이 필요해요";
         const row = el("button", "agent-row"); row.type = "button";
         row.dataset.state = busy ? "progress" : item.status === "complete" ? "done" : "wait";
@@ -608,13 +638,19 @@
   function isDone(task) { return (taskSaving.get(task.id) || task.taskStatus) === "done"; }
   function reopenStatus(task) { return kindOf(task) === "delegated" && task.previousStatus === "reported" ? "reported" : "open"; }
   function attentionClass(text) { return String(text || "").includes("확인 필요") ? " is-attention" : ""; }
-  // 고정 소개 대신 지금 상태 한 줄(기디언 머리와 같은 원칙, 2026-11-21): 작업 중 · 할 일 확인, 없으면 한 줄로 그렇다고.
-  // 대화를 그릴 때와 할 일 수가 들어올 때 둘 다 다시 쓴다(할 일 배지와 어긋나지 않게).
+  // 대화와 할 일 수가 새로 들어오면 채팅 위 바로가기도 갱신한다.
   let statusRunning = 0;
   function renderStatus() {
     const counts = tasks?.counts || {}, check = (Number(counts.due) || 0) + (Number(counts.followup) || 0);
+    if (activityBar) {
+      const [running, attention] = activityBar.children;
+      running.hidden = !statusRunning; attention.hidden = !check;
+      running.textContent = `작업 중 ${statusRunning}건`;
+      attention.textContent = `확인할 일 ${check}건`;
+      activityBar.hidden = view !== "chat" || !(statusRunning || check);
+    }
     const text = pending ? (pendingState === "uncertain" ? "전송 확인이 필요해요." : "메시지를 전달하고 있어요.")
-      : [statusRunning ? `작업 중 ${statusRunning}` : "", check ? `할 일 확인 ${check}` : ""].filter(Boolean).join(" · ") || "지금 기다리는 일 없어요";
+      : "";
     if (status.textContent !== text) status.textContent = text;
   }
   function taskBadge() {
@@ -1368,6 +1404,16 @@
   // one menu with the screens, the five latest streams, '오늘 정리 부탁', refresh and the board settings.
   // From 900px wide it stays open on the left; narrower, ≡ pushes the window right and slides it in (style.css).
   const side = $("woni-side"), main = $("woni-main"), menuButton = $("woni-menu"), scrim = $("woni-scrim");
+  mobileNavigation = makeAgentNav("chat", (next) => {
+    if (next === "gideon") openGideonPanel();
+    else if (next === "board") dialog.close();
+    else if (next !== view) setView(next);
+  });
+  main.append(mobileNavigation);
+  activityBar = el("div", "woni-activity-strip"); activityBar.hidden = true;
+  activityBar.setAttribute("aria-label", "원이의 현재 작업과 확인할 일");
+  activityBar.append(action("작업 중", () => setView("work")), action("확인할 일", () => setView("tasks")));
+  main.insertBefore(activityBar, messages);
   const todayAsk = "지금 하던일에서 진행 중인 작업과 내가 챙길 일을 정리해 줘.";  // the app's '오늘 정리 부탁'
   const sideScreens = [["chat", "대화"], ["tasks", "할 일"], ["notes", "기록"], ["work", "작업 현황"], ["find", "대화 찾기"]];
   let drawerOpen = false, sideKey = "";
@@ -1410,7 +1456,7 @@
     nodes.push(el("p", "woni-side-heading", "바로 하기"));
     const today = sideItem("do:today", "오늘 정리 부탁", () => { closeDrawer(false); setView("chat"); input.focus?.({ preventScroll: true }); sendSuggestion(todayAsk); });
     today.disabled = busy;
-    nodes.push(today, sideItem("do:refresh", "새로고침", reloadAll),
+    nodes.push(today, sideItem("do:refresh", "새로고침", reloadAll), sideItem("do:gideon", "기디언 열기", openGideonPanel),
       sideItem("do:settings", "하던일 설정", () => { dialog.close(); globalThis.document?.getElementById?.("settings")?.click?.(); }));
     const active = globalThis.document?.activeElement, at = side.contains?.(active) ? active.dataset?.side : null;
     side.replaceChildren(...nodes);
@@ -1632,10 +1678,10 @@
     }
   }
   document.addEventListener("visibilitychange", refresh);
-  open.addEventListener("click", () => {
-    if (dialog.open) { setView("chat"); markVisibleRead(); return; }
+  function openPanel(next = "chat", allowNative = true) {
+    if (dialog.open) { setView(next); return; }
     pending = savedPending();
-    if (!input.value && !attachments.length && !uploading && !pending && !replyTarget && !sending) {
+    if (allowNative && !input.value && !attachments.length && !uploading && !pending && !replyTarget && !sending) {
       try {
         const host = window.RyanOneHost;
         if ((host?.version === 1 || host?.version === 2) && host.openWoni?.(focusId || "") === true) {
@@ -1651,14 +1697,18 @@
       }
       replyBox.hidden = true;
     }
-    renderAttachments(); dialog.showModal(); setView("chat");
+    document.querySelector?.(".gideon-dialog[open]")?.close();
+    renderAttachments(); dialog.showModal(); setView(next);
     loadTasks();  // once on opening, for the count on the to-do tab
     loadStreams();  // the menu's latest streams
     if (latestData || pending) show(latestData || { chats: [], activity: {} });
-    markVisibleRead();
-    input.focus({ preventScroll: true });
+    if (next === "chat") {
+      markVisibleRead();
+      if (!touchDevice()) input.focus({ preventScroll: true });
+    }
     refresh();
-  });
+  }
+  open.addEventListener("click", () => openPanel());
   $("woni-close").addEventListener("click", () => dialog.close());
   dialog.addEventListener("close", () => { closeQuick(); closeDrawer(false); services.voice?.stop(input); epoch++; scheduleRefresh(); });
   chatTab.addEventListener("click", () => setView("chat"));
@@ -1762,17 +1812,25 @@
     const result = sendPending(); messages.scrollTop = messages.scrollHeight;
     await result;
   });
+  function setAvailable(value) {
+    const changed = enabled !== value;
+    enabled = value; open.hidden = !enabled;
+    if (changed) document.dispatchEvent?.(new Event("woni-availability"));
+  }
   window.SessionholicWoni = {
+    makeAgentNav,
+    get available() { return enabled; },
+    openSection(next) { if (enabled) openPanel(["chat", "tasks", "notes"].includes(next) ? next : "chat", false); },
     hasDraft() { return !!input.value || !!attachments.length || uploading || !!pending || !!replyTarget; },
     async check(call, helpers = {}) {
       api = call; services = helpers; mic.hidden = !services.voice?.supported(); const current = authEpoch;
       try {
         const data = await api("/api/woni?availability=1");
         if (current === authEpoch) {
-          enabled = !!data.enabled; open.hidden = !enabled;
+          setAvailable(!!data.enabled);
           if (enabled) { loadSeen(); if (focusId) open.click(); refresh(); }
         }
-      } catch (_) { if (current === authEpoch) { enabled = false; open.hidden = true; } }
+      } catch (_) { if (current === authEpoch) setAvailable(false); }
     },
     openFromNotification(id) {
       if (typeof id !== "string" || !/^[A-Za-z0-9_-]{1,100}$/.test(id)) return false;
@@ -1781,9 +1839,9 @@
       return true;
     },
     lock() {
-      enabled = false; epoch++; authEpoch++; clearTimeout(timer); uploadAbort?.abort(); services.voice?.stop(input);
+      setAvailable(false); epoch++; authEpoch++; clearTimeout(timer); uploadAbort?.abort(); services.voice?.stop(input);
       closeDrawer(false);
-      if (dialog.open) dialog.close(); open.hidden = true; messages.replaceChildren(); delete messages.dataset.loaded;
+      if (dialog.open) dialog.close(); messages.replaceChildren(); delete messages.dataset.loaded;
       input.value = ""; attachments = []; replyTarget = null; replyBox.hidden = true; replyPicks.replaceChildren(); replyPicks.hidden = true;
       delete replyPicks.dataset.revision; messages.chatRevision = null;
       filter = null; latestData = null; workData = null; resetHistory();
