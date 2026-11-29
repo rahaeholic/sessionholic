@@ -229,6 +229,40 @@ class WoniBridgeTest(unittest.TestCase):
         older = self.call('state', {'chats': [], 'chatTotal': -1, 'chatsHasMore': 'yes'})[0]
         self.assertNotIn('chatTotal', older); self.assertNotIn('chatsHasMore', older)
 
+    def test_alert_notice_fields_pass_only_known_values_on_every_chat_and_search_path(self):
+        # 2026-11-29 알림 유형 배지: notice·noticeState는 허용 목록, gideonTaskId는 작업 번호 형식만 통과하고 어긋나면 키째 버린다.
+        good = {'notice': 'decision', 'noticeState': 'resolved', 'gideonTaskId': 'task-1.2_a:B'}
+        alert = {'id': 'a1', 'kind': 'alert', 'answer': '결정이 필요해요.', **good}
+        state = self.call('state', {'chats': [alert]})[0]['chats'][0]
+        self.assertEqual(state, {**alert, 'attachments': []})
+        for notice in ('decision', 'deployed', 'result', 'todo'):
+            self.assertEqual(self.call('state', {'chats': [{'id': 'a', 'notice': notice}]})[0]['chats'][0]['notice'], notice)
+        for state_value in ('open', 'resolved'):
+            self.assertEqual(self.call('state', {'chats': [{'id': 'a', 'noticeState': state_value}]})[0]['chats'][0]['noticeState'], state_value)
+        # 같은 정리 함수를 쓰는 다른 두 길(한 대화·앞 대화 읽기)과 검색 결과도 같다.
+        self.assertEqual(self.call('chat', alert, {'id': 'a1'})[0]['notice'], 'decision')
+        (self.woni / 'config.json').write_text(json.dumps({'token': 'write-credential', 'readToken': 'read-credential'}))
+        self.assertEqual(self.call('chats', {'chats': [alert]}, {})[0]['chats'][0], {**alert, 'attachments': []})
+        hit = {'id': 'a1', 'kind': 'alert', 'createdAt': 1.0, 'snippet': '…결정…', **good}
+        self.assertEqual(self.call('chat-search', {'q': '결정', 'items': [hit]}, {'q': '결정'})[0]['items'], [hit])
+        # 허용 밖 값은 세 키 모두 버리고, 어떤 모양이 와도 대화 목록 전체가 깨지지 않는다.
+        not_text = (None, True, 0, 1.5, ['decision'], {'a': 1})
+        not_listed = ('Decision', 'decision ', 'decision\n', '', 'unknown', 'constructor', '__proto__', *not_text)
+        for value in not_listed:
+            row = {'id': 'x', 'kind': 'alert', 'notice': value, 'noticeState': value}
+            self.assertEqual(self.call('state', {'chats': [row]})[0]['chats'], [{'id': 'x', 'kind': 'alert', 'attachments': []}], repr(value))
+            self.assertEqual(self.call('chat-search', {'q': 'x', 'items': [row]}, {'q': 'x'})[0]['items'], [{'id': 'x', 'kind': 'alert'}], repr(value))
+        for value in (*not_text, ''):
+            row = {'id': 'x', 'kind': 'alert', 'gideonTaskId': value}
+            self.assertEqual(self.call('state', {'chats': [row]})[0]['chats'], [{'id': 'x', 'kind': 'alert', 'attachments': []}], repr(value))
+            self.assertEqual(self.call('chat-search', {'q': 'x', 'items': [row]}, {'q': 'x'})[0]['items'], [{'id': 'x', 'kind': 'alert'}], repr(value))
+        for bad_id in ('a/b', 'a b', 'a' * 65, 'task\n', '../task', 'task#1', '작업-1', ' task'):
+            row = {'id': 'x', 'notice': 'result', 'gideonTaskId': bad_id}
+            self.assertEqual(self.call('state', {'chats': [row]})[0]['chats'], [{'id': 'x', 'notice': 'result', 'attachments': []}], repr(bad_id))
+        self.assertEqual(self.call('state', {'chats': [{'id': 'x', 'gideonTaskId': 'a' * 64}]})[0]['chats'][0]['gideonTaskId'], 'a' * 64)
+        # 필드가 없는 옛 알림은 키도 없다(웹은 '알림'으로 보인다).
+        self.assertEqual(self.call('state', {'chats': [{'id': 'old', 'kind': 'alert'}]})[0]['chats'], [{'id': 'old', 'kind': 'alert', 'attachments': []}])
+
     def test_archive_card_passes_only_the_shared_card_fields(self):
         card = {'title': '썸머홀릭 콘텐츠 색인', 'status': '확인 필요', 'summary': '직접 처리하고 있나요?',
                 'draft': '맥북프로 상태를 먼저 확인해 줘.'}

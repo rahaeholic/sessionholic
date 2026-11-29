@@ -104,7 +104,7 @@ test('창 안 알림은 2.5초(40자 넘으면 3.5초, 되돌리기는 5초) 뒤
   assert.equal(nodes['woni-notice'].textContent, '새로 불러오고 있어요.');
 });
 
-test('닷츠처럼 원이 말에는 이름·시각을 달지 않고 날짜와 먼저 알림만 가운데 줄로 보인다', async () => {
+test('닷츠처럼 원이 말에는 이름·시각을 달지 않고 날짜와 알림 종류 배지만 가운데 줄로 보인다', async () => {
   // 라이언 2026-11-10: "말하는 모델이 닷츠니까 굳이 자기 아이디는 안 올리잖아. 깔끔해"
   const now = Date.now() / 1000;
   const chats = [
@@ -116,8 +116,9 @@ test('닷츠처럼 원이 말에는 이름·시각을 달지 않고 날짜와 �
   await app.check(call); nodes['woni-open'].click(); await new Promise(setImmediate);
   const list = () => nodes['woni-messages'].children;
   const clock = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', hour: 'numeric', minute: '2-digit', hour12: true });
-  const dividers = list().filter(node => node.className === 'woni-divider').map(node => node.textContent);
-  assert.deepEqual(dividers, ['오늘', `${clock.format(new Date((now - 60) * 1000))} · 먼저 알림`]);
+  const dividers = list().filter(node => node.className === 'woni-divider').map(textOf);
+  // 유형을 알려 주지 않은 알림은 그냥 '알림' 배지(2026-11-29 알림 유형 배지).
+  assert.deepEqual(dividers, ['오늘', `${clock.format(new Date((now - 60) * 1000))} 알림`]);
   const [user, answer] = list().filter(node => node.className?.startsWith('woni-message '));
   // 이름은 화면 읽기 프로그램에만 남는다.
   assert.equal(user.children.some(node => node.tagName === 'strong' || node.className === ''), false);
@@ -1830,4 +1831,192 @@ test('원이 하단에서 기디언을 열 수 없으면 창을 유지하고 이
   nav.children.find(node => node.dataset.destination === 'gideon').click();
   assert.equal(nodes['woni-dialog'].open, true);
   assert.equal(nodes['woni-notice'].textContent, '이 화면에서는 기디언을 열 수 없어요.');
+});
+
+// ---- 알림 유형 배지와 기디언 작업 바로가기 (2026-11-29) ----
+const boardOrigin = 'https://board.example.test';
+const gideonMissing = '이 화면에서는 기디언을 열 수 없어요.';
+// A board whose Woni window shows `chats`. location/top/parent stand in for the page: only the frame's own location may change.
+async function noticeBoard(chats, { launch = {}, gideonApi = true } = {}) {
+  const place = { origin: boardOrigin, href: `${boardOrigin}/`, pathname: '/', search: '', hash: '' };
+  const outer = { location: { hash: '' } };
+  const gideon = { opened: [], openTask(id) { this.opened.push(id); } };
+  const call = async url => url.includes('availability') ? { enabled: true } : { chats, activity: {} };
+  const board = fixture(call, new Map(), undefined, { location: place, URL, top: outer, parent: outer,
+    ...(gideonApi ? { SessionholicGideon: gideon } : {}) });
+  const entry = launch === null ? null : { hidden: false, clicks: 0, click() { this.clicks++; }, ...launch };
+  board.document.querySelector = selector => selector === '.gideon-launch' ? entry : undefined;
+  await board.app.check(call); board.nodes['woni-open'].click(); await settle();
+  const list = () => board.nodes['woni-messages'].children;
+  return { ...board, place, outer, entry, gideon, list,
+    dividers: () => list().filter(node => node.className === 'woni-divider'),
+    bubble: id => list().find(node => node.dataset.chatId === id && node.className.startsWith('woni-message assistant')) };
+}
+const noticeAt = (now, back) => ({ createdAt: now - back, finishedAt: now - back, status: 'complete' });
+function noticeChats(now = Date.now() / 1000) {
+  return [
+    { id: 'ask', text: '오늘 할 일 정리해 줘', answer: '세 가지예요.', status: 'complete', createdAt: now - 900, finishedAt: now - 890 },
+    { id: 'n-decision', kind: 'alert', answer: '결정이 필요해요.', notice: 'decision', noticeState: 'open', gideonTaskId: 'task-1', ...noticeAt(now, 800) },
+    { id: 'n-deployed', kind: 'alert', answer: '배포했어요.', notice: 'deployed', ...noticeAt(now, 700) },
+    { id: 'n-result', kind: 'alert', answer: '작업이 끝났어요.', notice: 'result', gideonTaskId: 'task-2', ...noticeAt(now, 600) },
+    { id: 'n-todo', kind: 'alert', answer: '할 일이 있어요.', notice: 'todo', ...noticeAt(now, 500) },
+    { id: 'n-plain', kind: 'alert', answer: '유형 없는 옛 알림이에요.', ...noticeAt(now, 400) },
+    { id: 'n-unknown', kind: 'alert', answer: '모르는 유형이에요.', notice: 'constructor', ...noticeAt(now, 300) },
+    { id: 'n-resolved', kind: 'alert', answer: '처리된 결정이에요.', notice: 'decision', noticeState: 'resolved', gideonTaskId: 'task-3', ...noticeAt(now, 200) },
+  ];
+}
+
+test('알림은 시각 옆에 유형 배지를 달고 결정 필요만 포인트 색이며 일반 대화에는 배지가 없다', async () => {
+  const { dividers } = await noticeBoard(noticeChats());
+  const badged = dividers().filter(node => byClass(node, 'woni-notice-badge').length);
+  assert.deepEqual(badged.map(node => textOf(byClass(node, 'woni-notice-badge')[0])),
+    ['결정 필요', '배포 완료', '작업 결과', '할 일 알림', '알림', '알림', '결정 필요']);
+  // 유형 이름은 span 배지이고, 알림 시각이 그 앞에 그대로 있다.
+  for (const node of badged) {
+    assert.equal(node.className, 'woni-divider');
+    assert.ok(node.children.every(child => child.className.startsWith('woni-notice-')));
+    assert.match(node.textContent, /\d:\d\d $/);
+  }
+  assert.deepEqual(badged.map(node => byClass(node, 'woni-notice-badge')[0].className), [
+    'woni-notice-badge is-decision', 'woni-notice-badge', 'woni-notice-badge', 'woni-notice-badge', 'woni-notice-badge', 'woni-notice-badge',
+    'woni-notice-badge is-decision is-resolved']);
+  // 일반 대화(날짜 줄)에는 배지가 없고, 먼저 알림이라는 옛 문구는 더 쓰지 않는다.
+  assert.equal(dividers().length - badged.length >= 1, true);
+  assert.equal(dividers().filter(node => !byClass(node, 'woni-notice-badge').length).every(node => node.children.length === 0), true);
+  assert.equal(dividers().some(node => textOf(node).includes('먼저 알림')), false);
+});
+
+test('처리된 결정 알림만 배지 옆에 처리됨을 달고 다른 유형은 상태가 와도 달지 않는다', async () => {
+  const now = Date.now() / 1000;
+  const chats = [
+    { id: 'open', kind: 'alert', answer: '열린 결정', notice: 'decision', noticeState: 'open', ...noticeAt(now, 500) },
+    { id: 'none', kind: 'alert', answer: '상태 없는 결정', notice: 'decision', ...noticeAt(now, 400) },
+    { id: 'done', kind: 'alert', answer: '처리된 결정', notice: 'decision', noticeState: 'resolved', ...noticeAt(now, 300) },
+    { id: 'other', kind: 'alert', answer: '결과인데 상태가 붙음', notice: 'result', noticeState: 'resolved', ...noticeAt(now, 200) },
+  ];
+  const { dividers } = await noticeBoard(chats);
+  const states = dividers().filter(node => byClass(node, 'woni-notice-badge').length).map(node => byClass(node, 'woni-notice-state').map(textOf));
+  assert.deepEqual(states, [[], [], [' 처리됨'], []]);  // 앞 공백이 배지와 낱말을 갈라 읽게 한다
+});
+
+test('기디언 작업이 달린 알림만 말풍선 아래에 상태에 맞는 버튼을 둔다', async () => {
+  const now = Date.now() / 1000;
+  const chats = [
+    ...noticeChats(now),
+    { id: 'n-nohint', kind: 'alert', answer: '작업 번호 없는 결정', notice: 'decision', ...noticeAt(now, 150) },
+    { id: 'n-badid', kind: 'alert', answer: '번호가 이상한 알림', notice: 'result', gideonTaskId: 'a/b', ...noticeAt(now, 140) },
+    { id: 'n-long', kind: 'alert', answer: '번호가 너무 긴 알림', notice: 'result', gideonTaskId: 'a'.repeat(65), ...noticeAt(now, 130) },
+    { id: 'n-number', kind: 'alert', answer: '번호가 숫자인 알림', notice: 'result', gideonTaskId: 12, ...noticeAt(now, 120) },
+    // 알림이 아닌 대화에는 번호가 있어도 버튼을 달지 않는다.
+    { id: 'chat-id', text: '질문', answer: '번호가 든 일반 답', gideonTaskId: 'task-9', notice: 'decision', status: 'complete', createdAt: now - 100, finishedAt: now - 90 },
+    { id: 'n-later', kind: 'alert', answer: '번호는 있는데 유형이 없음', gideonTaskId: 'task-4', ...noticeAt(now, 50) },
+  ];
+  const { bubble } = await noticeBoard(chats);
+  const button = id => byClass(bubble(id), 'woni-gideon-open').map(textOf);
+  assert.deepEqual(button('n-decision'), ['기디언에서 결정 열기']);
+  assert.deepEqual(button('n-resolved'), ['기디언에서 진행 보기']);
+  assert.deepEqual(button('n-result'), ['기디언에서 결과 보기']);
+  assert.deepEqual(button('n-later'), ['기디언에서 결과 보기']);
+  for (const id of ['n-deployed', 'n-todo', 'n-plain', 'n-unknown', 'n-nohint', 'n-badid', 'n-long', 'n-number', 'chat-id']) assert.deepEqual(button(id), [], id);
+  // 버튼은 말풍선(article) 안 말풍선 본문 뒤에 있어, 눌러도 메시지 메뉴를 열지 않는다.
+  const article = bubble('n-decision'), node = byClass(article, 'woni-gideon-open')[0];
+  assert.ok(article.children.indexOf(node) > article.children.findIndex(child => child.className === 'woni-message-body'));
+  assert.equal(node.type, 'button'); assert.equal(node.dataset.gideonTask, 'task-1');
+  article.listeners.click({ target: { closest: () => node } });
+  assert.equal(article.className, 'woni-message assistant');
+});
+
+test('기디언 버튼은 원이 창을 닫고 이 프레임 기디언의 openTask를 부른다(해시·상위 창·진입 버튼은 건드리지 않는다)', async () => {
+  const { bubble, nodes, place, outer, entry, gideon } = await noticeBoard(noticeChats());
+  assert.equal(nodes['woni-dialog'].open, true);
+  byClass(bubble('n-decision'), 'woni-gideon-open')[0].click();
+  assert.equal(nodes['woni-dialog'].open, false);
+  assert.deepEqual(gideon.opened, ['task-1']);
+  assert.equal(place.hash, '');  // 해시 이동은 보드의 popstate를 먼저 일으켜 보던 화면을 닫는다
+  assert.equal(entry.clicks, 0);  // 진입 버튼을 누르면 작업 상세 없이 기디언만 열린다
+  assert.equal(outer.location.hash, '');
+  assert.notEqual(nodes['woni-notice'].textContent, gideonMissing);  // 열 수 있을 때는 안내를 띄우지 않는다
+  // 처리된 결정도 같은 방식으로 그 작업을 연다.
+  nodes['woni-open'].click(); await settle();
+  byClass(bubble('n-resolved'), 'woni-gideon-open')[0].click();
+  assert.deepEqual(gideon.opened, ['task-1', 'task-3']);
+  assert.equal(place.hash, ''); assert.equal(outer.location.hash, '');
+});
+
+test('openTask가 없는 옛 기디언이면 해시를 쓰지 않고 진입 버튼으로 기디언 목록만 연다', async () => {
+  const { bubble, nodes, place, entry } = await noticeBoard(noticeChats(), { gideonApi: false });
+  byClass(bubble('n-decision'), 'woni-gideon-open')[0].click();
+  assert.equal(nodes['woni-dialog'].open, false);
+  assert.equal(entry.clicks, 1); assert.equal(place.hash, '');
+});
+
+test('기디언 진입 버튼이 없거나 숨겨진 화면에서는 창을 유지하고 안내만 보여 준다', async () => {
+  for (const launch of [null, { hidden: true }]) {
+    const { bubble, nodes, place, gideon } = await noticeBoard(noticeChats(), { launch });
+    byClass(bubble('n-decision'), 'woni-gideon-open')[0].click();
+    assert.equal(nodes['woni-dialog'].open, true);
+    assert.equal(place.hash, ''); assert.deepEqual(gideon.opened, []);
+    assert.equal(nodes['woni-notice'].textContent, gideonMissing);
+  }
+});
+
+test('답변 본문의 이 보드 #gideon 링크는 같은 탭 전환으로 가로채고 다른 링크는 새 탭 그대로 둔다', async () => {
+  const click = (messages, href, event = {}) => {
+    let prevented = 0;
+    messages.listeners.click({ target: { closest: () => (href ? { href } : null) }, preventDefault: () => prevented++, ...event });
+    return prevented;
+  };
+  const { nodes, place, outer, entry, gideon } = await noticeBoard(noticeChats());
+  const messages = nodes['woni-messages'];
+  // 같은 출처의 #gideon/<id>와 #gideon(분할 창 /pane 주소 포함).
+  assert.equal(click(messages, `${boardOrigin}/#gideon/task-7`), 1);
+  assert.deepEqual(gideon.opened, ['task-7']); assert.equal(nodes['woni-dialog'].open, false);
+  nodes['woni-open'].click();
+  assert.equal(click(messages, `${boardOrigin}/#gideon`), 1);
+  nodes['woni-open'].click();
+  assert.equal(click(messages, `${boardOrigin}/pane#gideon/task-8`), 1);
+  assert.deepEqual(gideon.opened, ['task-7', null, 'task-8']); assert.equal(place.hash, '');
+  // 가로채지 않는 것: 다른 출처·다른 해시·잘못된 번호·글자 링크가 아닌 곳·수식키/가운데 클릭.
+  for (const [href, event] of [
+    ['https://other.example.test/#gideon/task-7', {}], [`${boardOrigin}/#gideon-other`, {}], [`${boardOrigin}/#other`, {}],
+    [`${boardOrigin}/#gideon/a%20b`, {}], [`${boardOrigin}/#gideon/${'a'.repeat(65)}`, {}], [`${boardOrigin}/#gideon/x/y`, {}],
+    [`${boardOrigin}/other`, {}], ['https://news.example.test/page', {}], ['not a url', {}], [null, {}],
+    [`${boardOrigin}/other#gideon/task-7`, {}], [`${boardOrigin}/?x=1#gideon/task-7`, {}],
+    [`${boardOrigin}/#gideon/task-7`, { ctrlKey: true }], [`${boardOrigin}/#gideon/task-7`, { metaKey: true }],
+    [`${boardOrigin}/#gideon/task-7`, { shiftKey: true }], [`${boardOrigin}/#gideon/task-7`, { button: 1 }]]) {
+    nodes['woni-open'].click(); place.hash = '';
+    assert.equal(click(messages, href, event), 0, String(href));
+    assert.equal(place.hash, '', String(href)); assert.equal(nodes['woni-dialog'].open, true, String(href));
+  }
+  assert.deepEqual(gideon.opened, ['task-7', null, 'task-8']);
+  assert.equal(entry.clicks, 0); assert.equal(outer.location.hash, '');
+});
+
+test('기디언을 열 수 없는 화면에서 이 보드 #gideon 링크는 가로채지 않고 기존 새 탭으로 둔다', async () => {
+  const { nodes, place, gideon } = await noticeBoard(noticeChats(), { launch: null });
+  let prevented = 0;
+  nodes['woni-messages'].listeners.click({ target: { closest: () => ({ href: `${boardOrigin}/#gideon/task-7` }) }, preventDefault: () => prevented++ });
+  assert.equal(prevented, 0);
+  assert.equal(place.hash, ''); assert.equal(nodes['woni-dialog'].open, true); assert.deepEqual(gideon.opened, []);
+});
+
+test('검색 결과의 흐름 없는 알림은 유형 라벨을, 일반 대화는 흐름 없음을 쓴다', async () => {
+  const now = Date.now() / 1000;
+  const call = async url => {
+    if (url.includes('availability')) return { enabled: true };
+    if (url.startsWith('/api/woni/chat-search?')) return { q: '결정', total: 5, nextOffset: null, streams: [],
+      items: [{ id: 'a1', kind: 'alert', notice: 'decision', createdAt: now - 50, snippet: '…결정…' },
+              { id: 'a2', kind: 'alert', notice: 'deployed', createdAt: now - 40, snippet: '…결정…' },
+              { id: 'a3', kind: 'alert', createdAt: now - 30, snippet: '…결정…' },
+              { id: 'a4', kind: 'alert', notice: 'result', stream: 'fixture-flow', streamTitle: '합성 흐름', createdAt: now - 20, snippet: '…결정…' },
+              { id: 'c1', kind: 'chat', createdAt: now - 10, question: '결정 부탁', snippet: '…결정…' }] };
+    return url === '/api/woni/streams' ? { items: [], total: 0 } : { chats: [], activity: {} };
+  };
+  const { nodes, app, tick } = fixture(call);
+  await app.check(call); nodes['woni-open'].click(); await settle();
+  nodes['woni-find-open'].click(); await settle();
+  const input = walk(nodes['woni-find'], node => node.type === 'search')[0];
+  input.value = '결정'; input.listeners.input();
+  await tick(); await settle();
+  assert.deepEqual(byClass(nodes['woni-find'], 'woni-find-stream').map(textOf), ['결정 필요', '배포 완료', '알림', '합성 흐름', '흐름 없음']);
 });
