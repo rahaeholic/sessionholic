@@ -1,0 +1,69 @@
+"""/api/holicii* 라우트: 로그인·CSRF·Origin 검사와 상태 보존. 브리지는 가짜(Mock)로 바꿔 실제 설정·홀릭이를 쓰지 않는다."""
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock
+import test_goals_http
+from holicii_bridge import HoliciiError
+
+setUpModule = test_goals_http.setUpModule
+CHAT = "rchat_3f2c1d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
+
+
+class HoliciiHTTPTest(unittest.TestCase):
+    setUp = test_goals_http.GoalsHTTPTest.setUp
+    tearDown = test_goals_http.GoalsHTTPTest.tearDown
+    request = test_goals_http.GoalsHTTPTest.request
+
+    def fake(self, result=None, side_effect=None):
+        self.httpd.holicii = SimpleNamespace(enabled=Mock(return_value=True), call=Mock(return_value=result, side_effect=side_effect))
+        return self.httpd.holicii
+
+    def test_reads_need_login_and_forward_only_their_query(self):
+        bridge = self.fake({"chats": [], "id": CHAT, "messages": []})
+        for path in ("/api/holicii", "/api/holicii?availability=1", "/api/holicii/chat?id=" + CHAT):
+            self.assertEqual(self.request("GET", path, authenticated=False)[0].status, 401)
+        bridge.call.assert_not_called(); bridge.enabled.assert_not_called()
+        self.assertEqual(self.request("GET", "/api/holicii?availability=1", csrf=False)[1], {"enabled": True})
+        bridge.call.assert_not_called()
+        self.assertEqual(self.request("GET", "/api/holicii", csrf=False)[0].status, 200)
+        bridge.call.assert_called_with("chats", None, {})
+        self.assertEqual(self.request("GET", "/api/holicii/chat?id=" + CHAT, csrf=False)[0].status, 200)
+        bridge.call.assert_called_with("chat", None, {"id": CHAT})
+        self.assertEqual(self.request("GET", "/api/holicii/other")[0].status, 404)
+
+    def test_writes_need_login_csrf_and_same_origin(self):
+        body = {"request_id": "3f2c1d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f", "text": "합성 업무"}
+        bridge = self.fake({"chatId": CHAT, "requestId": body["request_id"], "state": "queued", "duplicate": False})
+        for path in ("/api/holicii", "/api/holicii/read"):
+            self.assertEqual(self.request("POST", path, body, authenticated=False)[0].status, 401)
+            self.assertEqual(self.request("POST", path, body, csrf=False)[0].status, 403)
+            self.assertEqual(self.request("POST", path, body, extra={"Origin": "https://example.invalid"})[0].status, 403)
+        bridge.call.assert_not_called()
+        response, answer = self.request("POST", "/api/holicii", body)
+        self.assertEqual((response.status, answer["chatId"]), (200, CHAT))
+        bridge.call.assert_called_with("send", body, None)
+        read = {"chat_id": CHAT, "through": "2026-11-30T05:01:00.000Z"}
+        bridge.call.return_value = {"readThrough": read["through"]}
+        self.assertEqual(self.request("POST", "/api/holicii/read", read)[1], {"readThrough": read["through"]})
+        bridge.call.assert_called_with("read", read, None)
+
+    def test_upstream_status_is_kept_and_local_refusals_are_400(self):
+        self.fake(side_effect=HoliciiError(409, "RYAN_APP_REQUEST_CONFLICT"))
+        response, body = self.request("POST", "/api/holicii", {"request_id": "x", "text": "a"})
+        self.assertEqual((response.status, body), (409, {"error": "RYAN_APP_REQUEST_CONFLICT"}))
+        self.fake(side_effect=HoliciiError(503, "HOLICII_UNAVAILABLE"))
+        response, body = self.request("GET", "/api/holicii")
+        self.assertEqual((response.status, body), (503, {"error": "HOLICII_UNAVAILABLE"}))
+        self.fake(side_effect=ValueError("요청 ID를 확인해 주세요."))
+        response, body = self.request("POST", "/api/holicii", {"text": "a"})
+        self.assertEqual((response.status, body["error"]), (400, "요청 ID를 확인해 주세요."))
+
+    def test_answers_are_scrubbed_like_other_bridges(self):
+        secret = "client_secret=abcdefgh12345678"
+        self.fake({"id": CHAT, "title": secret, "messages": [{"requestId": "r", "text": secret, "reply": "답"}]})
+        body = self.request("GET", "/api/holicii/chat?id=" + CHAT)[1]
+        self.assertEqual((body["title"], body["messages"][0]["text"], body["messages"][0]["reply"]), ("[redacted]", "[redacted]", "답"))
+
+
+if __name__ == "__main__":
+    unittest.main()

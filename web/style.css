@@ -43,6 +43,10 @@
   --accent-hover: #0077ed;
   --accent-tint: #e6f0fc;
   --accent-tint-press: #d3e5fa;
+  /* 홀릭이 얼굴색(시안 인디고): 홀릭이 버튼·창의 정체성 표시에만 쓴다. */
+  --holic: #4b49c4;
+  --holic-fill: #4b49c4;
+  --holic-tint: #eeeefb;
   --on-accent: #ffffff;
   --on-accent-line: rgba(255, 255, 255, 0.25);
   --on-accent-fill: rgba(255, 255, 255, 0.14);
@@ -594,6 +598,9 @@
     --accent-hover: #1a7ae6;
     --accent-tint: rgba(10, 132, 255, 0.2);
     --accent-tint-press: rgba(10, 132, 255, 0.32);
+    --holic: #a5a4ff;
+    --holic-fill: #5856d6;
+    --holic-tint: rgba(88, 86, 214, 0.28);
     --focus-ring: rgba(64, 156, 255, 0.75);
     --focus-ring-soft: rgba(64, 156, 255, 0.4);
     --red: #ff6961;
@@ -675,6 +682,9 @@
   --accent-hover: #1a7ae6;
   --accent-tint: rgba(10, 132, 255, 0.2);
   --accent-tint-press: rgba(10, 132, 255, 0.32);
+  --holic: #a5a4ff;
+  --holic-fill: #5856d6;
+  --holic-tint: rgba(88, 86, 214, 0.28);
   --focus-ring: rgba(64, 156, 255, 0.75);
   --focus-ring-soft: rgba(64, 156, 255, 0.4);
   --red: #ff6961;
@@ -8746,4 +8756,38 @@ body.terminal-docked .detail-head > .chat-model-controls { grid-column: 1 / -1; 
   #woni-dialog .woni-message { max-width: 94%; }
   #woni-dialog .woni-message.user { max-width: 88%; }
   #woni-dialog .woni-composer textarea { padding-top: 9px; }
+}
+
+/* 홀릭이 창(라이언 2026-11-30 홀릭이 진입점 1단계): 원이 창 골격을 그대로 쓰고 인디고 얼굴색만 더한다. */
+.holicii-launch { border-color: var(--holic); color: var(--holic); background: var(--holic-tint); }
+.holicii-launch:focus-visible { outline-color: var(--holic); }
+.holicii-launch .holicii-badge { background: var(--holic-fill); color: var(--on-accent); }
+.holicii-face { display: inline-grid; flex: none; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--holic-fill); color: var(--on-accent); font-size: 0.75rem; font-weight: 700; line-height: 1; }
+.woni-head .holicii-face { width: 30px; height: 30px; margin-left: 4px; font-size: 0.875rem; }
+#holicii-dialog, #holicii-dialog .woni-main { background: var(--bg); }
+#holicii-dialog .woni-head { min-height: 58px; padding: 7px 12px; }
+#holicii-dialog .woni-status:empty, .holicii-subject:empty { display: none; }
+.holicii-subject { margin: 2px 0 0; overflow: hidden; color: var(--label); font-size: var(--fs-sub); font-weight: 600; line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
+#holicii-dialog .woni-messages { padding-block-start: 10px; border-top: 0; }
+#holicii-dialog .woni-message.assistant .woni-message-body { background: var(--bubble); }
+#holicii-dialog .woni-message[data-state="waiting"] .woni-message-body { color: var(--label-2); }
+#holicii-dialog .woni-form { border-top: 0; padding-block-start: 6px; }
+#holicii-dialog .woni-composer { border-color: var(--label-2); }
+#holicii-dialog .woni-composer:focus-within { border-color: var(--holic); }
+.holicii-chips { margin: 0 0 8px; }
+.holicii-chips[hidden] { display: none; }
+.holicii-chips button { min-height: 44px; border: 1px solid var(--holic); background: var(--holic-tint); color: var(--holic); }
+.holicii-new { flex: none; min-height: 44px; margin: 0 2px 6px; padding: 0 14px; border: 0; border-radius: var(--radius); background: var(--holic-fill); color: var(--on-accent); font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
+.holicii-new[aria-current] { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--holic); }
+.holicii-new:focus-visible { outline: 2px solid var(--holic); outline-offset: 4px; }
+.woni-side-item.holicii-item { flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px; min-height: 56px; padding-block: 8px; }
+.woni-side-item.holicii-item .woni-side-label { width: 100%; }
+.holicii-item-meta { width: 100%; overflow: hidden; color: var(--label-2); font-size: var(--fs-cap); font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
+#holicii-dialog .woni-side-item[aria-current] { background: var(--holic-tint); color: var(--label); }
+@media (max-width: 640px) {
+  #holicii-dialog { inset: 0; width: 100%; height: var(--app-height, 100dvh); margin: 0; border-radius: 0; }
+  #holicii-dialog .woni-head { padding-block-start: max(7px, var(--top-inset, 0px)); }
+  #holicii-dialog .woni-messages { padding-inline: 16px; }
+  #holicii-dialog .woni-form { padding: 6px 12px 7px; }
+  #holicii-dialog .woni-hint { display: none; }
 }

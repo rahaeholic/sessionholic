@@ -1,0 +1,420 @@
+// 홀릭이 창: 썸머홀릭 회사 운영 에이전트 홀릭이에게 라이언이 직접 업무를 맡기는 별도 진입점(라이언 2026-11-30).
+// 이 창에서 시작한 대화만 보이며 원이 기록과 섞지 않는다. 회사 대화 본문은 화면 메모리에만 두고, 전송 대기 중인
+// 한 건만 sessionStorage에 남긴다(전송 여부가 불명일 때 같은 request_id로 다시 확인하기 위해).
+// 1단계: 접수·이어 지시·상태·목록·읽음. 승인 카드와 승인 버튼은 2단계에서 붙인다.
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const dialog = $("holicii-dialog"), open = $("holicii-open");
+  if (!dialog || !open) return;
+  const side = $("holicii-side"), main = $("holicii-main"), menuButton = $("holicii-menu"), scrim = $("holicii-scrim");
+  const messages = $("holicii-messages"), status = $("holicii-status"), subject = $("holicii-subject");
+  const form = $("holicii-form"), input = $("holicii-input"), chipBox = $("holicii-chips"), badgeNode = $("holicii-badge");
+  const pendingKey = "sessionholic:holicii:pending";
+  const maxTextBytes = 8000;  // 홀릭이 접수 한도(앞뒤 공백 제외, UTF-8)
+  const uuid = "[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
+  const requestPattern = new RegExp(`^${uuid}$`), chatPattern = new RegExp(`^rchat_${uuid}$`);
+  const uncertainText = "보낸 내용이 이미 전달됐을 수 있어요. 결과를 확인한 뒤 필요할 때만 다시 보내요.";
+  // 빠른 시작: 입력창에 문장을 채울 뿐 보내지 않는다(별도 경로가 아니다).
+  const chips = [["외부채널 MD", "외부채널 MD 업무: "], ["이번 주 행사", "이번 주 행사 일정과 진행 상황을 정리해 줘."],
+    ["가격·재고 확인", "가격·재고 확인: "]];
+  const codeText = {
+    HOLICII_UNAVAILABLE: "홀릭이에 연결하지 못했어요.", AUTH_REQUIRED: "홀릭이 연결 토큰을 확인해 주세요.",
+    RATE_LIMIT: "요청이 많아 잠시 받지 않고 있어요. 잠시 뒤 다시 보내 주세요.",
+    RYAN_APP_TEXT_TOO_LARGE: "업무 내용이 너무 길어요. 나눠서 보내 주세요.", RYAN_APP_TEXT_REQUIRED: "업무 내용을 적어 주세요.",
+    RYAN_APP_CHAT_NOT_FOUND: "대화를 찾지 못했어요.", RYAN_APP_REQUEST_CONFLICT: "같은 요청 ID로 다른 내용이 이미 접수됐어요.",
+    RYAN_APP_REQUEST_INVALID: "요청 형식을 확인해 주세요.",
+  };
+  const clockFormat = new Intl.DateTimeFormat("ko-KR", { timeZone: "Asia/Seoul", hour: "numeric", minute: "2-digit", hour12: true });
+  const dayFormat = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Seoul", year: "numeric", month: "2-digit", day: "2-digit" });
+  let api = null, enabled = false, timer = 0, reading = false, again = false;
+  // authEpoch: 잠그기·다시 로그인으로 지난 응답을 버린다. viewEpoch: 다른 대화로 옮기면 그 전 대화의 상세 응답을 버린다.
+  let authEpoch = 0, viewEpoch = 0;
+  let chats = null, listError = "", detail = null, detailError = "", notice = "", currentId = null;  // currentId null = 새 업무
+  let pending = null, pendingState = "uncertain", sending = false;
+  let drawerOpen = false, composing = false, compositionEndedAt = 0, sideKey = "";
+  const readSent = new Map();  // 대화별로 읽음을 보낸 시각(ms): 4초 폴링마다 다시 보내지 않게
+
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text != null) node.textContent = text;
+    return node;
+  }
+  function action(label, fn, className = "") {
+    const node = el("button", className, label); node.type = "button";
+    node.addEventListener("click", fn);
+    return node;
+  }
+  function touchDevice() { return !!globalThis.matchMedia?.("(pointer: coarse)")?.matches; }
+  function at(value) { const ms = typeof value === "string" ? Date.parse(value) : NaN; return Number.isFinite(ms) ? ms : 0; }
+  function timeLabel(value) {
+    const ms = at(value);
+    if (!ms) return "";
+    const date = new Date(ms);
+    if (dayFormat.format(date) === dayFormat.format(new Date())) return clockFormat.format(date);
+    const [, month, day] = dayFormat.format(date).split("-");
+    return `${Number(month)}/${Number(day)}`;
+  }
+  function describe(error) {
+    const message = String(error?.message || "");
+    return codeText[message] || (/^[A-Z][A-Z0-9_]{1,100}$/.test(message) ? `처리하지 못했어요(${message}).` : message || "처리하지 못했어요.");
+  }
+  // 보드나 홀릭이가 받지 않았다고 확정한 거절(4xx). 연결 실패·503·시간 초과는 전달됐을 수 있다.
+  function refused(error) {
+    const code = Number(error?.status);
+    return !error?.unauthorized && code >= 400 && code < 500 && code !== 408;
+  }
+
+  function savedPending() {
+    try {
+      const value = JSON.parse(sessionStorage.getItem(pendingKey) || "null");
+      if (value && typeof value.text === "string" && requestPattern.test(value.request_id) &&
+          (value.chat_id === undefined || chatPattern.test(value.chat_id))) return value;
+    } catch (_) { /* 저장소를 못 쓰면 대기분 없이 시작한다 */ }
+    return null;
+  }
+  function savePending(value) {
+    pending = value;
+    try { if (value) sessionStorage.setItem(pendingKey, JSON.stringify(value)); else sessionStorage.removeItem(pendingKey); } catch (_) {}
+  }
+  // 대기분이 서버에 나타났으면 지운다: 새 업무는 목록의 rchat_<request_id>, 이어 지시는 그 대화의 requestId.
+  function settleFromList() {
+    if (!pending || pending.chat_id || !chats) return;
+    const id = `rchat_${pending.request_id}`;
+    if (!chats.some((chat) => chat.id === id)) return;
+    savePending(null);
+    if (currentId === null) select(id, false);
+  }
+  function settleFromDetail(data) {
+    if (pending && Array.isArray(data?.messages) && data.messages.some((message) => message.requestId === pending.request_id)) savePending(null);
+  }
+
+  function sectionOf(chat) {
+    if (["unknown", "blocked", "unread"].includes(chat.attention)) return "attention";
+    return ["running", "queued"].includes(chat.state) ? "running" : "recent";
+  }
+  function attentionCount() { return (chats || []).filter((chat) => sectionOf(chat) === "attention").length; }
+  function badge() {
+    const count = enabled ? attentionCount() : 0;
+    badgeNode.hidden = !count; badgeNode.textContent = count > 99 ? "99+" : String(count);
+    open.setAttribute("aria-label", count ? `홀릭이 열기, 확인 필요 ${count}` : "홀릭이 열기");
+  }
+  function chatMeta(chat) {
+    const state = chat.attention === "unknown" ? "결과 확인 필요" : chat.attention === "blocked" ? "시작하지 못함"
+      : chat.attention === "unread" ? "새 답" : chat.state === "running" ? (chat.progress || "작업 중")
+      : chat.state === "queued" ? "순서 대기" : "완료";
+    const time = timeLabel(chat.updatedAt);
+    return time ? `${state} · ${time}` : state;
+  }
+  function sideItem(key, label, meta, fn) {
+    const node = action("", fn, "woni-side-item holicii-item"); node.dataset.side = key;
+    node.append(el("span", "woni-side-label", label));
+    if (meta) node.append(el("span", "holicii-item-meta", meta));
+    return node;
+  }
+  function renderSide() {
+    const rows = chats || [];
+    const key = JSON.stringify([currentId, listError, chats === null, rows.map((chat) => [chat.id, chat.title, chatMeta(chat), sectionOf(chat)])]);
+    if (key === sideKey) return;
+    sideKey = key;
+    const fresh = action("새 업무", () => select(null), "holicii-new");
+    fresh.dataset.side = "new";
+    if (currentId === null) fresh.setAttribute("aria-current", "page");
+    const nodes = [fresh];
+    for (const [name, label] of [["attention", "확인이 필요한 일"], ["running", "진행 중"], ["recent", "최근 대화"]]) {
+      const shown = rows.filter((chat) => sectionOf(chat) === name);
+      if (!shown.length) continue;
+      nodes.push(el("p", "woni-side-heading", name === "recent" ? label : `${label} · ${shown.length}`));
+      for (const chat of shown) {
+        const item = sideItem(chat.id, chat.title || "제목 없는 업무", chatMeta(chat), () => select(chat.id));
+        if (chat.id === currentId) item.setAttribute("aria-current", "page");
+        nodes.push(item);
+      }
+    }
+    if (chats === null) nodes.push(el("p", "woni-side-note", listError || "목록을 불러오고 있어요."));
+    else if (!rows.length) nodes.push(el("p", "woni-side-note", "아직 대화가 없어요."));
+    else if (listError) nodes.push(el("p", "woni-side-note", listError));
+    const active = document.activeElement, focusKey = side.contains?.(active) ? active.dataset?.side : null;
+    side.replaceChildren(...nodes);
+    if (focusKey) nodes.find((node) => node.dataset?.side === focusKey)?.focus?.({ preventScroll: true });
+  }
+
+  function bubble(role, body, { time = null, state = null, markdown = false } = {}) {
+    const article = el("article", `woni-message ${role}`), content = el("div", "woni-message-body");
+    article.append(el("span", "sr-only", role === "user" ? "라이언" : "홀릭이"));
+    if (markdown && typeof MessageFormat !== "undefined") MessageFormat.render(content, body);
+    else content.textContent = body;
+    if (state) article.dataset.state = state;
+    const clock = timeLabel(time);
+    if (clock && role === "user") {
+      const line = el("div", "woni-message-line"), stamp = el("time", "woni-sent-time", clock);
+      stamp.dateTime = time; stamp.setAttribute("aria-label", `보낸 시각 ${clock}`);
+      line.append(stamp, content); article.append(line);
+    } else {
+      article.append(content);
+      if (clock) {
+        const stamp = el("time", "woni-answer-time", clock);
+        stamp.dateTime = time; stamp.setAttribute("aria-label", `답한 시각 ${clock}`);
+        article.append(stamp);
+      }
+    }
+    return article;
+  }
+  // 답이 없는 메시지의 상태 한 줄. 진행률은 만들지 않고 홀릭이가 보낸 진행 문구만 그대로 쓴다.
+  function stateRow(message) {
+    if (typeof message.reply === "string") return bubble("assistant", message.reply, { time: message.replyAt, markdown: true });
+    if (message.state === "running") return bubble("assistant", message.progress || "작업하고 있어요", { state: "working" });
+    if (message.state === "queued") return bubble("assistant", "순서를 기다리고 있어요", { state: "waiting" });
+    if (message.state === "unknown") return bubble("assistant", "결과를 확인하지 못했어요. 다시 실행하지 않았어요.", { state: "failed" });
+    if (message.state === "blocked") return bubble("assistant", `시작하지 못했어요(${message.error || "코드 없음"})`, { state: "failed" });
+    return bubble("assistant", "작업을 마쳤어요.", { state: "waiting" });
+  }
+  function pendingShown() {
+    if (!pending) return false;
+    return pending.chat_id ? pending.chat_id === currentId : currentId === null || currentId === `rchat_${pending.request_id}`;
+  }
+  // 보이는 내용이 같으면 다시 그리지 않는다: 4초 폴링이 텍스트 선택·포커스를 풀거나 상태 줄을 다시 읽히지 않게.
+  let messagesKey = "";
+  function renderMessages() {
+    const key = JSON.stringify([currentId, currentId && detail?.id === currentId ? detail.messages : null, detailError,
+      pendingShown() && [pending, pendingState, sending], timeLabel(new Date().toISOString())]);
+    if (key === messagesKey && messages.dataset.loaded) return;
+    messagesKey = key;
+    const atEnd = messages.scrollHeight - messages.scrollTop - messages.clientHeight < 80;
+    const nodes = [];
+    const shown = currentId && detail?.id === currentId ? detail.messages : [];
+    for (const message of shown) {
+      if (pending?.request_id === message.requestId) continue;
+      nodes.push(bubble("user", message.text, { time: message.at }), stateRow(message));
+    }
+    if (currentId === null && !pending) {
+      const welcome = el("div", "woni-welcome");
+      welcome.append(el("strong", "", "어떤 업무를 맡길까요?"), el("p", "", "이 창에서 시작한 홀릭이 대화만 여기에 보여요."));
+      nodes.push(welcome);
+    } else if (currentId && detail?.id !== currentId) {
+      nodes.push(el("p", "woni-side-note", detailError || "대화를 불러오고 있어요."));
+    }
+    if (pendingShown()) {
+      const outgoing = bubble("user", pending.text);
+      const line = el("div", "woni-send-status", pendingState === "sending" ? "전송 중…" : pendingState === "checking" ? "전달됨 · 확인 중…" : uncertainText);
+      line.setAttribute("role", "status");
+      if (pendingState === "uncertain" && !sending) line.append(action("다시 보내기", sendPending));
+      outgoing.append(line); nodes.push(outgoing);
+    }
+    messages.replaceChildren(...nodes);
+    if (atEnd || !messages.dataset.loaded) messages.scrollTop = messages.scrollHeight;
+    messages.dataset.loaded = "1";
+  }
+  function render() {
+    renderSide();
+    const summary = (chats || []).find((chat) => chat.id === currentId);
+    const name = currentId === null ? "새 업무" : summary?.title || detail?.title || "대화";
+    if (subject.textContent !== name) subject.textContent = name;
+    const line = notice || (currentId && detailError) || "";
+    if (status.textContent !== line) status.textContent = line;
+    chipBox.hidden = currentId !== null;
+    input.placeholder = currentId === null ? "새 업무를 적어 주세요" : "이 업무에 추가 지시";
+    renderMessages();
+  }
+
+  // 대화를 열어 마지막 답을 봤으면 그 답의 시각까지 읽음으로 표시한다(라이언원과 같은 표시).
+  function markRead() {
+    if (!api || !dialog.open || document.hidden || drawerOpen || !detail || detail.id !== currentId) return;
+    let through = "", last = 0;
+    for (const message of detail.messages) if (at(message.replyAt) > last) { last = at(message.replyAt); through = message.replyAt; }
+    const id = detail.id;
+    if (!last || last <= Math.max(at(detail.readThrough), readSent.get(id) || 0)) return;
+    readSent.set(id, last);
+    const current = authEpoch;
+    api("/api/holicii/read", { method: "POST", body: { chat_id: id, through } }).then((result) => {
+      if (current !== authEpoch || typeof result?.readThrough !== "string") return;
+      for (const chat of chats || []) if (chat.id === id) {
+        chat.readThrough = result.readThrough;
+        if (chat.attention === "unread" && at(chat.lastReplyAt) <= at(result.readThrough)) chat.attention = null;
+      }
+      if (detail?.id === id) detail.readThrough = result.readThrough;
+      badge(); if (dialog.open) renderSide();
+    }).catch(() => { if (readSent.get(id) === last) readSent.delete(id); });  // 다음 확인 때 다시 보낸다
+  }
+
+  function schedule(immediate = false) {
+    clearTimeout(timer);
+    if (!enabled || document.hidden) return;
+    const running = !!pending || (chats || []).some((chat) => ["running", "queued"].includes(chat.state));
+    timer = setTimeout(refresh, immediate ? 0 : dialog.open ? 4000 : running ? 6000 : 30000);
+  }
+  async function readChat(id) { return api(`/api/holicii/chat?id=${encodeURIComponent(id)}`); }
+  async function refresh() {
+    clearTimeout(timer);
+    if (!enabled || !api || document.hidden) return;
+    if (reading) { again = true; return; }
+    reading = true; again = false;
+    const current = authEpoch, viewing = viewEpoch, id = dialog.open ? currentId : null;
+    try {
+      try {
+        const list = await api("/api/holicii");
+        if (current !== authEpoch) return;
+        chats = Array.isArray(list?.chats) ? list.chats : []; listError = "";
+        settleFromList();
+      } catch (error) {
+        if (current === authEpoch) listError = `목록을 불러오지 못했어요. ${describe(error)}`;
+      }
+      if (id) {
+        try {
+          const data = await readChat(id);
+          if (current !== authEpoch) return;
+          settleFromDetail(data);
+          if (viewing === viewEpoch && currentId === id && data?.id === id && Array.isArray(data.messages)) { detail = data; detailError = ""; }
+        } catch (error) {
+          if (current === authEpoch && viewing === viewEpoch) detailError = `대화를 불러오지 못했어요. ${describe(error)}`;
+        }
+      }
+      // 다른 대화에 보낸 이어 지시가 아직 확인 전이면 그 대화도 읽어 확인한다.
+      const other = dialog.open && pending?.chat_id && pending.chat_id !== id ? pending.chat_id : null;
+      if (other) {
+        try { const data = await readChat(other); if (current === authEpoch) settleFromDetail(data); } catch (_) { /* 다음 확인 때 */ }
+      }
+    } finally {
+      if (current === authEpoch) {
+        reading = false;
+        badge();
+        if (dialog.open) { render(); markRead(); }
+        schedule(again);
+      }
+    }
+  }
+  document.addEventListener("visibilitychange", () => refresh());
+
+  function select(id, focus = true) {
+    if (id !== null && !chatPattern.test(id)) return;
+    if (id !== currentId) { currentId = id; viewEpoch++; detail = null; detailError = ""; delete messages.dataset.loaded; }
+    notice = ""; closeDrawer(false);
+    if (!dialog.open) return;
+    render();
+    if (focus && !touchDevice()) input.focus?.({ preventScroll: true });
+    refresh();
+  }
+  function openPanel() {
+    if (dialog.open) return;
+    pending = pending || savedPending();
+    for (const other of document.querySelectorAll?.(".woni-dialog[open], .gideon-dialog[open]") || []) if (other !== dialog) other.close();
+    dialog.showModal();
+    render();
+    if (!touchDevice()) input.focus?.({ preventScroll: true });
+    refresh();
+  }
+
+  // 900px 이상이면 목록이 왼쪽에 고정되고, 좁으면 ≡로 여는 서랍이다(원이 창과 같은 style.css 규칙).
+  function openDrawer() {
+    drawerOpen = true; dialog.dataset.drawer = "open"; menuButton.setAttribute("aria-expanded", "true");
+    main.inert = true; renderSide();
+    (side.querySelector?.("[aria-current]") || side.querySelector?.("button"))?.focus?.({ preventScroll: true });
+  }
+  function closeDrawer(returnFocus = true) {
+    if (!drawerOpen) return;
+    drawerOpen = false; dialog.dataset.drawer = "closed"; menuButton.setAttribute("aria-expanded", "false");
+    main.inert = false;
+    if (returnFocus) menuButton.focus?.({ preventScroll: true });
+    markRead();
+  }
+  menuButton.addEventListener("click", () => { if (drawerOpen) closeDrawer(); else openDrawer(); });
+  scrim.addEventListener("click", () => closeDrawer());
+  globalThis.matchMedia?.("(min-width: 900px)")?.addEventListener?.("change", (event) => { if (event.matches) closeDrawer(false); });
+  // 목록에서 위·아래 화살표로 항목 사이를 옮긴다.
+  side.addEventListener("keydown", (event) => {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    const items = [...(side.querySelectorAll?.("button") || [])], index = items.indexOf(document.activeElement);
+    if (index < 0) return;
+    event.preventDefault();
+    items[Math.min(items.length - 1, Math.max(0, index + (event.key === "ArrowDown" ? 1 : -1)))]?.focus?.();
+  });
+
+  open.addEventListener("click", openPanel);
+  $("holicii-close").addEventListener("click", () => dialog.close());
+  dialog.addEventListener("close", () => { closeDrawer(false); viewEpoch++; schedule(); });
+  dialog.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !event.isComposing && drawerOpen) { event.preventDefault(); closeDrawer(); }
+  });
+  dialog.addEventListener("cancel", (event) => { if (drawerOpen) { event.preventDefault(); closeDrawer(); } });
+  for (const [label, text] of chips) {
+    chipBox.append(action(label, () => {
+      if (!input.value.startsWith(text)) input.value = text + input.value;
+      input.focus?.();
+      input.setSelectionRange?.(input.value.length, input.value.length);
+    }));
+  }
+
+  input.addEventListener("compositionstart", () => { composing = true; });
+  input.addEventListener("compositionend", () => { composing = false; compositionEndedAt = Date.now(); });
+  // 원이 입력창과 같은 규칙: 컴퓨터는 Enter 보내기·Shift+Enter 줄바꿈, 폰은 보내기 버튼. 한글 조합을 끝내는 Enter는 보내지 않는다.
+  if (touchDevice() && $("holicii-hint")) $("holicii-hint").textContent = "보내기 버튼으로 보내요";
+  input.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    const shortcut = event.metaKey || event.ctrlKey;
+    if (!shortcut && (event.shiftKey || event.altKey || touchDevice())) return;
+    if (event.isComposing || composing || event.keyCode === 229) { if (shortcut) event.preventDefault(); return; }
+    event.preventDefault();
+    if (shortcut && Date.now() - compositionEndedAt < 80) return;
+    form.requestSubmit();
+  });
+  // 한 번만 보낸다(csrfRetry:false). 확정 거절이면 문장을 입력창에 돌려놓고, 그 밖의 실패는 전달됐을 수 있어 같은
+  // request_id·같은 본문으로만 다시 보낸다(홀릭이가 같은 요청으로 처리한다).
+  async function sendPending() {
+    if (!pending || sending || !api) return;
+    const request = pending, current = authEpoch;
+    sending = true; pendingState = "sending"; notice = ""; render();
+    try {
+      const result = await api("/api/holicii", { method: "POST", body: request, csrfRetry: false });
+      if (current !== authEpoch || pending?.request_id !== request.request_id) return;
+      pendingState = "checking";
+      if (!request.chat_id && currentId === null && chatPattern.test(result?.chatId)) select(result.chatId, false);
+    } catch (error) {
+      if (current !== authEpoch || pending?.request_id !== request.request_id) return;
+      if (refused(error)) {
+        savePending(null);
+        input.value = input.value ? `${request.text}\n${input.value}` : request.text;
+        notice = `보내지 못했어요. ${describe(error)}`;
+      } else pendingState = "uncertain";  // 안내는 보낸 말풍선 아래 상태 줄에 둔다
+    } finally {
+      if (current === authEpoch) { sending = false; if (dialog.open) render(); refresh(); }
+    }
+  }
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (composing) return;
+    if (pending || sending) { notice = "이전 업무의 전송 여부를 먼저 확인해 주세요."; render(); return; }
+    const text = input.value;
+    if (!text.trim()) return;
+    if (new TextEncoder().encode(text.trim()).length > maxTextBytes) {
+      notice = "업무 내용이 너무 길어요(한글 약 2,600자까지). 나눠서 보내 주세요."; render(); return;
+    }
+    savePending({ request_id: crypto.randomUUID(), text, ...(currentId ? { chat_id: currentId } : {}) });
+    input.value = "";
+    sendPending();
+  });
+
+  function setAvailable(value) { enabled = value; open.hidden = !enabled; badge(); }
+  window.SessionholicHolicii = {
+    get available() { return enabled; },
+    hasDraft() { return !!input.value.trim() || !!pending; },
+    async check(call) {
+      api = call; const current = authEpoch;
+      try {
+        const data = await api("/api/holicii?availability=1");
+        if (current !== authEpoch) return;
+        setAvailable(!!data?.enabled);
+        if (enabled) { pending = savedPending(); refresh(); }
+      } catch (_) { if (current === authEpoch) setAvailable(false); }
+    },
+    // 잠그면 회사 대화와 전송 대기분(sessionStorage)까지 지운다.
+    lock() {
+      authEpoch++; viewEpoch++; clearTimeout(timer); reading = false; again = false;
+      setAvailable(false); closeDrawer(false);
+      if (dialog.open) dialog.close();
+      chats = null; detail = null; currentId = null; listError = detailError = notice = "";
+      savePending(null); pendingState = "uncertain"; sending = false; readSent.clear();
+      input.value = ""; messages.replaceChildren(); delete messages.dataset.loaded; messagesKey = ""; side.replaceChildren(); sideKey = "";
+      status.textContent = ""; subject.textContent = ""; badge();
+    },
+  };
+})();

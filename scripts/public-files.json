@@ -212,5 +212,10 @@
   "docs/plan/2026-11-10-woni-panels.md",
   "docs/plan/2026-11-10-woni-history.md",
   "suggestions.py",
-  "tests/test_suggestions.py"
+  "tests/test_suggestions.py",
+  "holicii_bridge.py",
+  "web/holicii.js",
+  "tests/test_holicii_bridge.py",
+  "tests/test_holicii_http.py",
+  "tests/test_holicii_frontend.cjs"
 ]

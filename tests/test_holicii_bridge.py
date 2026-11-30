@@ -1,0 +1,205 @@
+"""홀릭이 브리지: 가짜 업스트림(루프백 HTTP 서버)으로만 확인한다. 실제 홀릭이에는 요청하지 않는다."""
+import http.server
+import json
+import os
+from pathlib import Path
+import socket
+import sys
+import tempfile
+import threading
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import holicii_bridge
+from holicii_bridge import HoliciiBridge, HoliciiError
+
+REQUEST = "3f2c1d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
+OTHER = "11111111-2222-4333-8444-555555555555"
+CHAT = "rchat_" + REQUEST
+
+
+class FakeUpstream:
+    """경로별로 (상태, 본문)을 정해 두고, 받은 요청을 기록한다."""
+
+    def __init__(self):
+        self.routes, self.seen = {}, []
+        owner = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def handle_one(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(length) if length else b""
+                owner.seen.append({"method": self.command, "path": self.path, "auth": self.headers.get("Authorization"),
+                                   "type": self.headers.get("Content-Type"), "body": json.loads(body) if body else None})
+                status, value, headers = owner.routes.get((self.command, self.path), (404, {"error": "NOT_FOUND"}, {}))
+                raw = value if isinstance(value, bytes) else json.dumps(value).encode()
+                self.send_response(status)
+                for key, item in {"Content-Type": "application/json", **headers}.items():
+                    self.send_header(key, item)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            do_GET = do_POST = handle_one
+
+            def log_message(self, *args):
+                pass
+
+        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = "http://127.0.0.1:%d" % self.httpd.server_address[1]
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def route(self, method, path, value, status=200, headers=None):
+        self.routes[(method, path)] = (status, value, headers or {})
+
+    def close(self):
+        self.httpd.shutdown(); self.httpd.server_close()
+
+
+class HoliciiBridgeTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
+        self.upstream = FakeUpstream(); self.addCleanup(self.upstream.close)
+        self.config = Path(self.temp.name) / "holicii.json"
+        self.write_config({"url": self.upstream.url, "token": "test-token_1"})
+        self.bridge = HoliciiBridge(self.config)
+
+    def write_config(self, value, mode=0o600):
+        self.config.write_text(json.dumps(value)); self.config.chmod(mode)
+
+    def test_list_detail_send_and_read_keep_the_upstream_shape(self):
+        summary = {"id": CHAT, "title": "네이버 브랜드위크 회신", "state": "running", "updatedAt": "2026-11-30T05:00:00.000Z",
+                   "lastReplyAt": None, "readThrough": None, "attention": None, "progress": "자료를 확인하는 중", "secret": "x"}
+        self.upstream.route("GET", "/v1/app/chats", {"chats": [summary, {"id": "not-a-chat"}, "row"], "extra": 1})
+        listed = self.bridge.call("chats")
+        self.assertEqual(listed, {"chats": [{key: summary[key] for key in summary if key != "secret"}]})
+        self.assertEqual(self.upstream.seen[-1]["auth"], "Bearer test-token_1")
+
+        message = {"requestId": REQUEST, "text": "이번 행사 들어갈 만해?", "at": "2026-11-30T04:59:00.000Z", "state": "completed",
+                   "reply": "**두 상품**은 바로 진행할 수 있어요.", "replyAt": "2026-11-30T05:01:00.000Z", "tool": "hidden"}
+        blocked = {"requestId": OTHER, "text": "이어서", "at": "2026-11-30T05:02:00.000Z", "state": "blocked", "error": "NATIVE_HERMES_NOT_STARTED"}
+        self.upstream.route("GET", "/v1/app/chats/" + CHAT, {"id": CHAT, "title": "t", "state": "blocked", "readThrough": None,
+                                                             "attention": "blocked", "messages": [message, blocked]})
+        chat = self.bridge.call("chat", query={"id": CHAT})
+        self.assertEqual(chat["messages"][0], {key: message[key] for key in message if key != "tool"})
+        self.assertEqual(chat["messages"][1]["error"], "NATIVE_HERMES_NOT_STARTED")
+        self.assertEqual((chat["attention"], chat["readThrough"]), ("blocked", None))
+
+        self.upstream.route("POST", "/v1/app/messages", {"chatId": CHAT, "requestId": REQUEST, "state": "queued", "duplicate": False})
+        sent = self.bridge.call("send", {"request_id": REQUEST, "text": "  새 업무  "})
+        self.assertEqual(sent, {"chatId": CHAT, "requestId": REQUEST, "state": "queued", "duplicate": False})
+        # 본문은 받은 그대로(공백 포함) 넘긴다: 같은 request_id 재전송이 같은 요청으로 인정되도록.
+        self.assertEqual(self.upstream.seen[-1]["body"], {"request_id": REQUEST, "text": "  새 업무  "})
+        self.assertEqual(self.upstream.seen[-1]["type"], "application/json")
+
+        self.upstream.route("POST", "/v1/app/read", {"readThrough": "2026-11-30T05:01:00.000Z"})
+        self.assertEqual(self.bridge.call("read", {"chat_id": CHAT, "through": "2026-11-30T05:01:00.000Z"}),
+                         {"readThrough": "2026-11-30T05:01:00.000Z"})
+        self.assertEqual(self.upstream.seen[-1]["body"], {"chat_id": CHAT, "through": "2026-11-30T05:01:00.000Z"})
+
+    def test_upstream_4xx_keeps_status_and_code_but_401_becomes_503(self):
+        body = {"request_id": REQUEST, "chat_id": CHAT, "text": "다른 내용"}
+        for status, code in ((409, "RYAN_APP_REQUEST_CONFLICT"), (404, "RYAN_APP_CHAT_NOT_FOUND"), (413, "RYAN_APP_TEXT_TOO_LARGE"), (429, "RATE_LIMIT")):
+            self.upstream.route("POST", "/v1/app/messages", {"error": code}, status)
+            with self.assertRaises(HoliciiError) as caught:
+                self.bridge.call("send", body)
+            self.assertEqual((caught.exception.status, caught.exception.payload), (status, {"error": code}))
+        # 하던일 화면은 401을 '보드 로그인 필요'로 읽어 보드를 잠근다. 홀릭이 토큰 거절은 503으로 바꾸고 코드만 남긴다.
+        self.upstream.route("GET", "/v1/app/chats", {"error": "AUTH_REQUIRED"}, 401)
+        with self.assertRaises(HoliciiError) as caught:
+            self.bridge.call("chats")
+        self.assertEqual((caught.exception.status, caught.exception.payload), (503, {"error": "AUTH_REQUIRED"}))
+        # 코드 형식이 아니면 상태만 보존한다.
+        self.upstream.route("GET", "/v1/app/chats", {"error": "<script>"}, 400)
+        with self.assertRaises(HoliciiError) as caught:
+            self.bridge.call("chats")
+        self.assertEqual((caught.exception.status, caught.exception.payload), (400, {"error": "HOLICII_REQUEST_REFUSED"}))
+
+    def test_connection_failures_bad_answers_5xx_and_redirects_are_503(self):
+        def unavailable(operation="chats", data=None, query=None):
+            with self.assertRaises(HoliciiError) as caught:
+                self.bridge.call(operation, data, query)
+            self.assertEqual(caught.exception.status, 503)
+            return caught.exception.payload
+        self.upstream.route("GET", "/v1/app/chats", {"error": "INTERNAL_ERROR"}, 500)
+        self.assertEqual(unavailable(), {"error": "INTERNAL_ERROR"})
+        self.upstream.route("GET", "/v1/app/chats", b"not json")
+        self.assertEqual(unavailable(), {"error": "HOLICII_UNAVAILABLE"})
+        self.upstream.route("GET", "/v1/app/chats", ["list"])
+        unavailable()
+        self.upstream.route("GET", "/v1/app/chats", {"chats": "nope"})
+        unavailable()
+        # 다른 대화의 상세나 이 요청이 아닌 접수 결과는 판단하지 않는다.
+        self.upstream.route("GET", "/v1/app/chats/" + CHAT, {"id": "rchat_" + OTHER, "messages": []})
+        unavailable("chat", query={"id": CHAT})
+        self.upstream.route("POST", "/v1/app/messages", {"chatId": CHAT, "requestId": OTHER, "state": "queued"})
+        unavailable("send", {"request_id": REQUEST, "text": "a"})
+        self.upstream.route("POST", "/v1/app/read", {"readThrough": 5})
+        unavailable("read", {"chat_id": CHAT, "through": "2026-11-30T05:01:00.000Z"})
+        # 리다이렉트는 따라가지 않는다(토큰이 다른 주소로 가지 않게).
+        self.upstream.route("GET", "/v1/app/chats", {}, 302, {"Location": self.upstream.url + "/elsewhere"})
+        before = len(self.upstream.seen)
+        unavailable()
+        self.assertEqual([item["path"] for item in self.upstream.seen[before:]], ["/v1/app/chats"])
+        # 닫힌 포트: 연결 실패.
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0)); port = probe.getsockname()[1]
+        self.write_config({"url": "http://127.0.0.1:%d" % port, "token": "test-token_1"})
+        self.assertEqual(unavailable(), {"error": "HOLICII_UNAVAILABLE"})
+
+    def test_invalid_requests_are_refused_before_any_upstream_call(self):
+        bad = [("send", {"request_id": "request-123456", "text": "a"}, None),
+               ("send", {"request_id": REQUEST.upper(), "text": "a"}, None),
+               ("send", {"request_id": REQUEST, "text": "   "}, None),
+               ("send", {"request_id": REQUEST, "text": "가" * 2700}, None),  # 8000바이트 초과(UTF-8 3바이트)
+               ("send", {"request_id": REQUEST, "text": "a", "chat_id": "rchat_x"}, None),
+               ("send", {"request_id": REQUEST, "text": "a", "extra": 1}, None),
+               ("read", {"chat_id": CHAT, "through": 1764478800}, None),
+               ("read", {"chat_id": CHAT, "through": "2026-11-30"}, None),
+               ("read", {"chat_id": CHAT}, None),
+               ("chat", None, {"id": "../v1/app/chats"}),
+               ("chat", None, {"id": CHAT, "x": "1"}),
+               ("chats", None, {"x": "1"}),
+               ("other", None, None)]
+        for operation, data, query in bad:
+            with self.assertRaises(ValueError, msg=(operation, data, query)):
+                self.bridge.call(operation, data, query)
+        self.assertEqual(self.upstream.seen, [])
+        # 한도 안(한글 2,666자 = 7,998바이트)은 통과한다.
+        self.upstream.route("POST", "/v1/app/messages", {"chatId": CHAT, "requestId": REQUEST, "state": "queued", "duplicate": False})
+        self.assertLessEqual(len(("가" * 2666).encode()), holicii_bridge.MAX_TEXT_BYTES)
+        self.assertEqual(self.bridge.call("send", {"request_id": REQUEST, "text": "가" * 2666})["chatId"], CHAT)
+
+    def test_config_file_is_owner_only_regular_and_well_formed(self):
+        self.assertTrue(self.bridge.enabled())
+        missing = HoliciiBridge(Path(self.temp.name) / "none.json")
+        self.assertFalse(missing.enabled())
+        with self.assertRaises(ValueError):
+            missing.call("chats")
+        self.config.chmod(0o644)
+        with self.assertRaises(ValueError):
+            self.bridge.enabled()
+        self.config.chmod(0o600)
+        link = Path(self.temp.name) / "link.json"
+        os.symlink(self.config, link)
+        with self.assertRaises(ValueError):
+            HoliciiBridge(link).enabled()
+        for value in ({"url": self.upstream.url}, {"url": self.upstream.url, "token": "t", "extra": 1},
+                      {"url": "http://example.invalid", "token": "t"},  # 평문 http는 루프백만
+                      {"url": "https://user:pw@example.invalid", "token": "t"},
+                      {"url": "https://example.invalid/v1", "token": "t"},
+                      {"url": "ftp://example.invalid", "token": "t"},
+                      {"url": "https://example.invalid", "token": "has space"}):
+            self.write_config(value)
+            with self.assertRaises(ValueError, msg=value):
+                self.bridge.enabled()
+        self.config.write_text("{")
+        with self.assertRaises(ValueError):
+            self.bridge.enabled()
+        self.write_config({"url": "https://example.invalid", "token": "t"})
+        self.assertTrue(self.bridge.enabled())
+        self.assertEqual(self.upstream.seen, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
