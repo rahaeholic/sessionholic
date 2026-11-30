@@ -179,7 +179,7 @@
     return pending.chat_id ? pending.chat_id === currentId : currentId === null || currentId === `rchat_${pending.request_id}`;
   }
   // 보이는 내용이 같으면 다시 그리지 않는다: 4초 폴링이 텍스트 선택·포커스를 풀거나 상태 줄을 다시 읽히지 않게.
-  let messagesKey = "";
+  let messagesKey = "", shownReply = null;
   function renderMessages() {
     const key = JSON.stringify([currentId, currentId && detail?.id === currentId ? detail.messages : null, detailError,
       pendingShown() && [pending, pendingState, sending], timeLabel(new Date().toISOString())]);
@@ -188,9 +188,14 @@
     const wasAtEnd = atEnd();
     const nodes = [];
     const shown = currentId && detail?.id === currentId ? detail.messages : [];
+    // 화면에 실제로 그린 마지막 답(읽음은 이 말풍선이 보일 때만 보낸다).
+    shownReply = null;
     for (const message of shown) {
       if (pending?.request_id === message.requestId) continue;
-      nodes.push(bubble("user", message.text, { time: message.at }), stateRow(message));
+      const row = stateRow(message);
+      nodes.push(bubble("user", message.text, { time: message.at }), row);
+      if (typeof message.reply === "string" && at(message.replyAt) > (shownReply ? at(shownReply.at) : 0))
+        shownReply = { chat: currentId, at: message.replyAt, node: row, readThrough: detail.readThrough };
     }
     if (currentId === null && !pending) {
       const welcome = el("div", "woni-welcome");
@@ -222,15 +227,19 @@
     renderMessages();
   }
 
-  // 대화를 열어 마지막 답까지 내려 봤으면 그 답의 시각까지 읽음으로 표시한다(라이언원과 같은 표시).
-  // 앞부분을 읽는 중(마지막이 화면 밖)에는 보내지 않는다.
+  // 화면에 그린 마지막 답 말풍선이 끝까지 보이면 그 답의 시각까지 읽음으로 표시한다(라이언원과 같은 표시).
+  // 아직 그리지 않은 답이나 화면 밖의 답은 읽음으로 보내지 않는다.
   function atEnd() { return messages.scrollHeight - messages.scrollTop - messages.clientHeight < 80; }
+  // 답 말풍선의 끝이 화면 안에 있으면 끝까지 읽은 것으로 본다(긴 답은 끝까지 내려야 한다).
+  function replyVisible(node) {
+    const bottom = (node.offsetTop || 0) + (node.offsetHeight || 0);
+    return bottom >= messages.scrollTop && bottom <= messages.scrollTop + messages.clientHeight + 4;
+  }
   function markRead() {
-    if (!api || !dialog.open || document.hidden || drawerOpen || !detail || detail.id !== currentId || !atEnd()) return;
-    let through = "", last = 0;
-    for (const message of detail.messages) if (at(message.replyAt) > last) { last = at(message.replyAt); through = message.replyAt; }
-    const id = detail.id;
-    if (!last || last <= Math.max(at(detail.readThrough), readSent.get(id) || 0)) return;
+    const reply = shownReply;
+    if (!api || !dialog.open || document.hidden || drawerOpen || !reply || reply.chat !== currentId || !replyVisible(reply.node)) return;
+    const id = reply.chat, through = reply.at, last = at(through);
+    if (!last || last <= Math.max(at(reply.readThrough), at(detail?.id === id ? detail.readThrough : ""), readSent.get(id) || 0)) return;
     readSent.set(id, last);
     const current = authEpoch;
     api("/api/holicii/read", { method: "POST", body: { chat_id: id, through } }).then((result) => {
@@ -277,7 +286,9 @@
         }
       }
       // 다른 대화에 보낸 이어 지시가 아직 확인 전이면 그 대화도 읽어 확인한다.
-      const other = dialog.open && pending?.chat_id && pending.chat_id !== id ? pending.chat_id : null;
+      // 새 업무는 목록이 실패해도 그 대화(rchat_<request_id>)의 상세로 접수를 확인한다.
+      const target = pending ? pending.chat_id || `rchat_${pending.request_id}` : null;
+      const other = dialog.open && target && target !== id ? target : null;
       if (other) {
         try { const data = await readChat(other); if (current === authEpoch) settleFromDetail(data); } catch (_) { /* 다음 확인 때 */ }
       }
@@ -291,7 +302,7 @@
     }
   }
   document.addEventListener("visibilitychange", () => refresh());
-  messages.addEventListener("scroll", () => { if (atEnd()) markRead(); }, { passive: true });
+  messages.addEventListener("scroll", () => markRead(), { passive: true });
 
   function select(id, focus = true) {
     if (id !== null && !chatPattern.test(id)) return;
