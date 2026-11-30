@@ -22,6 +22,7 @@ function fixture(call, { storage = new Map(), uuids = [REQUEST, SECOND] } = {}) 
       replaceChildren(...items) { this.children = items; },
       querySelector() { return null; }, querySelectorAll() { return []; }, contains() { return false; },
       focus() { this.focused = true; }, setSelectionRange() {},
+      getBoundingClientRect() { return { top: 0, bottom: 0 }; },  // 기본: 모두 화면 안
       requestSubmit() { return this.listeners.submit?.({ preventDefault() {} }); },
       showModal() { this.open = true; },
       close() { this.open = false; this.listeners.close?.(); } };
@@ -359,18 +360,21 @@ async function readScene(scroll, reply) {
   await app.check(call); nodes['holicii-open'].click(); await flush();
   const box = nodes['holicii-messages'];
   box.scrollHeight = 1000; box.clientHeight = 100; box.dataset.loaded = '1';
-  // 말풍선 위치를 정하기 전 첫 그리기에서는 답이 화면 밖이다(가짜 DOM의 위치는 0).
-  let top = 500;
+  // 화면 좌표: 메시지 영역은 머리글(60px) 아래 100px 높이, 답은 스크롤 영역 안 offsetTop 위치.
+  // 위치를 정하기 전 첫 그리기에서는 답 좌표가 없어 읽음을 보내지 않는다.
+  let top = scroll;
   Object.defineProperty(box, 'scrollTop', { get: () => top, set: () => {}, configurable: true });
+  box.getBoundingClientRect = () => ({ top: 60, bottom: 160 });
   sideButton(nodes, A).click(); await flush();
-  Object.assign(replyNode(nodes), reply);
-  top = scroll;
+  const node = replyNode(nodes);
+  node.getBoundingClientRect = () => ({ top: 60 + reply.offsetTop - top, bottom: 60 + reply.offsetTop + reply.offsetHeight - top });
   const reads = () => log.filter((item) => item.path === '/api/holicii/read').map((item) => item.body);
   return { nodes, reads, scrollTo: async (value) => { top = value; box.listeners.scroll(); await flush(); } };
 }
 
 test('마지막 답 말풍선의 끝이 화면에 들어올 때만 읽음을 보낸다', async () => {
   const { nodes, reads, scrollTo } = await readScene(0, { offsetTop: 880, offsetHeight: 100 });
+  await scrollTo(0);
   assert.deepEqual(reads(), []);
   await scrollTo(900);
   assert.deepEqual(reads(), [{ chat_id: A, through: '2026-11-30T05:01:00.000Z' }]);
@@ -379,6 +383,8 @@ test('마지막 답 말풍선의 끝이 화면에 들어올 때만 읽음을 보
 
 test('목록 끝 근처라도 마지막 답이 화면 밖이면 읽음을 보내지 않는다', async () => {
   const { reads, scrollTo } = await readScene(0, { offsetTop: 500, offsetHeight: 100 });
+  await scrollTo(0);
+  assert.deepEqual(reads(), []);
   await scrollTo(930);
   assert.deepEqual(reads(), []);
 });
@@ -406,6 +412,23 @@ test('목록 조회가 실패해도 새 업무 접수를 그 대화 상세로 �
   nodes['holicii-form'].requestSubmit(); await flush();
   const sent = log.filter((item) => item.path === '/api/holicii' && item.method === 'POST');
   assert.deepEqual(sent.map((item) => [item.body.chat_id, item.body.text]), [[undefined, '첫 업무'], [undefined, '별개 업무']]);
+});
+
+test('응답이 유실되고 목록이 실패해도 상세로 접수를 확인하면 그 대화를 연다', async () => {
+  let accepted = false;
+  const call = server({ 'GET /api/holicii?availability=1': { enabled: true },
+    'GET /api/holicii': () => { throw Object.assign(new Error('HOLICII_UNAVAILABLE'), { status: 503 }); },
+    [`GET /api/holicii/chat?id=${CHAT}`]: () => { if (!accepted) throw Object.assign(new Error('RYAN_APP_CHAT_NOT_FOUND'), { status: 404 });
+      return { id: CHAT, title: '첫 업무', state: 'running', readThrough: null, attention: null,
+        messages: [{ requestId: REQUEST, text: '첫 업무', at: '2026-11-30T05:00:00.000Z', state: 'running', progress: '자료 확인 중' }] }; },
+    'POST /api/holicii': () => { accepted = true; throw new Error('응답 유실'); } });
+  const { nodes, app } = fixture(call);
+  await app.check(call); nodes['holicii-open'].click(); await flush();
+  nodes['holicii-input'].value = '첫 업무';
+  nodes['holicii-form'].requestSubmit(); await flush(); await flush();
+  assert.equal(nodes['holicii-subject'].textContent, '첫 업무');
+  assert.ok(texts(nodes['holicii-messages']).includes('자료 확인 중'));
+  assert.equal(app.hasDraft(), false);
 });
 
 test('응답 유실 뒤 다시 보내기에서 429가 와도 같은 request_id를 지키고 거절로 처리하지 않는다', async () => {
