@@ -299,3 +299,90 @@ test('변화 없는 폴링에서는 대화 말풍선을 다시 만들지 않는�
   await app.check(call); await flush();
   assert.equal(nodes['holicii-messages'].children, first);
 });
+
+// 기디언 사후 검토(93844771) 재현 시나리오.
+const A = 'rchat_00000000-0000-4000-8000-00000000000a', B = 'rchat_00000000-0000-4000-8000-00000000000b';
+const thread = (id) => ({ id, title: id, state: 'completed', readThrough: null, attention: null,
+  messages: [{ requestId: '00000000-0000-4000-8000-0000000000a1', text: '앞 요청', at: '2026-11-30T05:00:00.000Z', state: 'completed',
+    reply: '앞 답', replyAt: '2026-11-30T05:01:00.000Z' }] });
+const sideButton = (nodes, id) => nodes['holicii-side'].children.find((node) => node.dataset.side === id);
+
+test('대화를 옮기면 입력 중인 초안은 그 대화에 남고 다른 대화로 보내지지 않는다', async () => {
+  const log = [];
+  const call = server({ 'GET /api/holicii?availability=1': { enabled: true }, 'GET /api/holicii': { chats: [summary(A), summary(B)] },
+    [`GET /api/holicii/chat?id=${A}`]: thread(A), [`GET /api/holicii/chat?id=${B}`]: thread(B),
+    'POST /api/holicii/read': (options) => ({ readThrough: options.body.through }),
+    'POST /api/holicii': (options) => ({ chatId: options.body.chat_id, requestId: options.body.request_id, state: 'queued', duplicate: false }) }, log);
+  const { nodes, app } = fixture(call);
+  await app.check(call); nodes['holicii-open'].click(); await flush();
+  sideButton(nodes, A).click(); await flush();
+  nodes['holicii-input'].value = 'A에만 보낼 지시';
+  sideButton(nodes, B).click(); await flush();
+  assert.equal(nodes['holicii-input'].value, '');
+  nodes['holicii-form'].requestSubmit(); await flush();
+  assert.equal(log.filter((item) => item.path === '/api/holicii' && item.method === 'POST').length, 0);
+  sideButton(nodes, A).click(); await flush();
+  assert.equal(nodes['holicii-input'].value, 'A에만 보낼 지시');
+  nodes['holicii-form'].requestSubmit(); await flush();
+  const sent = log.filter((item) => item.path === '/api/holicii' && item.method === 'POST');
+  assert.deepEqual(sent.map((item) => [item.body.chat_id, item.body.text]), [[A, 'A에만 보낼 지시']]);
+});
+
+test('새 업무 접수를 기다리는 동안 입력한 다른 업무는 첫 대화로 옮겨 가지 않는다', async () => {
+  const log = []; let listed = [], resolvePost;
+  const call = server({ 'GET /api/holicii?availability=1': { enabled: true }, 'GET /api/holicii': () => ({ chats: listed }),
+    [`GET /api/holicii/chat?id=${CHAT}`]: thread(CHAT),
+    'POST /api/holicii': (options) => new Promise((resolve) => { resolvePost = () => resolve({ chatId: `rchat_${options.body.request_id}`,
+      requestId: options.body.request_id, state: 'queued', duplicate: false }); }) }, log);
+  const { nodes, app } = fixture(call);
+  await app.check(call); nodes['holicii-open'].click(); await flush();
+  nodes['holicii-input'].value = '첫 업무';
+  nodes['holicii-form'].requestSubmit(); await flush();
+  nodes['holicii-input'].value = '별개 업무';
+  listed = [summary(CHAT)]; resolvePost(); await flush();
+  assert.equal(nodes['holicii-subject'].textContent, '새 업무');
+  nodes['holicii-form'].requestSubmit(); await flush();
+  const sent = log.filter((item) => item.path === '/api/holicii' && item.method === 'POST');
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].body.chat_id, undefined);
+  assert.equal(sent[1].body.text, '별개 업무');
+});
+
+test('앞부분을 읽는 동안에는 읽음을 보내지 않고, 마지막 답까지 내려가면 보낸다', async () => {
+  const log = [];
+  const call = server({ 'GET /api/holicii?availability=1': { enabled: true }, 'GET /api/holicii': { chats: [summary(A, { attention: 'unread', lastReplyAt: '2026-11-30T05:01:00.000Z' })] },
+    [`GET /api/holicii/chat?id=${A}`]: thread(A), 'POST /api/holicii/read': (options) => ({ readThrough: options.body.through }) }, log);
+  const { nodes, app } = fixture(call);
+  await app.check(call); nodes['holicii-open'].click(); await flush();
+  const box = nodes['holicii-messages'];
+  box.scrollHeight = 1000; box.clientHeight = 100; box.dataset.loaded = '1';
+  Object.defineProperty(box, 'scrollTop', { get() { return this._top || 0; }, set(value) { this._top = value === 1000 ? 0 : value; }, configurable: true });
+  sideButton(nodes, A).click(); await flush();
+  box._top = 0; await flush();
+  assert.equal(log.filter((item) => item.path === '/api/holicii/read').length, 0);
+  box._top = 900; box.listeners.scroll(); await flush();
+  assert.deepEqual(log.filter((item) => item.path === '/api/holicii/read').map((item) => item.body), [{ chat_id: A, through: '2026-11-30T05:01:00.000Z' }]);
+  assert.equal(nodes['holicii-badge'].hidden, true);
+});
+
+test('응답 유실 뒤 다시 보내기에서 429가 와도 같은 request_id를 지키고 거절로 처리하지 않는다', async () => {
+  const log = []; let attempts = 0;
+  const call = server({ 'GET /api/holicii?availability=1': { enabled: true }, 'GET /api/holicii': () => { throw Object.assign(new Error('HOLICII_UNAVAILABLE'), { status: 503 }); },
+    'POST /api/holicii': (options) => {
+      attempts++;
+      if (attempts === 1) throw new Error('응답 유실');
+      if (attempts === 2) throw Object.assign(new Error('RATE_LIMIT'), { status: 429 });
+      return { chatId: `rchat_${options.body.request_id}`, requestId: options.body.request_id, state: 'queued', duplicate: true };
+    } }, log);
+  const { nodes, app } = fixture(call);
+  await app.check(call); nodes['holicii-open'].click(); await flush();
+  nodes['holicii-input'].value = '가격 바꿔줘';
+  nodes['holicii-form'].requestSubmit(); await flush();
+  const resend = () => buttons(nodes['holicii-messages']).find((node) => node.textContent === '다시 보내기').click();
+  resend(); await flush();
+  assert.equal(nodes['holicii-input'].value, '');
+  assert.equal(app.hasDraft(), true);
+  resend(); await flush();
+  const ids = log.filter((item) => item.path === '/api/holicii' && item.method === 'POST').map((item) => item.body.request_id);
+  assert.deepEqual(ids, [REQUEST, REQUEST, REQUEST]);
+});
