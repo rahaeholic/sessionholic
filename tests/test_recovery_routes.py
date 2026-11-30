@@ -179,6 +179,7 @@ class ExactRecoveryTest(unittest.TestCase):
         transcript = root / '.claude' / 'projects' / 'fixture' / (sid + '.jsonl')
         transcript.parent.mkdir(parents=True)
         rows, pastes = [], []
+        self.board.runner = lambda *_: {'codex': [], 'claude': rows}
 
         def append(text):
             with transcript.open('a') as file:
@@ -247,6 +248,25 @@ class ExactRecoveryTest(unittest.TestCase):
             self.assertEqual(resumed['route'], state['route'])
             self.assertTrue(resumed['capability']['supported'])
             self.assertEqual(resumed['messages'][-1]['text'], 'same conversation')
+
+            self.assertTrue(self.board.poll(HOST))
+            snapshot = self.board.snapshot()
+            retained = [dict(ref)]
+            server.annotate_board_snapshot(snapshot, retained)
+            self.assertEqual(retained[0]['boardRecovery']['retainedAction'], 'hide')
+            listed = snapshot['hosts'][0]['data']['claude'][0]
+            self.assertEqual((listed['id'], listed['kind'], listed['sessionId']), ('new-worker', 'interactive', sid))
+            listed_ref = listed['boardSource']
+            exact_ref = {**listed_ref, 'kind': 'interactive', 'cwd': str(root)}
+            for selector in (listed_ref, exact_ref):
+                with self.subTest(selector=selector):
+                    current = talk.state({'source': selector})
+                    self.assertTrue(current['capability']['supported'])
+                    self.assertEqual(current['terminalConnection'], {'connected': True, 'id': connected['terminalId']})
+            receipt = talk.send({'source': exact_ref, 'requestId': 'request-0002', 'text': 'from the refreshed card'})['receipt']
+            self.assertTrue(receipt['readbackConfirmed'])
+            self.assertEqual(pastes, [(connected['terminalId'], 'same conversation'),
+                                      (connected['terminalId'], 'from the refreshed card')])
 
     def test_arbitrary_or_other_account_reference_never_calls_native(self):
         with patch.object(self.flow.transfers, 'rpc') as rpc:

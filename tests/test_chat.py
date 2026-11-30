@@ -2331,6 +2331,54 @@ class ChatClaudeTest(unittest.TestCase):
             wait_for(lambda: not self.chat.warming)
         attach.assert_not_called()
 
+    def test_a_terminal_that_closes_during_claude_read_needs_resume(self):
+        for kind, terminal_kind, mode in (('background', 'background', 'attach'),
+                                           ('background', 'background', 'resume'),
+                                           ('interactive', 'interactive', 'resume'),
+                                           ('interactive', 'background', 'resume')):
+            with self.subTest(kind=kind, terminal_kind=terminal_kind, mode=mode):
+                self.kind(kind)
+                self.terms.rows.clear()
+                terminal = self.terminal(kind=terminal_kind)
+                terminal['mode'] = mode
+
+                def rpc(host, op, args, timeout):
+                    self.assertEqual((op, args['action']), ('chat', 'read'))
+                    self.assertTrue(terminal['alive'])
+                    terminal.update(alive=False, closed=True)
+                    return {'phase': 'closed', 'sessionNotListed': True, 'runtimeKnown': True, 'messages': []}
+
+                self.assertEqual(self.state()['terminalConnection']['id'], TERMINAL_ID)
+                with patch.object(self.flow.transfers, 'rpc', side_effect=rpc), \
+                        patch.object(self.flow, 'resume_preview', return_value={'allowed': True}):
+                    state = self.state()
+                self.assertEqual(state['phase'], 'closed')
+                self.assertFalse(state['capability']['supported'])
+                self.assertEqual(state['capability']['action'], 'resume_session')
+                self.assertTrue(state['recovery']['supported'])
+                self.assertEqual(state['recovery']['action'], 'resume_session')
+                self.assertNotIn('terminalConnection', state)
+
+    def test_interactive_card_requires_a_matching_resume_for_a_background_terminal(self):
+        self.kind('interactive')
+        for mode, native, terminal, supported in (
+            ('resume', {}, {}, True),
+            ('attach', {}, {}, False),
+            ('resume', {'sessionId': '019ccccc-0000-7000-8000-000000000009'}, {}, False),
+            ('resume', {'id': CLAUDE_SID, 'sessionId': None}, {}, False),
+            ('resume', {}, {'linkConfidence': 'estimated'}, False),
+            ('resume', {}, {'alive': False}, False),
+        ):
+            with self.subTest(mode=mode, native=native, terminal=terminal):
+                self.terms.rows.clear()
+                self.terminal(kind='background', **native).update(mode=mode, **terminal)
+                self.assertIs(self.state()['capability']['supported'], supported)
+        self.terms.rows.clear()
+        self.terminal(kind='background').update(mode='resume')
+        exact = self.terminal(kind='interactive')
+        exact['id'] = 'e' * 32
+        self.assertEqual(self.state()['terminalConnection']['id'], exact['id'])
+
     def test_ended_claude_session_offers_resume_and_send_reopens_the_exact_conversation_first(self):
         listed = self.ended_claude_session()
         record = {'provenance': {'kind': 'terminal-native', 'closure': 'run_ended', 'closedReason': 'run_released'}}

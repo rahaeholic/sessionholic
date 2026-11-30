@@ -670,12 +670,16 @@ class Chat:
             stale = self._stale(key, source, request_ids)
             if stale is not None:
                 return stale
-        try:
-            terminal, terminal_failed = self._board_terminal(source), False
-        except (RuntimeError, OSError, ValueError):
-            terminal, terminal_failed = None, True
-        read_source = self._resumed_claude_source(source, terminal, host.get('platform') == 'windows')
-        if source.get('agent') == 'claude' and host.get('platform') != 'windows':
+        read_source = source
+        claude = source.get('agent') == 'claude'
+        windows = host.get('platform') == 'windows'
+        if claude and not windows and source.get('kind') == 'background' and source.get('sessionId'):
+            # The old card may need the resumed process's selector for the host read.
+            try:
+                read_source = self._resumed_claude_source(source, self._board_terminal(source), windows)
+            except (RuntimeError, OSError, ValueError):
+                pass
+        if claude and not windows:
             if read_source is source and self.board.state[host['name']].get('live'):
                 # This row came from the host's resident watch seconds ago: the host may take its
                 # phase instead of running `claude agents` for every read (native_chat._listed_row).
@@ -716,8 +720,6 @@ class Chat:
         if phase == 'unknown' and not result.get('readOnly') and host.get('platform') != 'windows': phase = 'unavailable'
         from server import scrub_payload
         messages = scrub_payload(result.get('messages', []))
-        claude = source.get('agent') == 'claude'
-        windows = host.get('platform') == 'windows'
         receipts = []
         for request_id in request_ids:
             if claude:
@@ -740,6 +742,11 @@ class Chat:
                 message['attachments'] = [{**item, 'name': scrub_text(item['name'])}
                                           if isinstance(item, dict) and isinstance(item.get('name'), str) else item
                                           for item in message['attachments']]
+        # Recheck the terminal after the host read, which can outlast its process.
+        try:
+            terminal, terminal_failed = self._board_terminal(source), False
+        except (RuntimeError, OSError, ValueError):
+            terminal, terminal_failed = None, True
         if claude and terminal:
             try:
                 live = terminal_model_settings(self._capture_terminal(terminal))
@@ -753,8 +760,7 @@ class Chat:
                 pass
         action = None
         if claude:
-            supported, reason, action = self._claude_capability(source, terminal, terminal_failed,
-                                                                host.get('platform') == 'windows')
+            supported, reason, action = self._claude_capability(source, terminal, terminal_failed, windows)
         else:
             supported, reason = bool(caps.get('canSend')), caps.get('reason') or result.get('reason')
         capability = {'supported': supported, 'attachments': bool(source.get('cwd')),
@@ -1003,7 +1009,7 @@ class Chat:
         return False
 
     def _board_terminal(self, source):
-        fallback = None
+        fallback = resumed = None
         interactive = source.get('agent') == 'claude' and source.get('kind') == 'interactive'
         kind = source.get('listedKind') or ('interactive' if interactive else None)
         windows_claude = source.get('agent') == 'claude' and any(
@@ -1017,6 +1023,12 @@ class Chat:
             native = info.get('nativeSource')
             if terminal.get('alive') and not terminal.get('closed') and self._same_native(native, source):
                 if not windows_claude and kind and native.get('kind') and native['kind'] != kind:
+                    # A resume keeps the original background route on the terminal, but
+                    # Claude lists the reopened process as interactive under its own worker ID.
+                    if (resumed is None and kind == 'interactive' and native['kind'] == 'background'
+                            and info.get('mode') == 'resume' and native.get('sessionId')
+                            and native['sessionId'] == self._conversation_uuid(source)):
+                        resumed = info
                     continue
                 if launcher_claude(info):
                     if not self.workflow.terminals.claude_pane_available(terminal['id']):
@@ -1026,7 +1038,7 @@ class Chat:
                     return info
                 if fallback is None:
                     fallback = info
-        return fallback
+        return fallback or resumed
 
     def _capture_terminal(self, terminal, **kwargs):
         if launcher_claude(terminal):
