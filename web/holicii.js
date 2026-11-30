@@ -91,7 +91,14 @@
     if (currentId === null && !input.value.trim()) select(id, false);
   }
   function settleFromDetail(data) {
-    if (pending && Array.isArray(data?.messages) && data.messages.some((message) => message.requestId === pending.request_id)) savePending(null);
+    if (!pending || !Array.isArray(data?.messages) || !data.messages.some((message) => message.requestId === pending.request_id)) return;
+    const fresh = !pending.chat_id;
+    savePending(null);
+    // 목록 확인과 같다: 새 업무 화면에 다른 글이 없으면 접수된 대화를 연다.
+    if (fresh && currentId === null && !input.value.trim() && chatPattern.test(data.id)) {
+      select(data.id, false);
+      if (currentId === data.id) { detail = data; detailError = ""; if (dialog.open) render(); }  // 받은 상세를 바로 보여 준다
+    }
   }
 
   function sectionOf(chat) {
@@ -230,10 +237,12 @@
   // 화면에 그린 마지막 답 말풍선이 끝까지 보이면 그 답의 시각까지 읽음으로 표시한다(라이언원과 같은 표시).
   // 아직 그리지 않은 답이나 화면 밖의 답은 읽음으로 보내지 않는다.
   function atEnd() { return messages.scrollHeight - messages.scrollTop - messages.clientHeight < 80; }
-  // 답 말풍선의 끝이 화면 안에 있으면 끝까지 읽은 것으로 본다(긴 답은 끝까지 내려야 한다).
+  // 답 말풍선의 끝이 메시지 영역 안에 보이면 끝까지 읽은 것으로 본다(긴 답은 끝까지 내려야 한다).
+  // 화면 좌표로 비교한다: offsetTop은 머리글이 있는 바깥 상자 기준이라 스크롤 영역과 어긋난다.
   function replyVisible(node) {
-    const bottom = (node.offsetTop || 0) + (node.offsetHeight || 0);
-    return bottom >= messages.scrollTop && bottom <= messages.scrollTop + messages.clientHeight + 4;
+    const box = messages.getBoundingClientRect?.(), rect = node.getBoundingClientRect?.();
+    if (!box || !rect) return false;
+    return rect.bottom >= box.top && rect.bottom <= box.bottom + 4;
   }
   function markRead() {
     const reply = shownReply;
