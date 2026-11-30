@@ -12319,6 +12319,36 @@ test('an ended Claude session offers 세션 다시 열기 and its send reopens i
   assert.equal(calls[1].body.source.sessionId, s.sessionId);
 });
 
+test('a saved background Claude conversation reconnects before sending through its original route', async () => {
+  const calls = [];
+  const c = client(async (url, options) => {
+    const body = JSON.parse(options.body); calls.push({ url, body });
+    return { ok: true, status: 200, json: async () => url === '/api/chat/connect' ? { connected: true, source: body.source }
+      : url === '/api/plan' ? { id: 'plan', allowed: true, mode: 'resume' }
+      : { status: 'accepted', receipt: { requestId: body.requestId, confirmed: true } } };
+  }, noChatTimers);
+  vm.runInContext('refreshTerminals = async () => {}; loadChatState = async () => {}; queueQuestionsRefresh = () => {};', c.context);
+  const { s, entry } = selectChat(c, { agent: 'claude', home: null, id: 'old-worker' });
+  Object.assign(s, { kind: 'background', sessionId: '019ccccc-0000-7000-8000-000000000008',
+    cwd: '/fixture/project', retained: true, phase: 'unknown' });
+  entry.text = '이어서 해줘';
+  entry.data = { route: c.sourceOf(s), phase: 'closed', runtimeKnown: true,
+    capability: { supported: false, action: 'resume_session' },
+    recovery: { supported: true, action: 'resume_session', closedByBoard: false } };
+  c.buildChatComposer(s); c.updateChatComposer(entry);
+  assert.equal(c.chatSupported(entry, s), false);
+  assert.equal(c.get('chat-send').disabled, false);
+  assert.deepEqual(calls, []);
+  await c.openChatTerminal(s);
+  assert.equal(calls[0].body.resume, true);
+  assert.equal(c.get('plan-launch').textContent, '세션 다시 열기');
+  c.closePlan();
+  await c.sendChat(entry);
+  assert.deepEqual(calls.map(call => call.url), ['/api/plan', '/api/chat/connect', '/api/chat/send']);
+  assert.deepEqual(calls[2].body.source, calls[1].body.source);
+  assert.equal(calls[2].body.source.sessionId, s.sessionId);
+});
+
 test('connection failure preserves attachments and a lost send response is never replayed', async () => {
   for (const failedStage of ['connect', 'send']) {
     const calls = [];
