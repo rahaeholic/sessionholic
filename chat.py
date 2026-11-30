@@ -670,15 +670,20 @@ class Chat:
             stale = self._stale(key, source, request_ids)
             if stale is not None:
                 return stale
+        try:
+            terminal, terminal_failed = self._board_terminal(source), False
+        except (RuntimeError, OSError, ValueError):
+            terminal, terminal_failed = None, True
+        read_source = self._resumed_claude_source(source, terminal, host.get('platform') == 'windows')
         if source.get('agent') == 'claude' and host.get('platform') != 'windows':
-            if self.board.state[host['name']].get('live'):
+            if read_source is source and self.board.state[host['name']].get('live'):
                 # This row came from the host's resident watch seconds ago: the host may take its
                 # phase instead of running `claude agents` for every read (native_chat._listed_row).
                 kwargs['liveRow'] = True
-            if source.get('kind') == 'interactive':
+            if read_source.get('kind') == 'interactive':
                 kwargs['allowMissingTranscript'] = True
         try:
-            result = self.rpc(host, 'read', source, **kwargs)
+            result = self.rpc(host, 'read', read_source, **kwargs)
         except (RuntimeError, OSError, ValueError) as exc:
             saved_codex = (source.get('phase') in ('closed', 'notLoaded') or source.get('appServer') == 'off'
                            or source.get('state') == 'notLoaded')
@@ -735,10 +740,6 @@ class Chat:
                 message['attachments'] = [{**item, 'name': scrub_text(item['name'])}
                                           if isinstance(item, dict) and isinstance(item.get('name'), str) else item
                                           for item in message['attachments']]
-        try:
-            terminal, terminal_failed = self._board_terminal(source), False
-        except (RuntimeError, OSError, ValueError):
-            terminal, terminal_failed = None, True
         if claude and terminal:
             try:
                 live = terminal_model_settings(self._capture_terminal(terminal))
@@ -781,6 +782,7 @@ class Chat:
                 capability['reason'] = recovery['reason']
         elif claude and result.get('sessionNotListed') is True and not windows and terminal is None and not terminal_failed:
             # Its process ended; the host read its own transcript (native_chat._saved_claude_row).
+            capability['supported'] = False
             recovery = self._claude_recovery(source)
             if recovery.get('action') == 'resume_session':
                 capability.update(action='resume_session', reason=recovery['reason'])
@@ -1049,6 +1051,15 @@ class Chat:
             return False, CLAUDE_WINDOWS_OPEN, 'open_terminal'
         # An interactive session cannot be attached (launch.build_launch), so no button is offered.
         return False, CLAUDE_EXTERNAL, None
+
+    @staticmethod
+    def _resumed_claude_source(source, terminal, windows):
+        # The matched board terminal keeps the old worker in its route. The reopened
+        # process is interactive and must be looked up by its conversation on the host.
+        if (not windows and source.get('agent') == 'claude' and source.get('kind') == 'background'
+                and source.get('sessionId') and terminal and terminal.get('mode') == 'resume'):
+            return {**source, 'id': source['sessionId'], 'kind': 'interactive', 'listedKind': 'interactive'}
+        return source
 
     def _claude_recovery(self, source):
         """The 세션 다시 열기 offer of a Claude session whose process ended (resume_preview on its host)."""
@@ -1402,11 +1413,20 @@ class Chat:
         try:
             terminal = self._board_terminal(source)
             if source['agent'] == 'claude':
-                if terminal is None and source.get('kind') != 'background' and host.get('platform') != 'windows':
-                    # Offered only as 세션 다시 열기 (its process ended); a running session is refused there.
-                    terminal = self._resume_claude_terminal(data['source'], source, host, request_id)
-                elif terminal is None:
-                    terminal = self._open_claude_terminal(data['source'], source, request_id)
+                if terminal is None:
+                    windows = host.get('platform') == 'windows'
+                    background = source.get('kind') == 'background'
+                    resume = not windows and not background
+                    if not windows and background:
+                        # A successful probe still uses the background worker's attach path.
+                        try:
+                            self.rpc(host, 'capabilities', source)
+                        except (RuntimeError, OSError, ValueError):
+                            resume = self.rpc(host, 'read', source).get('sessionNotListed') is True
+                    if resume:
+                        terminal = self._resume_claude_terminal(data['source'], source, host, request_id)
+                    else:
+                        terminal = self._open_claude_terminal(data['source'], source, request_id)
                 elif terminal['id'] in self.unsettled and not self._settled(terminal['id']):
                     raise ValueError(CLAUDE_NOT_READY)
                 self.unsettled.discard(terminal['id'])
@@ -1485,6 +1505,8 @@ class Chat:
                 live = sum(1 for row in terminals.list() if row.get('alive') and not row.get('closed'))
                 if live >= getattr(terminals, 'max_terminals', 16) - 1:
                     return  # Never release another connection for a warm-up; a send still can.
+                # A saved background row can outlive its attachable process.
+                self.rpc(host, 'capabilities', source)
                 self._open_claude_terminal(ref, source, 'warm_' + secrets.token_hex(8))
                 self._forget_state(source)
             except (SendRejected, ValueError, RuntimeError, OSError, KeyError):
@@ -1826,8 +1848,18 @@ class Chat:
             previous = self._claude_read_record(source, request_id, windows)
             if previous is not None:
                 return replay(previous)
+            terminal, runtime_source = None, source
             try:
-                current = self.rpc(host, 'capabilities', source)
+                try:
+                    current = self.rpc(host, 'capabilities', source)
+                except (RuntimeError, OSError):
+                    if windows or source.get('kind') != 'background':
+                        raise
+                    terminal = self._board_terminal(source)
+                    runtime_source = self._resumed_claude_source(source, terminal, windows)
+                    if runtime_source is source:
+                        raise
+                    current = self.rpc(host, 'capabilities', runtime_source)
             except (RuntimeError, OSError):
                 raise SendRejected('Claude 세션 상태를 확인하지 못해 보내지 않았습니다. 다시 시도해 주세요.', 409) from None
             timing.mark('capabilities')
@@ -1835,10 +1867,11 @@ class Chat:
                 raise SendRejected('해당 대화가 작업 중이거나 상태를 확인하지 못해 보내지 않았습니다.', 409)
             if current.get('phase') == 'done' and source.get('kind') != 'background' and not windows:
                 raise SendRejected(CLAUDE_EXTERNAL, 409)
-            try:
-                terminal = self._board_terminal(source)
-            except (RuntimeError, OSError):
-                raise SendRejected('보드 터미널 상태를 확인하지 못해 보내지 않았습니다. 잠시 뒤 다시 시도해 주세요.', 409) from None
+            if terminal is None:
+                try:
+                    terminal = self._board_terminal(source)
+                except (RuntimeError, OSError):
+                    raise SendRejected('보드 터미널 상태를 확인하지 못해 보내지 않았습니다. 잠시 뒤 다시 시도해 주세요.', 409) from None
             timing.mark('terminal')
             if terminal is None:
                 if source.get('kind') != 'background' and not windows:
@@ -1874,7 +1907,7 @@ class Chat:
                 raise SendRejected('원래 터미널 입력칸에 입력이 남아 있습니다. 터미널에서 먼저 확인해 주세요.', 409)
             if require_idle:
                 try:
-                    if self.rpc(host, 'capabilities', source).get('phase') != 'idle':
+                    if self.rpc(host, 'capabilities', runtime_source).get('phase') != 'idle':
                         raise SendRejected('해당 대화의 상태가 바뀌어 보내지 않았습니다.', 409)
                 except (RuntimeError, OSError):
                     raise SendRejected('해당 대화의 상태를 확인하지 못해 보내지 않았습니다.', 409) from None
@@ -1935,7 +1968,7 @@ class Chat:
                 elif self._confirm_submit(terminal, body):
                     receipt['resubmitted'] = True
                 timing.mark('submit')
-                self._verify_claude_delivery(host, source, terminal, body, record, receipt)
+                self._verify_claude_delivery(host, runtime_source, terminal, body, record, receipt)
             except InputNotSent as exc:
                 path.unlink(missing_ok=True)
                 raise SendRejected(str(exc), 409) from None

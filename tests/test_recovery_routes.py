@@ -8,8 +8,11 @@ import unittest
 from unittest.mock import Mock, patch
 
 import chat
+import launch
+import native_chat
 import server
 import settings
+from transfer import WorkerError
 from test_workflow import FakeTerminals, HOST, SOURCE, PROFILE, OTHER, REF
 
 
@@ -163,6 +166,87 @@ class ExactRecoveryTest(unittest.TestCase):
                 pass  # delivery verification reads a transcript this fixture does not keep
         pastes = [call for call in calls if isinstance(call, tuple)]
         self.assertEqual([(call[1], call[2]) for call in pastes], [(opened[0]['id'], '이어서 해줘')])
+
+    def test_unlisted_background_claude_reopens_before_sending_to_its_new_worker(self):
+        root = Path(self.temp.name).resolve()
+        sid = '019ccccc-0000-7000-8000-000000000008'
+        source = {'host': 'local', 'agent': 'claude', 'id': 'old-worker', 'home': None,
+                  'cwd': str(root), 'sessionId': sid, 'kind': 'background'}
+        self.flow.recoveries.remember(source)
+        self.flow.profiles = lambda: [{'id': 'claude:default', 'agent': 'claude', 'home': '.claude',
+                                       'label': '기본', 'available': True}]
+        ref = dict(source)
+        transcript = root / '.claude' / 'projects' / 'fixture' / (sid + '.jsonl')
+        transcript.parent.mkdir(parents=True)
+        rows, pastes = [], []
+
+        def append(text):
+            with transcript.open('a') as file:
+                file.write(json.dumps({'type': 'user', 'sessionId': sid, 'cwd': str(root),
+                                       'timestamp': time.time(),
+                                       'message': {'content': text}}) + '\n')
+
+        def rpc(host, op, args, timeout=None):
+            if op == 'recover_session':
+                return launch.recover_saved_session(args['source'], root)
+            if op == 'resume_preview':
+                return {'allowed': not rows, 'blockedByBoard': False}
+            self.assertEqual(op, 'chat')
+            try:
+                return native_chat.handle(args, home=root)
+            except ValueError as exc:
+                raise WorkerError(str(exc)) from exc
+
+        def build(selected, profile, messages, state_dir):
+            self.assertIs(selected.get('resume'), True, 'a saved session needs resume, not attach')
+            return {'argv': ['/fixture/claude', '--resume', sid], 'cwd': str(root), 'env': {}, 'mode': 'resume'}
+
+        create = self.terms.create
+
+        def reopen(*args):
+            terminal = create(*args)
+            rows.append({**source, 'id': 'new-worker', 'kind': 'interactive', 'state': 'idle'})
+            return terminal
+
+        def paste(terminal_id, text, submit=True):
+            self.assertTrue(submit)
+            pastes.append((terminal_id, text))
+            append(text)
+            return {'ok': True}
+
+        append('saved fixture')
+        self.terms.create = reopen
+        self.terms.paste = paste
+        self.terms.capture = lambda terminal_id: '──────────\n❯ \n──────────'
+        talk = chat.Chat(self.board, self.flow, root)
+        with patch.object(self.flow.transfers, 'rpc', side_effect=rpc), \
+             patch('server.shutil.which', return_value='/fixture/tmux'), \
+             patch.object(launch, 'build_launch', side_effect=build), \
+             patch.object(native_chat.native, '_claude_binary', return_value='/fixture/claude'), \
+             patch.object(native_chat.native, '_claude_run', side_effect=lambda *args: json.dumps(rows).encode()), \
+             patch.object(talk, '_settled', return_value=True), patch.object(chat, 'SUBMIT_CHECK_SECONDS', 0):
+            state = talk.state({'source': ref})
+            self.assertEqual(state['phase'], 'closed')
+            self.assertEqual(state['messages'][0]['text'], 'saved fixture')
+            self.assertEqual(state['capability'], {'supported': False, 'attachments': True,
+                                                   'action': 'resume_session', 'reason': chat.CLAUDE_ENDED})
+            self.assertEqual(state['recovery'], {'supported': True, 'closedByBoard': False,
+                                                 'action': 'resume_session', 'reason': chat.CLAUDE_ENDED})
+            message = {'source': ref, 'requestId': 'request-0001', 'text': 'same conversation'}
+            with self.assertRaises(chat.SendRejected):
+                talk.send(message)
+            self.assertEqual(pastes, [])
+            connected = talk.connect({'source': ref, 'requestId': 'connect-0001'})
+            self.assertEqual(connected['source'], state['route'])
+            self.assertTrue(connected['connected'])
+            self.assertEqual(pastes, [])
+            receipt = talk.send(message)['receipt']
+            self.assertTrue(receipt['readbackConfirmed'])
+            self.assertEqual(pastes, [(connected['terminalId'], 'same conversation')])
+            resumed = talk.state({'source': ref})
+            self.assertEqual(resumed['route'], state['route'])
+            self.assertTrue(resumed['capability']['supported'])
+            self.assertEqual(resumed['messages'][-1]['text'], 'same conversation')
 
     def test_arbitrary_or_other_account_reference_never_calls_native(self):
         with patch.object(self.flow.transfers, 'rpc') as rpc:

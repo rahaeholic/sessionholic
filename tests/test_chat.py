@@ -2281,10 +2281,10 @@ class ChatClaudeTest(unittest.TestCase):
             self.assertTrue(self.chat._settled(TERMINAL_ID))
             self.assertGreaterEqual(time.monotonic() - started, 1.4)
 
-    def ended_claude_session(self):
-        """An interactive session whose process ended: its host reads only its saved transcript
+    def ended_claude_session(self, kind='interactive'):
+        """A session whose process ended: its host reads only its saved transcript
         (native_chat sessionNotListed), and `claude agents` lists it again once resumed."""
-        self.kind('interactive')
+        self.kind(kind)
         base, listed = self.flow.transfers.rpc, {'now': False}
         def rpc(host, op, args, timeout):
             if op == 'chat' and args.get('action') == 'read' and not listed['now']:
@@ -2297,6 +2297,39 @@ class ChatClaudeTest(unittest.TestCase):
             return base(host, op, args, timeout)
         self.flow.transfers.rpc = rpc
         return listed
+
+    def test_unlisted_background_state_preserves_terminal_and_windows_capabilities(self):
+        listed = self.state()
+        sendable = {'supported': True, 'attachments': True, 'reason': None}
+        self.assertEqual(listed['capability'], sendable)
+        self.assertNotIn('recovery', listed)
+        self.ended_claude_session('background')
+        with patch.object(self.flow, 'resume_preview', side_effect=RuntimeError('fixture preview failed')):
+            state = self.state()
+        self.assertFalse(state['capability']['supported'])
+        self.assertEqual(state['recovery']['action'], 'refresh_host')
+        self.assertEqual(state['capability']['reason'], state['recovery']['reason'])
+        with patch.object(self.flow, 'resume_preview', side_effect=AssertionError('no resume preview')):
+            with patch.object(self.terms, 'list', side_effect=RuntimeError('fixture terminal state')):
+                state = self.state()
+            self.assertEqual(state['capability'], {'supported': False, 'attachments': True,
+                                                   'reason': chat.TERMINAL_STATE})
+            self.assertNotIn('recovery', state)
+            with patch.dict(self.board.hosts[0], platform='windows'):
+                state = self.state()
+            self.assertEqual(state['capability'], sendable)
+            self.assertNotIn('recovery', state)
+            self.terminal(kind='background')
+            state = self.state()
+            self.assertEqual(state['capability'], sendable)
+            self.assertNotIn('recovery', state)
+
+    def test_drafting_does_not_attach_an_unlisted_background_claude_session(self):
+        self.ended_claude_session('background')
+        with patch.object(self.chat, '_open_claude_terminal') as attach:
+            self.chat.warm({'source': CLAUDE_REF})
+            wait_for(lambda: not self.chat.warming)
+        attach.assert_not_called()
 
     def test_ended_claude_session_offers_resume_and_send_reopens_the_exact_conversation_first(self):
         listed = self.ended_claude_session()
