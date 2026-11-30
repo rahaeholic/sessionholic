@@ -381,6 +381,57 @@ test('색인 카드를 읽고, 앞선 초안을 보존하며, 명시적 전송 �
   assert.equal(sent.length, 0);
 });
 
+test('맡긴 일은 앱처럼 결과 한 줄만 보이고, 작업 기록은 한 번 더 눌러야, 끝난 일은 아래 묶음에 모인다', async () => {
+  const sent = [];
+  const jobs = [...Array(159)].map((_, n) => ({ title: `끝난 감시 ${n}`, status: 'done' })).concat([{ title: '다음 묶음 감시', status: 'running' }]);
+  const delegatedWork = { unreadDecisions: 1, items: [
+    { id: 'w-done', title: '선스틱 캠페인 켜기', status: 'complete', work: 'log', result: '캠페인을 켰어요.', reason: '지시대로', jobs: [] },
+    { id: 'w-run', title: '백오피스 결함 수정 감시', status: 'running', work: '13:47 review_findings 확인', result: '반영됐고 다음 묶음 진행 중',
+      reason: '남은 묶음을 이어서 진행해요.', recovery: '한 번 다시 띄움', nextCheckAt: 1796010000, jobs },
+    { id: 'w-dec', title: '숙소 결정', status: 'decision', result: 'A와 B 중 어느 쪽?', reason: '예산이 달라요.', decisionVersion: 3,
+      decisionReplies: [{ label: 'A로', draft: 'A로 진행해 줘', recommended: true, detail: '' }], jobs: [] }] };
+  const call = async (url, options) => {
+    if (url.includes('availability')) return { enabled: true };
+    if (options?.method === 'POST') { sent.push(options.body); return {}; }
+    if (url.includes('/activity')) return { running: [], recent: [] };
+    return { chats: [], delegatedWork };
+  };
+  const { nodes, app } = fixture(call);
+  await app.check(call); nodes['woni-open'].click(); await new Promise(setImmediate);
+  nodes['woni-work-tab'].click(); await new Promise(setImmediate);
+  const panel = () => nodes['woni-work'].children.find(child => child.className === 'woni-delegated');
+  const cards = () => panel().children.filter(child => child.className === 'woni-delegated-card');
+  const texts = (node) => [node.textContent, ...node.children.flatMap(texts)];
+  assert.match(panel().children[0].textContent, /진행 중 1건 · 결정 필요 1건/);
+  // 결정 필요가 맨 위, 끝난 일은 접힌 묶음 안
+  assert.equal(cards().map(card => card.dataset.state).join(), 'decision,running');
+  const closed = panel().children.find(child => child.className === 'woni-delegated-closed');
+  assert.equal(closed.textContent, '끝난 일 1건');
+  const running = cards()[1];
+  assert.ok(texts(running).includes('반영됐고 다음 묶음 진행 중'));
+  assert.ok(texts(running).some(text => /^라이언 할 일 없음 · 다음 확인 /.test(text)));
+  assert.ok(!texts(running).some(text => /review_findings|끝난 감시/.test(text)));
+  running.children[0].click();
+  let open = cards()[1];
+  assert.ok(texts(open).includes('다음에 할 일') && texts(open).includes('남은 묶음을 이어서 진행해요.'));
+  assert.ok(!texts(open).some(text => /review_findings/.test(text)));
+  open.children.find(child => child.className === 'woni-delegated-body').children.find(child => child.textContent === '작업 기록 보기').click();
+  open = cards()[1];
+  const all = texts(open);
+  assert.ok(all.includes('13:47 review_findings 확인') && all.includes('다음 묶음 감시 · 실행 중') && all.includes('끝난 하위 작업 159개'));
+  assert.ok(!all.some(text => /끝난 감시 1/.test(text)));
+  closed.click();
+  assert.ok(cards().some(card => card.dataset.state === 'complete'));
+  // 결정 답장은 그 결정 판과 함께 입력창으로
+  cards()[0].children[0].click();
+  const replies = cards()[0].children.find(child => child.className === 'woni-delegated-body').children.find(child => child.className === 'woni-delegated-replies');
+  replies.children[0].click();
+  assert.equal(nodes['woni-input'].value, 'A로 진행해 줘');
+  assert.match(nodes['woni-reply-label'].textContent, /맡긴 일 결정에 답장 · 숙소 결정/);
+  await nodes['woni-form'].listeners.submit({ preventDefault() {} });
+  assert.equal(JSON.stringify(sent[0].replyTo), JSON.stringify({ id: 'w-dec', part: 'question', decisionVersion: 3 }));
+});
+
 test('잠금 뒤 늦게 도착한 작업 응답은 다시 열었을 때 남지 않는다', async () => {
   let finishActivity;
   const call = async url => {

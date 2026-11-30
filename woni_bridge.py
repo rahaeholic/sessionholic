@@ -32,9 +32,11 @@ def validate(data):
             any(not isinstance(item, str) or not ATTACHMENT_ID.fullmatch(item) for item in files) or len(set(files)) != len(files)):
         raise ValueError("첨부 파일을 다시 확인해 주세요.")
     reply = data.get("replyTo")
-    if reply is not None and (not isinstance(reply, dict) or set(reply) != {"id", "part"} or
+    # decisionVersion: 맡긴 일의 결정 카드에 답할 때 그 결정 판(원이 서버가 바뀐 결정에 답하지 못하게 막는다).
+    if reply is not None and (not isinstance(reply, dict) or set(reply) - {"decisionVersion"} != {"id", "part"} or
             not isinstance(reply["id"], str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", reply["id"]) or
-            reply["part"] not in ("question", "answer")):
+            reply["part"] not in ("question", "answer") or
+            "decisionVersion" in reply and (type(reply["decisionVersion"]) is not int or reply["decisionVersion"] < 1)):
         raise ValueError("답글 대상을 다시 확인해 주세요.")
     return data
 
@@ -223,6 +225,38 @@ def count_of(value):
     return value if type(value) is int and value >= 0 else 0
 
 
+DELEGATED_STATUSES = ("running", "blocked", "decision", "complete", "stopped")
+
+
+def clean_delegated(value):
+    """원이에게 맡긴 일(앱 '맡긴 일'과 같은 원본). 알려진 칸만, 문자열은 원이 서버의 길이 제한 안에서."""
+    if not isinstance(value, dict) or not isinstance(value.get("items"), list):
+        return None
+    def text(row, key, limit):
+        return row[key] if isinstance(row.get(key), str) and len(row[key]) <= limit else ""
+    def number(row, key):
+        return row[key] if type(row.get(key)) in (int, float) and math.isfinite(row[key]) else None
+    items = []
+    for row in value["items"][:200]:
+        if not isinstance(row, dict) or not isinstance(row.get("id"), str) or not CHAT_ID.fullmatch(row["id"]) \
+                or row.get("status") not in DELEGATED_STATUSES:
+            continue
+        item = {"id": row["id"], "status": row["status"], "title": text(row, "title", 120),
+                **{key: text(row, key, 700) for key in ("work", "result", "reason")}, "recovery": text(row, "recovery", 500),
+                "nextCheckAt": number(row, "nextCheckAt"), "updatedAt": number(row, "updatedAt"),
+                "decisionVersion": count_of(row.get("decisionVersion")), "readVersion": count_of(row.get("readVersion")),
+                "jobs": [{"title": text(job, "title", 200), "status": text(job, "status", 20)}
+                         for job in (row.get("jobs") or [])[:500] if isinstance(job, dict)]}
+        replies = [{"label": text(option, "label", 80), "draft": text(option, "draft", 2000), "detail": text(option, "detail", 300),
+                    "recommended": option.get("recommended") is True}
+                   for option in (row.get("decisionReplies") or [])[:4] if isinstance(option, dict)]
+        replies = [option for option in replies if option["label"].strip() and option["draft"].strip()]
+        if replies:
+            item["decisionReplies"] = replies
+        items.append(item)
+    return {"items": items, "unreadDecisions": count_of(value.get("unreadDecisions"))}
+
+
 def clean_chats(result):
     output = {"chats": [clean_chat(chat) for chat in result.get("chats") or [] if isinstance(chat, dict)],
               "hasMore": result.get("hasMore") is True, "total": count_of(result.get("total"))}
@@ -330,6 +364,9 @@ def local_call(data=None, home=None, operation="state", query=None):
             if {"title", "status", "summary"} <= card.keys():
                 output["archiveFollowup"] = card
         # The state holds Woni's latest 60 chats; these say whether earlier ones can be fetched with /v1/chats.
+        delegated = clean_delegated(result.get("delegatedWork"))
+        if delegated is not None:
+            output["delegatedWork"] = delegated
         if isinstance(result.get("chatsHasMore"), bool):
             output["chatsHasMore"] = result["chatsHasMore"]
         if type(result.get("chatTotal")) is int and result["chatTotal"] >= 0:

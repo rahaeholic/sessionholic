@@ -347,6 +347,28 @@
 .woni-archive-card small { display: block; color: var(--label-2); }
 .woni-archive-card button { min-height: 44px; color: var(--accent-strong); }
 .woni-archive-card button:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 2px; }
+/* 원이에게 맡긴 일(2026-11-30, 라이언원 1.60.26과 같은 결과 중심 카드) */
+.woni-delegated[hidden] { display: none; }
+.woni-delegated { display: grid; gap: 8px; margin-bottom: 8px; }
+.woni-delegated-card { background: var(--fill-soft); border-radius: var(--radius); padding: 4px 12px 10px; overflow-wrap: anywhere; }
+.woni-delegated-card[data-state="decision"] { box-shadow: inset 3px 0 0 var(--accent-strong); }
+.woni-work .woni-delegated-head { display: grid; justify-items: start; gap: 2px; width: 100%; min-height: 48px; padding: 8px 0; color: var(--label); text-align: left; }
+.woni-delegated-head small { color: var(--accent-strong); font-size: var(--fs-cap); }
+.woni-delegated-head strong { font-size: var(--fs-body); font-weight: 600; }
+.woni-delegated-headline { margin: 0 0 4px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.woni-delegated-headline[data-lines="1"] { -webkit-line-clamp: 1; }
+.woni-delegated-footer { display: block; color: var(--label-2); font-size: var(--fs-cap); }
+.woni-delegated-body h4 { margin: 10px 0 2px; color: var(--label); font-size: var(--fs-sub); font-weight: 600; }
+.woni-delegated-body p { margin: 2px 0; }
+.woni-delegated-body > small { display: block; color: var(--label-2); font-size: var(--fs-cap); }
+.woni-delegated-question { font-weight: 600; }
+.woni-delegated-replies { display: grid; gap: 6px; margin: 6px 0; }
+.woni-work .woni-delegated-replies button { display: grid; justify-items: start; min-height: 44px; padding: 8px 12px; border: 1px solid var(--sep); border-radius: 8px; color: var(--label); text-align: left; }
+.woni-delegated-replies button small { color: var(--label-2); font-size: var(--fs-cap); }
+.woni-delegated-log { padding: 4px 0; color: var(--label-2); font-size: var(--fs-sub); }
+.woni-delegated-job { color: var(--label); }
+.woni-work button.woni-delegated-closed { width: 100%; min-height: 44px; justify-content: flex-start; text-align: left; font-weight: 600; }
+.woni-delegated button:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 2px; }
 .woni-work .agent-group { margin-bottom: 8px; }
 .woni-work .agent-subtasks { display: grid; gap: 0; padding: 0 12px 8px 29px; }
 /* The work view's own button look (accent link) must not dress the shared rows. */

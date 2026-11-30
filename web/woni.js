@@ -572,8 +572,119 @@
       : `${Number(dayKeyFormat.format(new Date(at * 1000)).slice(5, 7))}/${Number(dayKeyFormat.format(new Date(at * 1000)).slice(8, 10))}`;
   }
   const archivePanel = el("section", "woni-archive-card"), workActivity = el("div", "woni-work-activity");
+  const delegatedPanel = el("section", "woni-delegated");
+  delegatedPanel.setAttribute("aria-label", "원이에게 맡긴 일");
   archivePanel.hidden = true;
-  work.append(archivePanel, workActivity);
+  work.append(delegatedPanel, archivePanel, workActivity);
+  // 2026-11-30 라이언 "웹에서도 원이의 맡긴 일을 앱과 같은 형태로": 라이언원 1.60.26과 같은 결과 중심 카드.
+  // 접힌 카드는 결과 한 줄, 펼치면 결과·다음에 할 일, 원이의 작업 기록·하위 작업은 '작업 기록 보기' 뒤, 끝난 일은 아래 접힌 묶음.
+  const delegatedOpen = new Set(), delegatedDetails = new Set();
+  let delegatedClosedShown = false, delegatedRevision = null;
+  const delegatedLabels = { decision: "결정 필요", blocked: "확인 중", running: "진행 중", complete: "완료", stopped: "중단" };
+  const delegatedClosed = (row) => row.status === "complete" || row.status === "stopped";
+  const clarifyReply = { label: "쉽게 다시 정리해 줘",
+    draft: "작업은 그대로 두고, 지금 내가 결정할 것과 각 선택을 하면 달라지는 점을 쉬운 말로 정리해 줘. 가능하면 추천과 이유도 알려줘." };
+  function delegatedDecision(row) {
+    const replies = row.decisionReplies || [];
+    if (replies.length) return { question: row.result || "", replies: [...replies, clarifyReply] };
+    return { question: row.result || "원이에게 결정할 내용을 다시 정리해 달라고 할 수 있어요.",
+      replies: [clarifyReply, { label: "일단 보류해 줘", draft: "이 건은 결정을 보류할게. 새 조치는 시작하지 말아 줘." }] };
+  }
+  function nextCheckLabel(at) {
+    if (!validSeconds(Number(at))) return "";
+    const date = new Date(Number(at) * 1000), day = dayKeyFormat.format(date);
+    return `다음 확인 ${Number(day.slice(5, 7))}/${Number(day.slice(8, 10))} ${clockLabel(Number(at))}`;
+  }
+  function replyToDelegated(row, draft) {
+    if (input.value.trim() || attachments.length || uploading || pending || replyTarget) {
+      notify("작성 중인 대화를 먼저 정리해 주세요.");
+      return;
+    }
+    input.value = draft || "";
+    replyTarget = { id: row.id, part: "question", decisionVersion: row.decisionVersion, excerpt: row.title || "맡긴 일", suggestions: [] };
+    replyBox.hidden = false;
+    $("woni-reply-label").textContent = `맡긴 일 결정에 답장 · ${replyTarget.excerpt}`;
+    renderReplyPicks();
+    leaveStream(); setView("chat"); input.focus?.();
+  }
+  function delegatedCard(row, compact) {
+    const open = delegatedOpen.has(row.id), details = delegatedDetails.has(row.id);
+    const decision = row.status === "decision" ? delegatedDecision(row) : null;
+    const card = el("article", "woni-delegated-card"); card.dataset.state = row.status;
+    const head = el("button", "woni-delegated-head"); head.type = "button";
+    head.setAttribute("aria-expanded", String(open));
+    head.append(el("small", "", delegatedLabels[row.status] || "진행 중"), el("strong", "", row.title || "맡긴 일"));
+    head.addEventListener("click", () => { if (open) delegatedOpen.delete(row.id); else delegatedOpen.add(row.id); renderDelegated(); });
+    card.append(head);
+    const headline = decision ? decision.question : (row.result || "").trim() || (row.reason || "").trim();
+    if (!open && headline) { const line = el("p", "woni-delegated-headline", headline); line.dataset.lines = compact ? "1" : "2"; card.append(line); }
+    const footer = [!decision && !delegatedClosed(row) ? "라이언 할 일 없음" : "", nextCheckLabel(row.nextCheckAt)].filter(Boolean).join(" · ");
+    if (footer) card.append(el("small", "woni-delegated-footer", footer));
+    if (!open) return card;
+    const body = el("div", "woni-delegated-body");
+    if (decision) {
+      body.append(el("h4", "", "정할 내용"), el("p", "woni-delegated-question", decision.question));
+      if (row.reason) body.append(el("h4", "", "왜 결정이 필요한가요?"), el("p", "", row.reason));
+      body.append(el("h4", "", "추천 답장"), el("small", "", "고른 답장은 대화 입력창에서 수정한 뒤 보낼 수 있어요."));
+      const replies = el("div", "woni-delegated-replies");
+      for (const option of decision.replies) {
+        const button = action(option.label + (option.recommended ? " · 원이 추천" : ""), () => replyToDelegated(row, option.draft));
+        if (option.detail) button.append(el("small", "", option.detail));
+        replies.append(button);
+      }
+      replies.append(action("직접 답장 쓰기", () => replyToDelegated(row, "")));
+      body.append(replies);
+    } else {
+      if (row.result) body.append(el("h4", "", "결과"), el("p", "", row.result));
+      if (row.reason) body.append(el("h4", "", delegatedClosed(row) ? "판단" : "다음에 할 일"), el("p", "", row.reason));
+    }
+    const toggle = action(details ? "작업 기록 접기" : "작업 기록 보기", () => {
+      if (details) delegatedDetails.delete(row.id); else delegatedDetails.add(row.id); renderDelegated();
+    });
+    toggle.setAttribute("aria-expanded", String(details)); body.append(toggle);
+    if (details) {
+      const log = el("div", "woni-delegated-log");
+      if (row.work) log.append(el("p", "", row.work));
+      if (row.recovery) log.append(el("p", "", `복구 · ${row.recovery}`));
+      const jobs = row.jobs || [], finished = jobs.filter((job) => job.status === "done" || job.status === "cancelled").length;
+      for (const job of jobs) {
+        if (job.status === "done" || job.status === "cancelled") continue;
+        const state = ["failed", "error", "lost", "timeout"].includes(job.status) ? "실행 확인 필요" : job.status === "running" ? "실행 중" : "시작 대기";
+        log.append(el("p", "woni-delegated-job", `${job.title || "하위 작업"} · ${state}`));
+      }
+      if (finished) log.append(el("p", "", `끝난 하위 작업 ${finished}개`));
+      body.append(log);
+    }
+    body.append(action("원래 지시 보기", () => { leaveStream(); jumpTo(row.id); }));
+    card.append(body);
+    return card;
+  }
+  function renderDelegated() {
+    const data = latestData?.delegatedWork;
+    const revision = JSON.stringify([data, [...delegatedOpen], [...delegatedDetails], delegatedClosedShown, archiveStale]);
+    if (delegatedRevision === revision) return;
+    delegatedRevision = revision;
+    delegatedPanel.hidden = !data;
+    if (!data) { delegatedPanel.replaceChildren(); return; }
+    const rows = data.items || [], rank = { decision: 0, blocked: 1 };
+    const openRows = rows.filter((row) => !delegatedClosed(row)).sort((a, b) => (rank[a.status] ?? 2) - (rank[b.status] ?? 2));
+    const closedRows = rows.filter(delegatedClosed);
+    const summary = [["running", "진행 중"], ["blocked", "확인 중"], ["decision", "결정 필요"]]
+      .map(([status, label]) => [label, rows.filter((row) => row.status === status).length]).filter(([, n]) => n).map(([label, n]) => `${label} ${n}건`);
+    const nodes = [el("h3", "agent-caption", `맡긴 일${summary.length ? " · " + summary.join(" · ") : ""}`)];
+    if (archiveStale) nodes.push(el("p", "woni-status", "이전에 확인한 현황이에요."));
+    if (!rows.length) nodes.push(el("p", "agent-empty", "아직 맡긴 일이 없어요."));
+    else if (!openRows.length) nodes.push(el("p", "agent-empty", "진행 중인 일이 없어요."));
+    for (const row of openRows) nodes.push(delegatedCard(row, false));
+    if (closedRows.length) {
+      const toggle = el("button", "woni-delegated-closed", `끝난 일 ${closedRows.length}건`); toggle.type = "button";
+      toggle.setAttribute("aria-expanded", String(delegatedClosedShown));
+      toggle.addEventListener("click", () => { delegatedClosedShown = !delegatedClosedShown; renderDelegated(); });
+      nodes.push(toggle);
+      if (delegatedClosedShown) for (const row of closedRows) nodes.push(delegatedCard(row, true));
+    }
+    delegatedPanel.replaceChildren(...nodes);
+  }
   function renderArchiveFollowup() {
     const card = latestData?.archiveFollowup;
     const revision = JSON.stringify([card, archiveStale]);
@@ -595,6 +706,7 @@
     archivePanel.replaceChildren(...nodes);
   }
   function renderWork() {
+    renderDelegated();
     renderArchiveFollowup();
     const nodes = [];
     if (workError) nodes.push(el("p", "woni-status", workData ? "연결을 확인하지 못해 이전 작업 현황을 보여 줍니다." : workError));
@@ -1559,7 +1671,7 @@
     if (pending && chats.some((chat) => chat.id === pending.requestId)) {
       const ids = new Set(pending.attachments || []);
       attachments = attachments.filter((item) => !ids.has(item.id));
-      if (JSON.stringify(pending.replyTo || null) === JSON.stringify(replyTarget && { id: replyTarget.id, part: replyTarget.part })) {
+      if (pending.replyTo && replyTarget && pending.replyTo.id === replyTarget.id && pending.replyTo.part === replyTarget.part) {
         replyTarget = null; replyBox.hidden = true;
       }
       savePending(null); renderAttachments();
@@ -1862,7 +1974,8 @@
     const text = input.value.trim() ? input.value : attachments.length ? "첨부한 파일을 확인해 줘" : "";
     if (!text) return;
     const ids = attachments.map((item) => item.id);
-    const reply = replyTarget ? { id: replyTarget.id, part: replyTarget.part } : null;
+    const reply = replyTarget ? { id: replyTarget.id, part: replyTarget.part,
+      ...(replyTarget.decisionVersion ? { decisionVersion: replyTarget.decisionVersion } : {}) } : null;
     savePending({ text, requestId: crypto.randomUUID(), ...(ids.length ? { attachments: ids } : {}), ...(reply ? { replyTo: reply } : {}) });
     input.value = ""; replyBox.hidden = true; leaveStream(); renderReplyPicks();
     services.voice?.stop(input);
