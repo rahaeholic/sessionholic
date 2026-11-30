@@ -96,8 +96,10 @@ test('새 업무는 pending을 먼저 저장하고 한 번만 보내며, 실패�
       if (attempts === 1) throw new Error('응답이 늦어 기다리기를 멈췄습니다.');  // 상태 코드 없음: 전달됐을 수 있다
       return { chatId: CHAT, requestId: REQUEST, state: 'queued', duplicate: true };
     },
-    [`GET /api/holicii/chat?id=${CHAT}`]: () => ({ id: CHAT, title: '새 업무', state: 'queued', readThrough: null, attention: null,
-      messages: [{ requestId: REQUEST, text: '이번 행사 들어갈 만해?', at: '2026-11-30T05:00:00.000Z', state: 'queued' }] }),
+    // 첫 전송은 홀릭이에 닿지 않았다: 다시 보내 접수되기 전까지 그 대화는 없다.
+    [`GET /api/holicii/chat?id=${CHAT}`]: () => { if (attempts < 2) throw Object.assign(new Error('RYAN_APP_CHAT_NOT_FOUND'), { status: 404 });
+      return { id: CHAT, title: '새 업무', state: 'queued', readThrough: null, attention: null,
+        messages: [{ requestId: REQUEST, text: '이번 행사 들어갈 만해?', at: '2026-11-30T05:00:00.000Z', state: 'queued' }] }; },
   }, log);
   const storage = new Map();
   const { nodes, app } = fixture(call, { storage });
@@ -348,7 +350,8 @@ test('새 업무 접수를 기다리는 동안 입력한 다른 업무는 첫 �
   assert.equal(sent[1].body.text, '별개 업무');
 });
 
-test('앞부분을 읽는 동안에는 읽음을 보내지 않고, 마지막 답까지 내려가면 보낸다', async () => {
+const replyNode = (nodes) => nodes['holicii-messages'].children.find((node) => texts(node).includes('앞 답'));
+async function readScene(scroll, reply) {
   const log = [];
   const call = server({ 'GET /api/holicii?availability=1': { enabled: true }, 'GET /api/holicii': { chats: [summary(A, { attention: 'unread', lastReplyAt: '2026-11-30T05:01:00.000Z' })] },
     [`GET /api/holicii/chat?id=${A}`]: thread(A), 'POST /api/holicii/read': (options) => ({ readThrough: options.body.through }) }, log);
@@ -356,13 +359,53 @@ test('앞부분을 읽는 동안에는 읽음을 보내지 않고, 마지막 답
   await app.check(call); nodes['holicii-open'].click(); await flush();
   const box = nodes['holicii-messages'];
   box.scrollHeight = 1000; box.clientHeight = 100; box.dataset.loaded = '1';
-  Object.defineProperty(box, 'scrollTop', { get() { return this._top || 0; }, set(value) { this._top = value === 1000 ? 0 : value; }, configurable: true });
+  // 말풍선 위치를 정하기 전 첫 그리기에서는 답이 화면 밖이다(가짜 DOM의 위치는 0).
+  let top = 500;
+  Object.defineProperty(box, 'scrollTop', { get: () => top, set: () => {}, configurable: true });
   sideButton(nodes, A).click(); await flush();
-  box._top = 0; await flush();
-  assert.equal(log.filter((item) => item.path === '/api/holicii/read').length, 0);
-  box._top = 900; box.listeners.scroll(); await flush();
-  assert.deepEqual(log.filter((item) => item.path === '/api/holicii/read').map((item) => item.body), [{ chat_id: A, through: '2026-11-30T05:01:00.000Z' }]);
+  Object.assign(replyNode(nodes), reply);
+  top = scroll;
+  const reads = () => log.filter((item) => item.path === '/api/holicii/read').map((item) => item.body);
+  return { nodes, reads, scrollTo: async (value) => { top = value; box.listeners.scroll(); await flush(); } };
+}
+
+test('마지막 답 말풍선의 끝이 화면에 들어올 때만 읽음을 보낸다', async () => {
+  const { nodes, reads, scrollTo } = await readScene(0, { offsetTop: 880, offsetHeight: 100 });
+  assert.deepEqual(reads(), []);
+  await scrollTo(900);
+  assert.deepEqual(reads(), [{ chat_id: A, through: '2026-11-30T05:01:00.000Z' }]);
   assert.equal(nodes['holicii-badge'].hidden, true);
+});
+
+test('목록 끝 근처라도 마지막 답이 화면 밖이면 읽음을 보내지 않는다', async () => {
+  const { reads, scrollTo } = await readScene(0, { offsetTop: 500, offsetHeight: 100 });
+  await scrollTo(930);
+  assert.deepEqual(reads(), []);
+});
+
+test('아래에 긴 대기 지시가 있어도 마지막 답이 다 보이면 읽음을 보낸다', async () => {
+  const { reads, scrollTo } = await readScene(0, { offsetTop: 200, offsetHeight: 100 });
+  await scrollTo(250);
+  assert.deepEqual(reads(), [{ chat_id: A, through: '2026-11-30T05:01:00.000Z' }]);
+});
+
+test('목록 조회가 실패해도 새 업무 접수를 그 대화 상세로 확인해 다음 업무를 보낼 수 있다', async () => {
+  const log = []; let accepted = false;
+  const call = server({ 'GET /api/holicii?availability=1': { enabled: true },
+    'GET /api/holicii': () => { throw Object.assign(new Error('HOLICII_UNAVAILABLE'), { status: 503 }); },
+    [`GET /api/holicii/chat?id=${CHAT}`]: () => { if (!accepted) throw Object.assign(new Error('RYAN_APP_CHAT_NOT_FOUND'), { status: 404 });
+      return { id: CHAT, title: '첫 업무', state: 'queued', readThrough: null, attention: null,
+        messages: [{ requestId: REQUEST, text: '첫 업무', at: '2026-11-30T05:00:00.000Z', state: 'queued' }] }; },
+    'POST /api/holicii': (options) => { accepted = true; return { chatId: `rchat_${options.body.request_id}`, requestId: options.body.request_id, state: 'queued', duplicate: false }; } }, log);
+  const { nodes, app } = fixture(call);
+  await app.check(call); nodes['holicii-open'].click(); await flush();
+  nodes['holicii-input'].value = '첫 업무';
+  nodes['holicii-form'].requestSubmit();
+  nodes['holicii-input'].value = '별개 업무';
+  await flush();
+  nodes['holicii-form'].requestSubmit(); await flush();
+  const sent = log.filter((item) => item.path === '/api/holicii' && item.method === 'POST');
+  assert.deepEqual(sent.map((item) => [item.body.chat_id, item.body.text]), [[undefined, '첫 업무'], [undefined, '별개 업무']]);
 });
 
 test('응답 유실 뒤 다시 보내기에서 429가 와도 같은 request_id를 지키고 거절로 처리하지 않는다', async () => {
