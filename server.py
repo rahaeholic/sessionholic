@@ -3918,6 +3918,15 @@ class Handler(BaseHTTPRequestHandler):
         self.send_body(code, body, "application/json; charset=utf-8", {"Cache-Control": "no-store", **(extra or {})},
                        compress=True)
 
+    def send_holicii(self, operation, data=None, query=None):
+        """홀릭이 중계: 업스트림 4xx는 그 상태·코드 그대로, 연결 실패는 503(holicii_bridge). 입력 검사 실패는 바깥에서 400."""
+        from holicii_bridge import HoliciiError
+        try:
+            result = self.server.holicii.call(operation, data, query)
+        except HoliciiError as exc:
+            return self.send_json(exc.status, exc.payload)
+        return self.send_json(200, scrub_payload(result))
+
     def send_not_modified(self, extra):
         try:
             self.send_response(304)
@@ -4353,6 +4362,12 @@ class Handler(BaseHTTPRequestHandler):
                                 if isinstance(row, dict) and isinstance(row.get(key), str):
                                     row[key] = scrub_text(row[key])
                     return self.send_json(200, result)
+                if url.path == "/api/holicii":
+                    if query.get("availability") == "1":
+                        return self.send_json(200, {"enabled": self.server.holicii.enabled()})
+                    return self.send_holicii("chats", query=query)
+                if url.path == "/api/holicii/chat":
+                    return self.send_holicii("chat", query=query)
                 if url.path == "/api/bot-requests/conversation":
                     # A listed request's conversation, watch-only: a bounded read-only read,
                     # at most two at once. Nothing is sent to, or resumed in, the bot.
@@ -4959,6 +4974,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, scrub_payload(self.server.woni.call(data, operation="read")))
             if path == "/api/woni/task-status":
                 return self.send_json(200, scrub_payload(self.server.woni.call(data, operation="task-status")))
+            if path == "/api/holicii":
+                return self.send_holicii("send", data)
+            if path == "/api/holicii/read":
+                return self.send_holicii("read", data)
             if path == "/api/push/subscribe":
                 return self.send_json(200, self.server.push.subscribe(data))
             if path == "/api/push/unsubscribe":
@@ -5441,6 +5460,8 @@ def make_server(bind, port, board, token, terminals=None, workflow=None, state_d
     from woni_bridge import WoniBridge
     server.woni = WoniBridge(board.hosts, CONFIG_DIR / "woni.json", state_dir)
     server.woni_upload_gate = threading.BoundedSemaphore(2)
+    from holicii_bridge import HoliciiBridge
+    server.holicii = HoliciiBridge(CONFIG_DIR / "holicii.json")
     from chat import Chat
     server.chat = Chat(board, server.workflow, state_dir)
     server.chat.boot = (server.boot_id, server.boot_at)

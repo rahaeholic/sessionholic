@@ -36,6 +36,7 @@
     <script src="/terminal-ime.js" defer></script>
     <script src="/app.js" defer></script>
     <script src="/woni.js" defer></script>
+    <script src="/holicii.js" defer></script>
   </head>
   <body>
     <div id="login" class="login" hidden>
@@ -152,6 +153,9 @@
           <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11.5a8 8 0 0 1-8 8 8.6 8.6 0 0 1-3.4-.7L4 20l1.2-3.9A8 8 0 1 1 20 11.5Z"/><path d="M8.5 11.5h7"/></svg>
           <span>원이</span><span id="woni-unread" class="woni-unread" aria-hidden="true" hidden></span>
         </button>
+        <button id="holicii-open" class="woni-launch holicii-launch" type="button" aria-haspopup="dialog" aria-label="홀릭이 열기" hidden>
+          <span class="holicii-face" aria-hidden="true">홀</span><span>홀릭이</span><span id="holicii-badge" class="woni-unread holicii-badge" aria-hidden="true" hidden></span>
+        </button>
         <nav id="workspace-switcher" aria-label="열린 세션 창" hidden></nav>
         <button id="workspace-arrange" class="quiet workspace-split-open" type="button" title="창을 좌우에 같은 너비로 나란히 배치" hidden>세로 정렬</button>
         <button id="workspace-split-open" class="quiet workspace-split-open" type="button" title="현재 창 오른쪽에 새 창 열기" hidden>＋ 분할 추가</button>
@@ -201,6 +205,25 @@
         </form>
         </div>
         <div id="woni-scrim" class="woni-scrim" aria-hidden="true"></div>
+      </dialog>
+      <dialog id="holicii-dialog" class="woni-dialog holicii-dialog" aria-labelledby="holicii-title" data-drawer="closed">
+        <nav id="holicii-side" class="woni-side holicii-side" aria-label="홀릭이 업무 목록"></nav>
+        <div id="holicii-main" class="woni-main">
+          <header class="woni-head"><button id="holicii-menu" type="button" class="icon-button woni-menu" aria-label="홀릭이 업무 목록 열기" aria-expanded="false" aria-controls="holicii-side" title="업무 목록"><svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3.5 5.5h13M3.5 10h13M3.5 14.5h13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button><span class="holicii-face" aria-hidden="true">홀</span><div class="woni-head-title"><h2 id="holicii-title">홀릭이</h2><p id="holicii-subject" class="holicii-subject"></p><p id="holicii-status" class="woni-status" role="status"></p></div><div class="woni-head-actions"><button id="holicii-close" type="button" class="icon-button" aria-label="홀릭이 닫기">×</button></div></header>
+          <div id="holicii-messages" class="woni-messages" aria-label="홀릭이 대화"></div>
+          <form id="holicii-form" class="woni-form">
+            <div id="holicii-chips" class="woni-suggestions holicii-chips" role="group" aria-label="빠른 시작 · 누르면 입력창에 채워요"></div>
+            <label class="sr-only" for="holicii-input">홀릭이에게 업무 지시</label>
+            <div class="woni-composer">
+              <textarea id="holicii-input" rows="2" placeholder="새 업무를 적어 주세요" aria-describedby="holicii-hint" spellcheck="false" autocorrect="off" autocomplete="off" autocapitalize="off"></textarea>
+              <div class="woni-actions">
+                <span id="holicii-hint" class="woni-hint">Enter 보내기 · Shift+Enter 줄바꿈</span>
+                <button id="holicii-send" type="submit" class="primary" aria-keyshortcuts="Enter Meta+Enter Control+Enter">보내기</button>
+              </div>
+            </div>
+          </form>
+        </div>
+        <div id="holicii-scrim" class="woni-scrim" aria-hidden="true"></div>
       </dialog>
       <div
         id="connection-notice"

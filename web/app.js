@@ -16182,6 +16182,8 @@ async function pollOnce(refresh = false, { capabilities = true } = {}) {
         typed: dictationTyped,
       },
     });
+    // 홀릭이 진입점(라이언 전용): 원이와 같은 때에 연결 여부를 확인한다.
+    if (firstAuthentication && !window.SessionholicWorkspace?.embedded) window.SessionholicHolicii?.check?.(api);
     savedPromptsAnnounced(snapshot.savedPrompts);
     // Keep the visible bot list current, even when it has reached the bounded
     // source window. This read is independent of chat input and never navigates.
@@ -16480,6 +16482,7 @@ function showLogin() {
   state.inputEpoch++;
   state.authenticated = false;
   window.SessionholicWoni?.lock?.();
+  window.SessionholicHolicii?.lock?.();
   state.csrf = "";
   state.capabilities = null;
   state.capabilitiesRevision = null;
@@ -16933,7 +16936,7 @@ function unsavedWork() {
   return [...state.drafts.values(), state.terminal ? $("terminal-draft").value : ""].some(Boolean) ||
     [...terminalAttachmentDrafts.values()].some((entry) => entry.attachments.length || entry.uploadQueue.length || entry.uploads) ||
     [...state.chats.values()].some((entry) => entry.text || entry.attachments.length || entry.pending || entry.uploads || entry.uploadQueue?.length) ||
-    !!window.SessionholicWoni?.hasDraft?.();
+    !!window.SessionholicWoni?.hasDraft?.() || !!window.SessionholicHolicii?.hasDraft?.();
 }
 function warnDraftUnload(event) {
   if (state.discardOnReload) return;
