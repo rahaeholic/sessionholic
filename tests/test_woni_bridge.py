@@ -270,6 +270,34 @@ class WoniBridgeTest(unittest.TestCase):
         self.assertEqual(result['archiveFollowup'], card)
         self.assertNotIn('archiveFollowup', self.call('state', {'archiveFollowup': {'title': card['title']}})[0])
 
+    def test_delegated_work_passes_known_fields_and_drops_malformed_rows(self):
+        # 2026-11-30: 웹 '맡긴 일'도 앱(라이언원 1.60.26)과 같은 원본을 읽는다.
+        row = {'id': 'w-1', 'title': '감시', 'status': 'running', 'work': 'log', 'result': '반영됨', 'reason': '계속',
+               'recovery': '', 'nextCheckAt': 1796010000.5, 'updatedAt': 1796000000, 'decisionVersion': 0, 'readVersion': 0,
+               'jobs': [{'title': '감시', 'status': 'done', 'secret': 'x'}], 'private': 'ignored'}
+        decision = {**row, 'id': 'w-2', 'status': 'decision', 'decisionVersion': 3,
+                    'decisionReplies': [{'label': '진행', 'draft': '진행해 줘', 'recommended': True, 'x': 1}, {'label': '', 'draft': 'x'}]}
+        bad = [{'id': 'a/b', 'status': 'running'}, {'id': 'w-3', 'status': 'unknown'}, 'row']
+        result = self.call('state', {'delegatedWork': {'items': [row, decision, *bad], 'unreadDecisions': 1}})[0]['delegatedWork']
+        self.assertEqual([item['id'] for item in result['items']], ['w-1', 'w-2'])
+        self.assertEqual(result['unreadDecisions'], 1)
+        first = result['items'][0]
+        self.assertNotIn('private', first)
+        self.assertEqual(first['jobs'], [{'title': '감시', 'status': 'done'}])
+        self.assertEqual(first['nextCheckAt'], 1796010000.5)
+        self.assertNotIn('decisionReplies', first)
+        self.assertEqual(result['items'][1]['decisionReplies'], [{'label': '진행', 'draft': '진행해 줘', 'detail': '', 'recommended': True}])
+        self.assertEqual(self.call('state', {'delegatedWork': {'items': [{**row, 'work': 'a' * 701}]}})[0]['delegatedWork']['items'][0]['work'], '')
+        self.assertNotIn('delegatedWork', self.call('state', {'delegatedWork': 'x'})[0])
+
+    def test_reply_to_a_delegated_decision_carries_its_version(self):
+        base = {'text': '진행해 줘', 'requestId': 'request-1234'}
+        reply = {'id': 'w-2', 'part': 'question', 'decisionVersion': 3}
+        self.assertEqual(woni_bridge.validate({**base, 'replyTo': reply})['replyTo'], reply)
+        for bad in ({**reply, 'decisionVersion': 0}, {**reply, 'decisionVersion': '3'}, {**reply, 'decisionVersion': True}, {**reply, 'x': 1}):
+            with self.assertRaises(ValueError):
+                woni_bridge.validate({**base, 'replyTo': bad})
+
     def test_chat_history_reads_take_only_known_bounded_keys(self):
         # Ryan One 1.40.0: earlier chats, a stream from its start, a search and the stream list. Reads only, with the read token.
         (self.woni / 'config.json').write_text(json.dumps({'token': 'write-credential', 'readToken': 'read-credential'}))
