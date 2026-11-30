@@ -33,6 +33,9 @@
   let pending = null, pendingState = "uncertain", sending = false;
   let drawerOpen = false, composing = false, compositionEndedAt = 0, sideKey = "";
   const readSent = new Map();  // 대화별로 읽음을 보낸 시각(ms): 4초 폴링마다 다시 보내지 않게
+  // 대화별 입력 초안("new" = 새 업무). 입력창은 지금 열린 대화의 것이라, 옮길 때 여기 맡겨 두고 돌아오면 꺼낸다.
+  const drafts = new Map();
+  const draftKey = (id) => id || "new";
 
   function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -60,9 +63,10 @@
     return codeText[message] || (/^[A-Z][A-Z0-9_]{1,100}$/.test(message) ? `처리하지 못했어요(${message}).` : message || "처리하지 못했어요.");
   }
   // 보드나 홀릭이가 받지 않았다고 확정한 거절(4xx). 연결 실패·503·시간 초과는 전달됐을 수 있다.
+  // 429(요청 많음)는 거절이 아니다: 응답이 유실된 앞선 전송이 이미 접수됐을 수 있어 같은 request_id로 다시 확인한다.
   function refused(error) {
     const code = Number(error?.status);
-    return !error?.unauthorized && code >= 400 && code < 500 && code !== 408;
+    return !error?.unauthorized && code >= 400 && code < 500 && code !== 408 && code !== 429;
   }
 
   function savedPending() {
@@ -83,7 +87,8 @@
     const id = `rchat_${pending.request_id}`;
     if (!chats.some((chat) => chat.id === id)) return;
     savePending(null);
-    if (currentId === null) select(id, false);
+    // 그사이 새 업무 입력창에 다른 글을 쓰고 있으면 옮기지 않는다(그 글이 이 대화로 가지 않게).
+    if (currentId === null && !input.value.trim()) select(id, false);
   }
   function settleFromDetail(data) {
     if (pending && Array.isArray(data?.messages) && data.messages.some((message) => message.requestId === pending.request_id)) savePending(null);
@@ -180,7 +185,7 @@
       pendingShown() && [pending, pendingState, sending], timeLabel(new Date().toISOString())]);
     if (key === messagesKey && messages.dataset.loaded) return;
     messagesKey = key;
-    const atEnd = messages.scrollHeight - messages.scrollTop - messages.clientHeight < 80;
+    const wasAtEnd = atEnd();
     const nodes = [];
     const shown = currentId && detail?.id === currentId ? detail.messages : [];
     for (const message of shown) {
@@ -202,7 +207,7 @@
       outgoing.append(line); nodes.push(outgoing);
     }
     messages.replaceChildren(...nodes);
-    if (atEnd || !messages.dataset.loaded) messages.scrollTop = messages.scrollHeight;
+    if (wasAtEnd || !messages.dataset.loaded) messages.scrollTop = messages.scrollHeight;
     messages.dataset.loaded = "1";
   }
   function render() {
@@ -217,9 +222,11 @@
     renderMessages();
   }
 
-  // 대화를 열어 마지막 답을 봤으면 그 답의 시각까지 읽음으로 표시한다(라이언원과 같은 표시).
+  // 대화를 열어 마지막 답까지 내려 봤으면 그 답의 시각까지 읽음으로 표시한다(라이언원과 같은 표시).
+  // 앞부분을 읽는 중(마지막이 화면 밖)에는 보내지 않는다.
+  function atEnd() { return messages.scrollHeight - messages.scrollTop - messages.clientHeight < 80; }
   function markRead() {
-    if (!api || !dialog.open || document.hidden || drawerOpen || !detail || detail.id !== currentId) return;
+    if (!api || !dialog.open || document.hidden || drawerOpen || !detail || detail.id !== currentId || !atEnd()) return;
     let through = "", last = 0;
     for (const message of detail.messages) if (at(message.replyAt) > last) { last = at(message.replyAt); through = message.replyAt; }
     const id = detail.id;
@@ -284,10 +291,15 @@
     }
   }
   document.addEventListener("visibilitychange", () => refresh());
+  messages.addEventListener("scroll", () => { if (atEnd()) markRead(); }, { passive: true });
 
   function select(id, focus = true) {
     if (id !== null && !chatPattern.test(id)) return;
-    if (id !== currentId) { currentId = id; viewEpoch++; detail = null; detailError = ""; delete messages.dataset.loaded; }
+    if (id !== currentId) {
+      if (input.value.trim()) drafts.set(draftKey(currentId), input.value); else drafts.delete(draftKey(currentId));
+      input.value = drafts.get(draftKey(id)) || ""; drafts.delete(draftKey(id));
+      currentId = id; viewEpoch++; detail = null; detailError = ""; delete messages.dataset.loaded;
+    }
     notice = ""; closeDrawer(false);
     if (!dialog.open) return;
     render();
@@ -367,12 +379,15 @@
       const result = await api("/api/holicii", { method: "POST", body: request, csrfRetry: false });
       if (current !== authEpoch || pending?.request_id !== request.request_id) return;
       pendingState = "checking";
-      if (!request.chat_id && currentId === null && chatPattern.test(result?.chatId)) select(result.chatId, false);
+      if (!request.chat_id && currentId === null && !input.value.trim() && chatPattern.test(result?.chatId)) select(result.chatId, false);
     } catch (error) {
       if (current !== authEpoch || pending?.request_id !== request.request_id) return;
       if (refused(error)) {
         savePending(null);
-        input.value = input.value ? `${request.text}\n${input.value}` : request.text;
+        // 거절된 글은 보낸 대화의 입력창으로만 돌려준다(다른 대화를 보고 있으면 그 대화 초안에 맡긴다).
+        const join = (text) => (text ? `${request.text}\n${text}` : request.text);
+        if (draftKey(request.chat_id) === draftKey(currentId)) input.value = join(input.value);
+        else drafts.set(draftKey(request.chat_id), join(drafts.get(draftKey(request.chat_id)) || ""));
         notice = `보내지 못했어요. ${describe(error)}`;
       } else pendingState = "uncertain";  // 안내는 보낸 말풍선 아래 상태 줄에 둔다
     } finally {
@@ -396,7 +411,7 @@
   function setAvailable(value) { enabled = value; open.hidden = !enabled; badge(); }
   window.SessionholicHolicii = {
     get available() { return enabled; },
-    hasDraft() { return !!input.value.trim() || !!pending; },
+    hasDraft() { return !!input.value.trim() || !!pending || drafts.size > 0; },
     async check(call) {
       api = call; const current = authEpoch;
       try {
@@ -412,7 +427,7 @@
       setAvailable(false); closeDrawer(false);
       if (dialog.open) dialog.close();
       chats = null; detail = null; currentId = null; listError = detailError = notice = "";
-      savePending(null); pendingState = "uncertain"; sending = false; readSent.clear();
+      savePending(null); pendingState = "uncertain"; sending = false; readSent.clear(); drafts.clear();
       input.value = ""; messages.replaceChildren(); delete messages.dataset.loaded; messagesKey = ""; side.replaceChildren(); sideKey = "";
       status.textContent = ""; subject.textContent = ""; badge();
     },
