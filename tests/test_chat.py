@@ -2120,6 +2120,62 @@ class ChatClaudeTest(unittest.TestCase):
         self.assertTrue(file['path'].startswith(str(self.project.resolve())))
         self.assertEqual(self.row['cwd'], str(old))
 
+    def test_resumed_claude_upload_from_original_card_can_be_sent_from_same_card(self):
+        import native_chat
+        from transfer import WorkerError
+
+        terminal = self.terminal(kind='background')
+        terminal['mode'] = 'resume'
+        original_ref = dict(terminal['nativeSource'])
+        self.row.update(id='resumed-worker', kind='interactive', status='idle')
+        self.board.poll(HOST)
+        resumed_ref = {**original_ref, 'id': self.row['id'], 'kind': 'interactive'}
+        base_rpc = self.flow.transfers.rpc
+
+        def rpc(host, op, args, timeout):
+            if op == 'chat':
+                try:
+                    return native_chat.handle(args, home=self.root, timeout=timeout)
+                except ValueError as exc:
+                    raise WorkerError(str(exc)) from exc
+            return base_rpc(host, op, args, timeout)
+
+        with patch('transfer_native._claude_binary', return_value='fixture-claude'), \
+                patch('transfer_native._claude_run', return_value=json.dumps([self.row])), \
+                patch.object(self.flow.transfers, 'rpc', side_effect=rpc):
+            fresh = self.chat.upload(resumed_ref, 'fresh.txt', b'new card')['attachment']
+            self.assertEqual(Path(fresh['path']).read_bytes(), b'new card')
+
+            uploaded = self.chat.upload(original_ref, 'original.txt', b'original card')['attachment']
+            self.assertEqual(Path(uploaded['path']).read_bytes(), b'original card')
+            record_path = self.root / 'chat' / 'attachments' / (uploaded['id'] + '.json')
+            self.assertEqual(json.loads(record_path.read_text())['source'],
+                             {**self.chat.identity(original_ref), 'sessionId': CLAUDE_SID})
+
+            result = self.send(source=original_ref, text='', attachments=[uploaded['id']])
+            self.assertEqual(result['status'], 'accepted')
+            self.assertEqual(self.terms.pastes, [(TERMINAL_ID, '첨부 파일: ' + uploaded['path'], True)])
+
+    def test_background_upload_keeps_original_host_read_without_a_mac_resume(self):
+        terminal = self.terminal(kind='background')
+        source = self.chat.resolve(CLAUDE_REF)
+        for platform, mode, lookup_error in (
+            ('darwin', 'attach', None),
+            ('darwin', 'resume', OSError('fixture terminal lookup failed')),
+            ('windows', 'resume', None),
+        ):
+            with self.subTest(platform=platform, mode=mode, lookup_error=lookup_error):
+                terminal['mode'] = mode
+                with patch.dict(self.board.hosts[0], platform=platform), \
+                        patch.object(self.terms, 'list', wraps=self.terms.list, side_effect=lookup_error), \
+                        patch.object(self.flow.transfers, 'rpc', wraps=self.flow.transfers.rpc) as rpc:
+                    uploaded = self.chat.upload(CLAUDE_REF, 'note.txt', b'fixture')['attachment']
+                self.assertEqual(Path(uploaded['path']).read_bytes(), b'fixture')
+                self.assertEqual(rpc.call_args_list[0].args[1:],
+                                 ('chat', {'action': 'read', 'source': source}))
+                if platform == 'windows':
+                    self.assertEqual(rpc.call_args_list[1].args[2]['source'], self.chat.watch_identity(source))
+
     def test_legacy_attachment_without_transcript_keeps_only_its_original_folder(self):
         file = self.chat.upload(CLAUDE_REF, 'legacy.txt', b'fixture')['attachment']
         path = self.root / 'chat' / 'attachments' / (file['id'] + '.json')
