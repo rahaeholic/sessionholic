@@ -1784,7 +1784,9 @@
     if (chat.errorKind !== "interrupted" && Number(chat.toolsRan) > 0 &&
         !globalThis.confirm?.("이전 시도에서 원이가 작업을 실행했을 수 있어요. 다시 보내면 답변 전송·할 일 변경 같은 작업이 한 번 더 실행될 수 있어요. 다시 보낼까요?")) return;
     const ids = (chat.attachments || []).map((file) => file?.id).filter((id) => typeof id === "string");
-    const reply = chat.replyTo?.id ? { id: chat.replyTo.id, part: chat.replyTo.part } : null;
+    const decisionVersion = chat.replyTo?.decisionVersion;
+    const reply = chat.replyTo?.id ? { id: chat.replyTo.id, part: chat.replyTo.part,
+      ...(Number.isInteger(decisionVersion) && decisionVersion > 0 ? { decisionVersion } : {}) } : null;
     const body = { text: chat.text, requestId: crypto.randomUUID(), retryOf: chat.id, ...(ids.length ? { attachments: ids } : {}), ...(reply ? { replyTo: reply } : {}) };
     resending.add(chat.id); if (button) button.disabled = true;
     try {
