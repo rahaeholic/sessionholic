@@ -1890,6 +1890,30 @@ test('실패·중단 줄은 원이가 쓴 안내를 그대로 보이고, 다시 
   assert.deepEqual(sent, [{ text: '근본원인부터 해결해줘', requestId: 'request-123456', retryOf: 'stop', attachments: ['20261111-abcdefabcdef'], replyTo: { id: 'done', part: 'answer' } }]);
 });
 
+test('실패·중단된 결정 답장을 다시 보낼 때 원래 결정 버전을 보낸다', async () => {
+  const sent = [];
+  const chats = [
+    { id: 'failed-reply', seq: 1, text: 'A로 진행해 줘', status: 'failed', createdAt: 10, finishedAt: 20,
+      replyTo: { id: 'first-decision', part: 'question', decisionVersion: 3 } },
+    { id: 'interrupted-reply', seq: 2, text: 'B로 진행해 줘', status: 'interrupted', createdAt: 30, finishedAt: 40,
+      replyTo: { id: 'second-decision', part: 'question', decisionVersion: 7 } },
+  ];
+  const call = async (url, options) => {
+    if (url.includes('availability')) return { enabled: true };
+    if (url === '/api/woni' && options?.method === 'POST') {
+      sent.push(JSON.parse(JSON.stringify(options.body)));
+      return { id: options.body.requestId, status: 'queued' };
+    }
+    return { chats, activity: {} };
+  };
+  const { nodes, app } = fixture(call);
+  await app.check(call); nodes['woni-open'].click(); await settle();
+  const boxes = nodes['woni-messages'].children.filter(node => node['aria-label'] === '다시 보내기');
+  for (const box of boxes) await box.children[0].click();
+  assert.deepEqual(sent.map(({ retryOf, replyTo }) => ({ retryOf, replyTo })),
+    chats.map(({ id, replyTo }) => ({ retryOf: id, replyTo })));
+});
+
 test('빠른 답장은 공유 문구를 한 번만 보내고 작성 중인 글을 유지한다', async () => {
   const sent = [];
   const call = async (url, options) => {
