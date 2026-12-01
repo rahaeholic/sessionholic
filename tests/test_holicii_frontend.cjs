@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
+const { createHash } = require('node:crypto');
 
 // 홀릭이 창(web/holicii.js)을 가짜 DOM에서 돌린다. 서버 호출은 모두 테스트의 call()이 받는다.
 const REQUEST = '3f2c1d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f';
@@ -31,7 +32,10 @@ function fixture(call, { storage = new Map(), uuids = [REQUEST, SECOND], confirm
     'holicii-messages', 'holicii-status', 'holicii-subject', 'holicii-form', 'holicii-input', 'holicii-chips', 'holicii-close', 'holicii-hint']) nodes[id] = element();
   nodes['holicii-open'].hidden = true;
   const document = { ...element(), hidden: false, activeElement: null, getElementById: (id) => nodes[id], createElement: element };
-  const context = { document, window: {}, TextEncoder, confirm, crypto: { randomUUID: () => uuids.shift() },
+  // subtle.digest: 브라우저 crypto.subtle 대신 바로 끝나는 SHA-256(테스트가 스레드풀 대기에 흔들리지 않게).
+  const subtle = { async digest(name, data) { assert.equal(name, 'SHA-256');
+    const hash = createHash('sha256').update(Buffer.from(data)).digest(); return hash.buffer.slice(hash.byteOffset, hash.byteOffset + hash.length); } };
+  const context = { document, window: {}, TextEncoder, confirm, crypto: { randomUUID: () => uuids.shift(), subtle },
     sessionStorage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: (key) => storage.delete(key) },
     setTimeout: (fn, ms) => { timers.set(++timerId, fn); delays.set(timerId, ms); return timerId; }, clearTimeout: (id) => { timers.delete(id); } };
   vm.runInNewContext(fs.readFileSync('web/holicii.js', 'utf8'), context);
@@ -540,10 +544,17 @@ test('중지 결과가 not_running·final이면 그 사실을 알린다', async 
   }
 });
 
-test('중지된 차례는 계약 문구로 보이고, 앞 작업 중지로 보류된 글은 새 request_id로 한 번만 다시 보낸다', async () => {
-  let messages = [
-    { requestId: STOP_A, text: '첫 지시', at: '2026-12-01T05:00:00.000Z', state: 'unknown', error: 'RYAN_APP_STOPPED' },
-    { requestId: STOP_B, text: '보류된 지시', at: '2026-12-01T05:01:00.000Z', state: 'blocked', error: 'RYAN_APP_STOPPED_PRIOR' }];
+// 다시 보내기 ID는 원본 request_id에서 정해진다(SHA-256("holicii-resend:"+원본) → UUID v4 모양, 라이언원 앱과 같은 식).
+// 기대값은 python3 hashlib으로 따로 뽑은 값이다.
+const RESEND_B = 'a1d82883-e9dd-4d8c-8222-ce03008d751d';
+const stoppedPair = (extra = []) => [
+  { requestId: STOP_A, text: '첫 지시', at: '2026-12-01T05:00:00.000Z', state: 'unknown', error: 'RYAN_APP_STOPPED' },
+  { requestId: STOP_B, text: '보류된 지시', at: '2026-12-01T05:01:00.000Z', state: 'blocked', error: 'RYAN_APP_STOPPED_PRIOR' }, ...extra];
+const resendButton = (nodes) => buttons(nodes['holicii-messages'].children[3] || {}).find((node) => node.textContent === '다시 보내기');
+const resendPosts = (log) => log.filter((item) => item.path === '/api/holicii' && item.method === 'POST');
+
+test('중지된 차례는 계약 문구로 보이고, 앞 작업 중지로 보류된 글은 원본에서 정해진 request_id로 다시 보낸다', async () => {
+  let messages = stoppedPair();
   const { nodes, log, open, app, call } = stopScene(() => messages, {
     'POST /api/holicii': ({ body }) => ({ chatId: OLD_CHAT, requestId: body.request_id, state: 'queued', duplicate: false }) }, { uuids: [REQUEST] });
   await open();
@@ -552,15 +563,107 @@ test('중지된 차례는 계약 문구로 보이고, 앞 작업 중지로 보�
   assert.ok(shown.includes('앞 작업을 중지해서 보내지 않았어요.'));
   assert.equal(stopButtons(nodes).length, 0);
   nodes['holicii-input'].value = '쓰던 초안';
-  const resend = () => buttons(nodes['holicii-messages'].children[3]).find((node) => node.textContent === '다시 보내기');
-  resend().click(); await flush();
-  const sent = log.filter((item) => item.path === '/api/holicii' && item.method === 'POST');
-  assert.deepEqual(sent.map((item) => item.body), [{ request_id: REQUEST, text: '보류된 지시', chat_id: OLD_CHAT }]);
-  assert.notEqual(REQUEST, STOP_B);
+  resendButton(nodes).click(); await flush();
+  assert.deepEqual(resendPosts(log).map((item) => item.body), [{ request_id: RESEND_B, text: '보류된 지시', chat_id: OLD_CHAT }]);
   assert.equal(nodes['holicii-input'].value, '쓰던 초안', '입력 중인 초안은 건드리지 않는다');
-  messages = [...messages, { requestId: REQUEST, text: '보류된 지시', at: '2026-12-01T05:03:00.000Z', state: 'queued' }];
+  assert.equal(resendButton(nodes), undefined, '보내는 동안 원본 버튼은 숨긴다');
+  messages = stoppedPair([{ requestId: RESEND_B, text: '보류된 지시', at: '2026-12-01T05:03:00.000Z', state: 'queued' }]);
   await app.check(call); await flush();
-  assert.equal(resend(), undefined, '다시 보낸 보류 글에는 버튼을 다시 띄우지 않는다');
+  assert.equal(resendButton(nodes), undefined, '다시 보낸 글이 서버에 있으면 버튼을 띄우지 않는다');
+});
+
+test('다시 보낸 글이 서버에 있으면 새로고침 뒤에도 원본의 다시 보내기를 되살리지 않는다', async () => {
+  // 접수 확인으로 전송 대기분은 지워졌고(새 탭·새로고침), 서버 대화에는 파생 ID 글이 있다.
+  const messages = stoppedPair([{ requestId: RESEND_B, text: '보류된 지시', at: '2026-12-01T05:03:00.000Z', state: 'running' }]);
+  const { nodes, log, open } = stopScene(messages, {
+    'POST /api/holicii': ({ body }) => ({ chatId: OLD_CHAT, requestId: body.request_id, state: 'queued', duplicate: true }) });
+  await open();
+  assert.ok(texts(nodes['holicii-messages']).includes('앞 작업을 중지해서 보내지 않았어요.'));
+  assert.equal(resendButton(nodes), undefined);
+  assert.equal(resendPosts(log).length, 0);
+});
+
+test('서로 다른 화면(새로고침·다른 기기)에서 다시 보내도 같은 request_id가 나간다', async () => {
+  const sent = [];
+  for (let round = 0; round < 2; round++) {
+    const { nodes, log, open } = stopScene(stoppedPair(), {
+      'POST /api/holicii': ({ body }) => ({ chatId: OLD_CHAT, requestId: body.request_id, state: 'queued', duplicate: round > 0 }) },
+      { uuids: [round ? SECOND : REQUEST] });
+    await open();
+    resendButton(nodes).click(); await flush();
+    sent.push(...resendPosts(log).map((item) => item.body.request_id));
+  }
+  assert.deepEqual(sent, [RESEND_B, RESEND_B]);
+});
+
+test('다시 보내기 결과가 불명이면 원본 버튼은 숨기고 같은 파생 request_id로만 다시 보낸다', async () => {
+  let attempts = 0;
+  const storage = new Map();
+  const { nodes, log, open } = stopScene(stoppedPair(), { 'POST /api/holicii': ({ body }) => {
+    attempts++;
+    if (attempts === 1) throw Object.assign(new Error('RATE_LIMIT'), { status: 429 });
+    return { chatId: OLD_CHAT, requestId: body.request_id, state: 'queued', duplicate: true };
+  } }, { storage, uuids: [REQUEST] });
+  await open();
+  resendButton(nodes).click(); await flush();
+  assert.equal(resendButton(nodes), undefined, '원본 버튼은 숨긴다');
+  assert.ok(texts(nodes['holicii-messages']).includes('보낸 내용이 이미 전달됐을 수 있어요. 결과를 확인한 뒤 필요할 때만 다시 보내요.'));
+  // 같은 탭 새로고침: 전송 대기분은 sessionStorage에 남아 있다.
+  const reloaded = stopScene(stoppedPair(), { 'POST /api/holicii': ({ body }) => ({ chatId: OLD_CHAT, requestId: body.request_id, state: 'queued', duplicate: true }) },
+    { storage, uuids: [SECOND] });
+  await reloaded.open();
+  assert.equal(resendButton(reloaded.nodes), undefined);
+  buttons(reloaded.nodes['holicii-messages']).find((node) => node.textContent === '다시 보내기').click(); await flush();
+  assert.deepEqual([...resendPosts(log), ...resendPosts(reloaded.log)].map((item) => item.body.request_id), [RESEND_B, RESEND_B]);
+});
+
+test('중지 응답이 늦게 와도 그사이 옮겨 간 다른 대화의 안내 줄에는 쓰지 않는다', async () => {
+  const OTHER_CHAT = 'rchat_bbbbbbbb-cccc-4ddd-8eee-ffffffffffff';
+  let answer;
+  const messages = [{ requestId: STOP_A, text: '첫 지시', at: '2026-12-01T05:00:00.000Z', state: 'running' }];
+  const { nodes, log, open } = stopScene(messages, {
+    'GET /api/holicii': { chats: [summary(OLD_CHAT, { state: 'running' }), summary(OTHER_CHAT, { state: 'running' })] },
+    [`GET /api/holicii/chat?id=${OTHER_CHAT}`]: { id: OTHER_CHAT, title: '다른 일', state: 'running', readThrough: null, attention: null,
+      messages: [{ requestId: STOP_B, text: '다른 지시', at: '2026-12-01T05:00:00.000Z', state: 'running' }] },
+    'POST /api/holicii/stop': () => new Promise((resolve) => { answer = resolve; }) });
+  await open();
+  stopButtons(nodes)[0].click(); await flush();
+  sideButton(nodes, OTHER_CHAT).click(); await flush();
+  answer({ requestId: STOP_A, state: 'final' }); await flush();
+  assert.equal(nodes['holicii-status'].textContent, '', 'A의 결과가 B 머리글에 나오지 않는다');
+  assert.equal(stopButtons(nodes).length, 1, 'B의 중지 버튼은 그대로다');
+  assert.deepEqual(stopPosts(log).map((item) => item.body.request_id), [STOP_A]);
+});
+
+test('stopped·stopping 응답 뒤에는 상세에서 그 글이 끝날 때까지 중지 버튼을 다시 띄우지 않는다', async () => {
+  for (const state of ['stopped', 'stopping']) {
+    let messages = [{ requestId: STOP_A, text: '첫 지시', at: '2026-12-01T05:00:00.000Z', state: 'queued' }];
+    const { nodes, open, app, call } = stopScene(() => messages, { 'POST /api/holicii/stop': ({ body }) => ({ requestId: body.request_id, state }) });
+    await open();
+    stopButtons(nodes)[0].click(); await flush();
+    assert.equal(stopButtons(nodes).length, 0, state);
+    assert.ok(texts(nodes['holicii-messages']).includes('중지하는 중…'), state);
+    await app.check(call); await flush();  // 아직 서버 상세는 queued
+    assert.equal(stopButtons(nodes).length, 0, state);
+    messages = [{ ...messages[0], state: 'blocked', error: 'RYAN_APP_STOPPED' }];
+    await app.check(call); await flush();
+    assert.ok(texts(nodes['holicii-messages']).includes('시작 전에 중지했어요.'), state);
+    assert.ok(!texts(nodes['holicii-messages']).includes('중지하는 중…'), state);
+  }
+});
+
+test('200인데 본문이 비었거나 state가 없는 중지 응답은 결과 불명으로 보고 같은 request_id로만 다시 중지한다', async () => {
+  for (const empty of [{}, { requestId: STOP_A }, { requestId: STOP_B, state: 'stopping' }]) {
+    let attempts = 0;
+    const messages = [{ requestId: STOP_A, text: '첫 지시', at: '2026-12-01T05:00:00.000Z', state: 'running' }];
+    const { nodes, log, open } = stopScene(messages, { 'POST /api/holicii/stop': ({ body }) => (++attempts === 1 ? empty : { requestId: body.request_id, state: 'stopping' }) });
+    await open();
+    stopButtons(nodes)[0].click(); await flush();
+    assert.ok(texts(nodes['holicii-messages']).includes('중지 요청이 전달됐는지 확인하지 못했어요.'), JSON.stringify(empty));
+    buttons(nodes['holicii-messages']).find((node) => node.textContent === '다시 중지').click(); await flush();
+    assert.deepEqual(stopPosts(log).map((item) => item.body.request_id), [STOP_A, STOP_A]);
+    assert.ok(texts(nodes['holicii-messages']).includes('중지하는 중…'));
+  }
 });
 
 test('실행 중 표시는 startedAt 기준 경과 시간을 1초마다 글자만 바꾸고, startedAt이 없으면 생략한다', async () => {
