@@ -2012,15 +2012,23 @@ class Chat:
             raise RuntimeError('다른 파일을 전송 중입니다. 완료 뒤 다시 선택해 주세요.')
         try:
             # Fresh native read supplies actual cwd; snapshot cwd cannot drift unnoticed.
-            kwargs = ({'allowMissingTranscript': True}
-                      if source.get('agent') == 'claude' and source.get('kind') == 'interactive' else {})
-            current = self.rpc(host, 'read', source, **kwargs)
+            read_source = source
+            claude = source.get('agent') == 'claude'
+            windows = host.get('platform') == 'windows'
+            if claude and not windows and source.get('kind') == 'background' and source.get('sessionId'):
+                # Use the resumed process for this read only. The attachment belongs to the original card.
+                try:
+                    read_source = self._resumed_claude_source(source, self._board_terminal(source), windows)
+                except (RuntimeError, OSError, ValueError):
+                    pass
+            kwargs = {'allowMissingTranscript': True} if claude and read_source.get('kind') == 'interactive' else {}
+            current = self.rpc(host, 'read', read_source, **kwargs)
             cwd = current.get('cwd')
-            if not cwd or cwd != source.get('cwd') and source.get('agent') != 'claude':
+            if not cwd or cwd != source.get('cwd') and not claude:
                 raise ValueError('실제 세션의 작업 폴더를 확인하지 못했습니다. 목록을 새로 읽어 주세요.')
             args = {'cwd': cwd, 'name': name, 'data': base64.b64encode(content).decode('ascii'),
                     'sha256': hashlib.sha256(content).hexdigest()}
-            if host.get('platform') == 'windows':
+            if windows:
                 # A PC stores it only in the work folder it records for this exact session.
                 args['source'] = self.watch_identity(source)
             attachment = self.workflow.transfers.rpc(host, 'attachment', args, timeout=60)
