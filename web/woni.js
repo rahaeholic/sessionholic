@@ -2018,6 +2018,8 @@
       pending = null; pendingState = "uncertain"; sending = false; seen = null; unread.clear(); badge();
       readThrough = null; serverRead = 0; readPosting = 0; streamRead = Object.create(null); streamMarks = false; streamPosting = Object.create(null);
       archiveStale = false; renderArchiveFollowup();
+      delegatedOpen.clear(); delegatedDetails.clear(); delegatedClosedShown = false; delegatedRevision = null;
+      renderDelegated();
       original.replaceChildren(); original.hidden = true; workActivity.replaceChildren(); resetPanels(); renderAttachments();
       clearTimeout(noticeTimer); $("woni-notice").hidden = true; $("woni-notice").textContent = "";
       streamsAt = 0; runKey = ""; renderSide(true);

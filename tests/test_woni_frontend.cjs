@@ -432,6 +432,54 @@ test('맡긴 일은 앱처럼 결과 한 줄만 보이고, 작업 기록은 한 
   assert.equal(JSON.stringify(sent[0].replyTo), JSON.stringify({ id: 'w-dec', part: 'question', decisionVersion: 3 }));
 });
 
+test('맡긴 일은 같은 응답에 다시 그리지 않고, 잠그면 지우고 다시 열면 접힌 상태로 그린다', async () => {
+  const running = { id: 'running', status: 'running', title: '이전 작업 제목', result: '이전 작업 결과', work: '이전 작업 기록' };
+  const closed = { id: 'closed', status: 'complete', title: '이전 완료 작업' };
+  let items = [running, closed], reads = 0;
+  const call = async url => {
+    if (url.includes('availability')) return { enabled: true };
+    if (url !== '/api/woni') return {};
+    reads++;
+    return { chats: [], delegatedWork: { items: items.map(item => ({ ...item })) } };
+  };
+  const { nodes, app, tick } = fixture(call);
+  const openWork = async () => {
+    await app.check(call);
+    nodes['woni-open'].click(); await new Promise(setImmediate);
+    nodes['woni-work-tab'].click(); await new Promise(setImmediate);
+  };
+  await openWork();
+  const panel = nodes['woni-work'].children.find(child => child.className === 'woni-delegated');
+  const card = () => panel.children.find(child => child.className === 'woni-delegated-card');
+  const closedToggle = () => panel.children.find(child => child.className === 'woni-delegated-closed');
+  const detailsToggle = () => card().children.find(child => child.className === 'woni-delegated-body')
+    .children.find(child => child.textContent.startsWith('작업 기록 '));
+  card().children[0].click();
+  detailsToggle().click();
+  closedToggle().click();
+  for (const text of [running.title, running.result, running.work, closed.title]) assert.ok(textOf(panel).includes(text));
+  const expandedCard = card(), previousReads = reads;
+  await tick();
+  assert.equal(reads, previousReads + 1);
+  assert.equal(card(), expandedCard);
+
+  app.lock();
+  assert.equal(textOf(panel), '');
+  assert.equal(panel.children.length, 0);
+  assert.equal(panel.hidden, true);
+
+  items = [{ ...running, title: '새 작업 제목', result: '새 작업 결과', work: '새 작업 기록' }, closed];
+  await openWork();
+  assert.equal(panel.hidden, false);
+  assert.match(textOf(panel), /새 작업 제목새 작업 결과/);
+  assert.doesNotMatch(textOf(panel), /이전 작업|이전 완료 작업/);
+  assert.equal(card().children[0]['aria-expanded'], 'false');
+  assert.equal(closedToggle()['aria-expanded'], 'false');
+  card().children[0].click();
+  assert.equal(detailsToggle()['aria-expanded'], 'false');
+  assert.doesNotMatch(textOf(panel), /새 작업 기록/);
+});
+
 test('잠금 뒤 늦게 도착한 작업 응답은 다시 열었을 때 남지 않는다', async () => {
   let finishActivity;
   const call = async url => {
