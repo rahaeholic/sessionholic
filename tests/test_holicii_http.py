@@ -34,7 +34,7 @@ class HoliciiHTTPTest(unittest.TestCase):
     def test_writes_need_login_csrf_and_same_origin(self):
         body = {"request_id": "3f2c1d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f", "text": "합성 업무"}
         bridge = self.fake({"chatId": CHAT, "requestId": body["request_id"], "state": "queued", "duplicate": False})
-        for path in ("/api/holicii", "/api/holicii/read"):
+        for path in ("/api/holicii", "/api/holicii/read", "/api/holicii/stop"):
             self.assertEqual(self.request("POST", path, body, authenticated=False)[0].status, 401)
             self.assertEqual(self.request("POST", path, body, csrf=False)[0].status, 403)
             self.assertEqual(self.request("POST", path, body, extra={"Origin": "https://example.invalid"})[0].status, 403)
@@ -46,11 +46,18 @@ class HoliciiHTTPTest(unittest.TestCase):
         bridge.call.return_value = {"readThrough": read["through"]}
         self.assertEqual(self.request("POST", "/api/holicii/read", read)[1], {"readThrough": read["through"]})
         bridge.call.assert_called_with("read", read, None)
+        stop = {"request_id": body["request_id"]}
+        bridge.call.return_value = {"requestId": stop["request_id"], "state": "stopping"}
+        self.assertEqual(self.request("POST", "/api/holicii/stop", stop)[1], {"requestId": stop["request_id"], "state": "stopping"})
+        bridge.call.assert_called_with("stop", stop, None)
 
     def test_upstream_status_is_kept_and_local_refusals_are_400(self):
         self.fake(side_effect=HoliciiError(409, "RYAN_APP_REQUEST_CONFLICT"))
         response, body = self.request("POST", "/api/holicii", {"request_id": "x", "text": "a"})
         self.assertEqual((response.status, body), (409, {"error": "RYAN_APP_REQUEST_CONFLICT"}))
+        self.fake(side_effect=HoliciiError(404, "RYAN_APP_MESSAGE_NOT_FOUND"))
+        response, body = self.request("POST", "/api/holicii/stop", {"request_id": "x"})
+        self.assertEqual((response.status, body), (404, {"error": "RYAN_APP_MESSAGE_NOT_FOUND"}))
         self.fake(side_effect=HoliciiError(503, "HOLICII_UNAVAILABLE"))
         response, body = self.request("GET", "/api/holicii")
         self.assertEqual((response.status, body), (503, {"error": "HOLICII_UNAVAILABLE"}))

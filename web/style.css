@@ -8784,6 +8784,13 @@ body.terminal-docked .detail-head > .chat-model-controls { grid-column: 1 / -1; 
 .woni-side-item.holicii-item .woni-side-label { width: 100%; }
 .holicii-item-meta { width: 100%; overflow: hidden; color: var(--label-2); font-size: var(--fs-cap); font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
 #holicii-dialog .woni-side-item[aria-current] { background: var(--holic-tint); color: var(--label); }
+#holicii-dialog .holicii-stop-line, #holicii-dialog .holicii-resend-line { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 4px 8px; text-align: left; }
+#holicii-dialog .holicii-stop-line:empty { display: none; }
+#holicii-dialog .woni-send-status .holicii-stop { min-height: 36px; margin-left: 0; padding: 4px 14px; border: 1px solid var(--red); border-radius: 999px; color: var(--red); background: transparent; font-weight: 600; }
+#holicii-dialog .woni-send-status .holicii-stop:focus-visible { outline-color: var(--red); }
+#holicii-dialog .holicii-resend-line button { margin-left: 0; padding-inline: 0; }
+.holicii-elapsed { font-variant-numeric: tabular-nums; }
+@media (pointer: coarse) { #holicii-dialog .woni-send-status .holicii-stop, #holicii-dialog .holicii-resend-line button { min-height: 44px; } }
 @media (max-width: 640px) {
   #holicii-dialog { inset: 0; width: 100%; height: var(--app-height, 100dvh); margin: 0; border-radius: 0; }
   #holicii-dialog .woni-head { padding-block-start: max(7px, var(--top-inset, 0px)); }
