@@ -64,6 +64,10 @@
       if (value === "online" && (notice === offlineText || notice === checkingText)) notice = "";
       if (dialog.open) render();  // 목록 응답을 기다리지 않고 배너·버튼에 바로 반영한다
     }
+    // 목록·상세·전송이 PC 연결 실패(503)로 끝나도 바로 끊김으로 본다(다음 health 성공 전까지 보내기를 막는다).
+    function noteUnavailable(error) {
+      if (cfg.health && Number(error?.status) === 503) setConnection("offline");
+    }
     async function checkHealth(current) {
       try {
         const data = await api(`${base}/health`);
@@ -317,7 +321,10 @@
         // 같은 중지로 함께 보류된 뒤 글(본문이 같아도)은 다시 보낸 기록이 아니다.
         const id = resendIdFor(message.requestId), list = detail?.messages || [];
         const held = (item) => item.state === "blocked" && ["RYAN_APP_STOPPED_PRIOR", "RYAN_APP_STOPPED"].includes(item.error);
-        const legacy = list.slice(list.indexOf(message) + 1).some((item) => item.text === message.text && !held(item));
+        // 어떤 원본의 파생 ID로 보낸 글은 그 원본의 재전송일 뿐이다(같은 본문의 다른 보류 글을 다시 보낸 것으로 보지 않는다).
+        const derived = new Set(list.map((item) => resendIds.get(item.requestId)).filter(Boolean));
+        const legacy = list.slice(list.indexOf(message) + 1)
+          .some((item) => item.text === message.text && !held(item) && !derived.has(item.requestId));
         if (id && !legacy && pending?.request_id !== id && !list.some((item) => item.requestId === id)) {
           const line = el("div", "woni-send-status holicii-resend-line");
           line.append(action("다시 보내기", () => resendBlocked(message, id)));
@@ -443,7 +450,7 @@
           chats = Array.isArray(list?.chats) ? list.chats : []; listError = "";
           settleFromList();
         } catch (error) {
-          if (current === authEpoch) listError = `목록을 불러오지 못했어요. ${describe(error)}`;
+          if (current === authEpoch) { listError = `목록을 불러오지 못했어요. ${describe(error)}`; noteUnavailable(error); }
         }
         if (id) {
           try {
@@ -456,6 +463,7 @@
               for (const message of data.messages)
                 if (stops.get(message.requestId) === "stopping" && !["running", "queued"].includes(message.state)) stops.delete(message.requestId);
           } catch (error) {
+            if (current === authEpoch) noteUnavailable(error);
             if (current === authEpoch && viewing === viewEpoch) detailError = `대화를 불러오지 못했어요. ${describe(error)}`;
           }
         }
@@ -580,7 +588,7 @@
           if (draftKey(request.chat_id) === draftKey(currentId)) input.value = join(input.value);
           else drafts.set(draftKey(request.chat_id), join(drafts.get(draftKey(request.chat_id)) || ""));
           notice = `보내지 못했어요. ${describe(error)}`;
-        } else pendingState = "uncertain";  // 안내는 보낸 말풍선 아래 상태 줄에 둔다
+        } else { pendingState = "uncertain"; noteUnavailable(error); }  // 안내는 보낸 말풍선 아래 상태 줄에 둔다
       } finally {
         if (current === authEpoch) { sending = false; if (dialog.open) render(); refresh(); }
       }

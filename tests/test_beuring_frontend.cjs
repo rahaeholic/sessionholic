@@ -147,6 +147,26 @@ test('정상 연결이면 배너가 없고 빠른 시작 칩과 연결 실패 �
   assert.deepEqual(nodes['holicii-chips'].children.map((node) => node.textContent), ['외부채널 MD', '이번 주 행사', '가격·재고 확인']);
 });
 
+test('health가 정상이어도 목록 조회가 PC 연결 실패(503)면 바로 끊김으로 보고 보내지 않는다', async () => {
+  const log = []; let listUp = true;
+  const call = server({
+    'GET /api/beuring?availability=1': { enabled: true, reachable: true, screen: 'ready' }, 'GET /api/beuring/health': healthy,
+    'GET /api/beuring': () => { if (!listUp) throw Object.assign(new Error('BEURING_UNAVAILABLE'), { status: 503 }); return { chats: [] }; },
+    'POST /api/beuring': { chatId: CHAT, requestId: REQUEST, state: 'queued', duplicate: false },
+  }, log);
+  const { nodes, storage, beuring } = fixture(call);
+  await beuring.check(call); nodes['beuring-open'].click(); await flush();
+  assert.equal(nodes['beuring-send'].disabled, false);
+  listUp = false;
+  await beuring.check(call); await flush();
+  nodes['beuring-input'].value = '보고서 만들어 줘';
+  nodes['beuring-form'].requestSubmit(); await flush();
+  assert.equal(log.filter((item) => item.method === 'POST').length, 0);
+  assert.equal(storage.has('sessionholic:beuring:pending'), false);
+  assert.equal(nodes['beuring-input'].value, '보고서 만들어 줘');
+  assert.equal(nodes['beuring-banner'].dataset.tone, 'offline');
+});
+
 test('뷰링이 보류 글의 다시 보내기 ID는 홀릭이와 같은 규칙(원본에서 파생)이다', async () => {
   const BLOCKED = '00000000-0000-4000-8000-0000000000c2', DERIVED = 'a1d82883-e9dd-4d8c-8222-ce03008d751d';
   const log = [];

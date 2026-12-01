@@ -763,6 +763,19 @@ test('한 번의 중지로 함께 보류된 같은 본문 글 둘은 각각 다�
   assert.equal(buttons(nodes['holicii-messages']).filter((node) => node.textContent === '다시 보내기').length, 2);
 });
 
+test('같은 본문 보류 글 중 하나를 다시 보내도 다른 보류 글의 버튼은 남는다(파생 ID 글은 그 원본의 재전송일 뿐)', async () => {
+  const STOP_C = '00000000-0000-4000-8000-0000000000c3', RESEND_C = '2046cfa5-6b43-4e23-b36d-525ab430b210';
+  const messages = [
+    { requestId: STOP_A, text: '첫 지시', at: '2026-12-01T05:00:00.000Z', state: 'unknown', error: 'RYAN_APP_STOPPED' },
+    { requestId: STOP_B, text: '같은 지시', at: '2026-12-01T05:01:00.000Z', state: 'blocked', error: 'RYAN_APP_STOPPED_PRIOR' },
+    { requestId: STOP_C, text: '같은 지시', at: '2026-12-01T05:02:00.000Z', state: 'blocked', error: 'RYAN_APP_STOPPED_PRIOR' },
+    { requestId: RESEND_C, text: '같은 지시', at: '2026-12-01T05:03:00.000Z', state: 'queued' }];
+  const { nodes, open } = stopScene(messages);
+  await open(); await flush(); await flush();
+  assert.equal(buttons(nodes['holicii-messages']).filter((node) => node.textContent === '다시 보내기').length, 1,
+    'B의 버튼은 남고, 이미 파생 ID로 다시 보낸 C의 버튼만 숨는다');
+});
+
 test('대기 중 메시지에 서버가 보낸 사유(진행 문구)가 있으면 그 문구를 보여 준다', async () => {
   const messages = [{ requestId: STOP_A, text: '첫 지시', at: '2026-12-01T05:00:00.000Z', state: 'queued', progress: '공용 ChatGPT 한도를 넘어 기다리는 중이에요' }];
   const { nodes, open } = stopScene(messages);
