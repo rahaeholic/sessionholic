@@ -306,6 +306,34 @@ test('전송이 불확실하면 말풍선에서 같은 요청 ID로 재시도하
   assert.equal(nodes['woni-input'].value, '다른 메시지');
 });
 
+test('상태 없는 오류, 5xx, 409, CSRF 오류는 모두 전송 미확인으로 남긴다', async () => {
+  const errors = [
+    Error('연결 끊김'),
+    Object.assign(Error('서버 오류'), { status: 503 }),
+    Object.assign(Error('결과 확인 불가'), { status: 409 }),
+    Object.assign(Error('응답 지연'), { status: 408 }),
+    Object.assign(Error('보안 연결 만료'), { status: 403, code: 'csrf_expired' }),
+    Object.assign(Error('요청을 완료하지 못했습니다 (400).'), { status: 400 }),
+  ];
+  for (const error of errors) {
+    const sent = [];
+    const call = async (url, options) => {
+      if (url.includes('availability')) return { enabled: true };
+      if (options?.method === 'POST') { sent.push(options.body); throw error; }
+      return { chats: [], activity: {} };
+    };
+    const { nodes, app, storage } = fixture(call);
+    await app.check(call); nodes['woni-open'].click(); await new Promise(setImmediate);
+    nodes['woni-input'].value = '확인할 메시지';
+    await nodes['woni-form'].listeners.submit({ preventDefault() {} });
+    await new Promise(setImmediate);
+    assert.equal(sent.length, 1, error.message);
+    assert.deepEqual(JSON.parse(storage.get('sessionholic:woni:pending')), { text: '확인할 메시지', requestId: 'request-123456' }, error.message);
+    assert.equal(nodes['woni-send'].disabled, true, error.message);
+    assert.match(nodes['woni-status'].textContent, /전송 확인이 필요해요/, error.message);
+  }
+});
+
 test('화면을 새로 열어도 확인되지 않은 메시지를 같은 요청 ID로 복구한다', async () => {
   let stored = false;
   const sent = [];
@@ -430,6 +458,67 @@ test('맡긴 일은 앱처럼 결과 한 줄만 보이고, 작업 기록은 한 
   assert.match(nodes['woni-reply-label'].textContent, /맡긴 일 결정에 답장 · 숙소 결정/);
   await nodes['woni-form'].listeners.submit({ preventDefault() {} });
   assert.equal(JSON.stringify(sent[0].replyTo), JSON.stringify({ id: 'w-dec', part: 'question', decisionVersion: 3 }));
+});
+
+test('결정 버전 3 답장이 거절되면 복원한 글을 버전 4 카드에서 다시 보낼 수 있다', async () => {
+  const message = '결정 내용이 바뀌었어요. 맡긴 일에서 다시 열어 주세요';
+  const sent = [], chats = [];
+  let version = 3, nextId = 0;
+  const call = async (url, options) => {
+    if (url.includes('availability')) return { enabled: true };
+    if (url === '/api/woni' && options?.method === 'POST') {
+      const request = JSON.parse(JSON.stringify(options.body));
+      sent.push(request);
+      assert.equal(options.csrfRetry, false);
+      if (request.replyTo?.decisionVersion === 3) {
+        assert.equal(version, 4);
+        throw Object.assign(Error(message), { status: 400 });
+      }
+      chats.push({ id: request.requestId, text: request.text, status: 'queued' });
+      return {};
+    }
+    return { chats: [...chats], activity: {}, delegatedWork: { unreadDecisions: 1, items: [{
+      id: 'w-dec', title: '일정 결정', status: 'decision', result: '어느 날 할까요?', decisionVersion: version,
+      decisionReplies: [{ label: '추천 일정', draft: `버전 ${version}의 추천 답장` }],
+    }] } };
+  };
+  const { nodes, app, storage, tick } = fixture(call, new Map(), undefined, { crypto: { randomUUID: () => `request-${++nextId}-fixture` } });
+  await app.check(call); nodes['woni-open'].click(); await new Promise(setImmediate);
+  const card = () => nodes['woni-work'].children.find(node => node.className === 'woni-delegated')
+    .children.find(node => node.className === 'woni-delegated-card');
+  const openReply = () => {
+    if (card().children[0]['aria-expanded'] === 'false') card().children[0].click();
+    card().children.find(node => node.className === 'woni-delegated-body')
+      .children.find(node => node.className === 'woni-delegated-replies').children[0].click();
+  };
+  const submit = () => nodes['woni-form'].listeners.submit({ preventDefault() {} });
+  nodes['woni-work-tab'].click(); await new Promise(setImmediate);
+  openReply();
+  nodes['woni-input'].value = '일정은 월요일로 잡아 줘';
+  version = 4;
+  await submit();
+  await tick();
+  assert.deepEqual(sent, [{ text: '일정은 월요일로 잡아 줘', requestId: 'request-1-fixture',
+    replyTo: { id: 'w-dec', part: 'question', decisionVersion: 3 } }]);
+  assert.equal(storage.has('sessionholic:woni:pending'), false);
+  assert.equal(nodes['woni-input'].value, '일정은 월요일로 잡아 줘');
+  assert.equal(nodes['woni-status'].textContent, message);
+  assert.equal(nodes['woni-reply'].hidden, true);
+  assert.equal(nodes['woni-send'].disabled, false);
+
+  nodes['woni-work-tab'].click(); await new Promise(setImmediate);
+  openReply();
+  assert.equal(nodes['woni-dialog'].dataset.view, 'chat');
+  assert.equal(nodes['woni-reply'].hidden, false);
+  assert.equal(nodes['woni-input'].value, '일정은 월요일로 잡아 줘');
+  assert.equal(sent.length, 1);
+  await submit(); await new Promise(setImmediate);
+  assert.deepEqual(sent[1], { text: '일정은 월요일로 잡아 줘', requestId: 'request-2-fixture',
+    replyTo: { id: 'w-dec', part: 'question', decisionVersion: 4 } });
+  assert.equal(storage.has('sessionholic:woni:pending'), false);
+  nodes['woni-input'].value = '별개의 질문';
+  await submit();
+  assert.deepEqual(sent[2], { text: '별개의 질문', requestId: 'request-3-fixture' });
 });
 
 test('맡긴 일은 같은 응답에 다시 그리지 않고, 잠그면 지우고 다시 열면 접힌 상태로 그린다', async () => {

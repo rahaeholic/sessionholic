@@ -14,6 +14,7 @@
   let mobileNavigation, activityBar;
   let archiveStale = false, archiveRevision = null;
   let pendingState = "uncertain";
+  let rejectedSend = null;
   let enabled = false, focusId = null;
   // The open message menu stays on its message when the conversation redraws.
   let menuKey = null;
@@ -596,11 +597,13 @@
     return `다음 확인 ${Number(day.slice(5, 7))}/${Number(day.slice(8, 10))} ${clockLabel(Number(at))}`;
   }
   function replyToDelegated(row, draft) {
-    if (input.value.trim() || attachments.length || uploading || pending || replyTarget) {
+    const rejectedDraft = rejectedSend?.draft;
+    const reuseDraft = rejectedDraft?.replyTo?.decisionVersion && rejectedDraft.replyTo.id === row.id && input.value === rejectedDraft.text;
+    if (uploading || pending || replyTarget || (!reuseDraft && (input.value.trim() || attachments.length))) {
       notify("작성 중인 대화를 먼저 정리해 주세요.");
       return;
     }
-    input.value = draft || "";
+    if (!reuseDraft) input.value = draft || "";
     replyTarget = { id: row.id, part: "question", decisionVersion: row.decisionVersion, excerpt: row.title || "맡긴 일", suggestions: [] };
     replyBox.hidden = false;
     $("woni-reply-label").textContent = `맡긴 일 결정에 답장 · ${replyTarget.excerpt}`;
@@ -818,7 +821,7 @@
       activityBar.hidden = view !== "chat" || !(statusRunning || check);
     }
     const text = pending ? (pendingState === "uncertain" ? "전송 확인이 필요해요." : "메시지를 전달하고 있어요.")
-      : "";
+      : rejectedSend?.message || "";
     if (status.textContent !== text) status.textContent = text;
   }
   function taskBadge() {
@@ -1954,13 +1957,29 @@
   async function sendPending() {
     if (!pending || sending) return;
     const request = pending, current = authEpoch;
+    rejectedSend = null;
     sending = true; pendingState = "sending"; renderAttachments();
     show(latestData || { chats: [], activity: {} });
     try {
       await api("/api/woni", { method: "POST", body: request, csrfRetry: false });
       if (current === authEpoch && pending?.requestId === request.requestId) pendingState = "checking";
-    } catch (_) {
-      if (current === authEpoch && pending?.requestId === request.requestId) pendingState = "uncertain";
+    } catch (error) {
+      if (current !== authEpoch || pending?.requestId !== request.requestId) return;
+      const { status: httpStatus, code, message } = error || {};
+      // The shared API supplies a generic message if a response has no server error text.
+      const refused = httpStatus >= 400 && httpStatus < 500 && httpStatus !== 408 && httpStatus !== 409 &&
+        code !== "csrf_expired" && typeof message === "string" && message.trim() &&
+        message !== `요청을 완료하지 못했습니다 (${httpStatus}).`;
+      if (!refused) {
+        pendingState = "uncertain";
+      } else {
+        savePending(null);
+        rejectedSend = { message, draft: input.value ? null : request };
+        if (rejectedSend.draft) input.value = request.text;
+        if (replyTarget && request.replyTo?.id === replyTarget.id && request.replyTo.part === replyTarget.part) {
+          replyTarget = null; replyBox.hidden = true;
+        }
+      }
     } finally {
       if (current === authEpoch) {
         sending = false; renderAttachments();
@@ -2017,7 +2036,7 @@
       input.value = ""; attachments = []; replyTarget = null; replyBox.hidden = true; replyPicks.replaceChildren(); replyPicks.hidden = true;
       delete replyPicks.dataset.revision; messages.chatRevision = null;
       filter = null; latestData = null; workData = null; resetHistory();
-      pending = null; pendingState = "uncertain"; sending = false; seen = null; unread.clear(); badge();
+      pending = null; pendingState = "uncertain"; rejectedSend = null; sending = false; seen = null; unread.clear(); badge();
       readThrough = null; serverRead = 0; readPosting = 0; streamRead = Object.create(null); streamMarks = false; streamPosting = Object.create(null);
       archiveStale = false; renderArchiveFollowup();
       delegatedOpen.clear(); delegatedDetails.clear(); delegatedClosedShown = false; delegatedRevision = null;

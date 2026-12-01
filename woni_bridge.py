@@ -327,9 +327,14 @@ def local_call(data=None, home=None, operation="state", query=None):
             result = json.load(response)
     except HTTPError as exc:
         try:
-            message = json.load(exc).get("error")
+            payload = json.load(exc)
+            message = payload.get("error") if isinstance(payload, dict) else None
         except (ValueError, OSError):
             message = None
+        if operation == "state" and data is not None:
+            if (not 400 <= exc.code < 500 or exc.code in (408, 409)
+                    or not isinstance(message, str) or not message.strip()):
+                raise RuntimeError(CONNECT_ERROR) from None  # the chat may have been saved
         if operation == "task-status" and exc.code >= 500:
             raise RuntimeError(message or CONNECT_ERROR) from None  # the change may have been saved
         raise ValueError(message or "원이 요청을 처리하지 못했어요.") from None
@@ -469,8 +474,10 @@ class WoniBridge:
         except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError, RuntimeError):
             raise RuntimeError("원이에 연결하지 못했어요. 전송했다면 기존 대화를 확인해 주세요.") from None
         if isinstance(payload, dict) and payload.get("failed"):  # not "error": the task and note replies carry their own error text
-            # Only a status change whose outcome is unknown stays an unknown outcome across SSH.
-            raise (RuntimeError if operation == "task-status" and payload.get("unknown") else ValueError)(payload.get("error") or CONNECT_ERROR)
+            message = payload.get("error") or CONNECT_ERROR
+            if payload.get("unknown") and (operation == "task-status" or (operation == "state" and data is not None)):
+                raise RuntimeError(message)
+            raise ValueError(message)
         return payload
 
     def upload(self, stream, length, name, mime):

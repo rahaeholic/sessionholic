@@ -63,6 +63,18 @@ class WoniBridgeTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             woni_bridge.validate({**data, 'attachments': ['../unsafe']})
 
+    def test_chat_send_keeps_confirmed_refusals_and_preserves_unknown_outcomes(self):
+        data = {'text': '월요일로 정해 줘', 'requestId': 'request-123456',
+                'replyTo': {'id': 'w-dec', 'part': 'question', 'decisionVersion': 3}}
+        message = '결정 내용이 바뀌었어요. 맡긴 일에서 다시 열어 주세요'
+        with self.assertRaises(ValueError) as caught:
+            self.call('state', {'error': message}, data=data, status=400)
+        self.assertEqual(str(caught.exception), message)
+        for status, body in ((503, {'error': '처리 결과를 확인하지 못했어요'}), (500, []), (408, {'error': '응답 지연'}),
+                             (409, {'error': '결과 확인 불가'}), (400, {})):
+            with self.subTest(status=status, body=body), self.assertRaises(RuntimeError):
+                self.call('state', body, data=data, status=status)
+
     def test_resend_of_a_failed_or_stopped_ask_passes_retry_of_and_its_notice(self):
         # 2026-11-11 재시작 뒤 다시 붙기: 하던일에서도 앱처럼 다시 보내기(retryOf)와 원이 안내(errorKind·toolsRan·retriedBy)를 쓴다.
         data = {'text': '근본원인부터', 'requestId': 'request-123456', 'retryOf': 'chat-stopped'}
@@ -412,6 +424,21 @@ class WoniBridgeTest(unittest.TestCase):
             with self.assertRaises(ValueError): bridge.call({**data, 'status': 'gone'}, operation='task-status')
         self.assertEqual(len(seen), 5)
 
+    def test_remote_chat_send_keeps_the_unknown_marker_from_the_remote_program(self):
+        config = self.home / 'woni.json'
+        config.write_text(json.dumps({'host': 'worker'})); config.chmod(0o600)
+        bridge = woni_bridge.WoniBridge([{'name': 'worker'}], config, self.home)
+        data = {'text': '월요일로 정해 줘', 'requestId': 'request-123456'}
+        message = '결정 내용이 바뀌었어요. 맡긴 일에서 다시 열어 주세요'
+        refused = SimpleNamespace(returncode=0, stdout=json.dumps({'failed': True, 'error': message}).encode())
+        unknown = SimpleNamespace(returncode=0, stdout=json.dumps({'failed': True, 'unknown': True}).encode())
+        with patch('server.collector_command', return_value=['ssh', 'x']), patch.object(woni_bridge.subprocess, 'run', side_effect=[refused, unknown]):
+            with self.assertRaises(ValueError) as caught:
+                bridge.call(data)
+            self.assertEqual(str(caught.exception), message)
+            with self.assertRaises(RuntimeError):
+                bridge.call(data)
+
     def test_remote_program_runs_the_new_checks_and_reports_unknown_outcomes(self):
         # The program sent over SSH is this file plus the request. Run it the way the remote host does,
         # against a synthetic server on a free port (never the real Woni server).
@@ -446,6 +473,11 @@ class WoniBridgeTest(unittest.TestCase):
             self.assertEqual(refused, {'failed': True, 'error': '다른 곳에서 바뀌었어요'})
             unknown = remote('task-status', None, data, 503, {'error': '처리 결과를 확인하지 못했어요'})
             self.assertEqual((unknown['failed'], unknown['unknown']), (True, True))
+            chat = {'text': '월요일로 정해 줘', 'requestId': 'request-123456'}
+            chat_error = '결정 내용이 바뀌었어요. 맡긴 일에서 다시 열어 주세요'
+            self.assertEqual(remote('state', None, chat, 400, {'error': chat_error}), {'failed': True, 'error': chat_error})
+            self.assertEqual(remote('state', None, chat, 503, {'error': '처리 결과를 확인하지 못했어요'}),
+                             {'failed': True, 'error': woni_bridge.CONNECT_ERROR, 'unknown': True})
             saved = {'actionId': 'a' * 24, 'taskStatus': 'done', 'stateEvent': 'woni:x', 'result': 'saved', 'owner': None}
             self.assertEqual(remote('task-status', None, data, 200, saved), {key: saved[key] for key in saved if key != 'owner'})
             self.assertEqual(remote('chats', {'stream': '../x'}), {'failed': True, 'error': '작업 흐름을 다시 선택해 주세요.'})
