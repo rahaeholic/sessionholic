@@ -156,6 +156,9 @@
         <button id="holicii-open" class="woni-launch holicii-launch" type="button" aria-haspopup="dialog" aria-label="홀릭이 열기" hidden>
           <span class="holicii-face" aria-hidden="true">홀</span><span>홀릭이</span><span id="holicii-badge" class="woni-unread holicii-badge" aria-hidden="true" hidden></span>
         </button>
+        <button id="beuring-open" class="woni-launch holicii-launch beuring-launch" type="button" aria-haspopup="dialog" aria-label="뷰링이 열기" hidden>
+          <span class="holicii-face" aria-hidden="true">뷰</span><span>뷰링이</span><span id="beuring-badge" class="woni-unread holicii-badge" aria-hidden="true" hidden></span>
+        </button>
         <nav id="workspace-switcher" aria-label="열린 세션 창" hidden></nav>
         <button id="workspace-arrange" class="quiet workspace-split-open" type="button" title="창을 좌우에 같은 너비로 나란히 배치" hidden>세로 정렬</button>
         <button id="workspace-split-open" class="quiet workspace-split-open" type="button" title="현재 창 오른쪽에 새 창 열기" hidden>＋ 분할 추가</button>
@@ -224,6 +227,26 @@
           </form>
         </div>
         <div id="holicii-scrim" class="woni-scrim" aria-hidden="true"></div>
+      </dialog>
+      <dialog id="beuring-dialog" class="woni-dialog holicii-dialog beuring-dialog" aria-labelledby="beuring-title" data-drawer="closed">
+        <nav id="beuring-side" class="woni-side holicii-side" aria-label="뷰링이 업무 목록"></nav>
+        <div id="beuring-main" class="woni-main">
+          <header class="woni-head"><button id="beuring-menu" type="button" class="icon-button woni-menu" aria-label="뷰링이 업무 목록 열기" aria-expanded="false" aria-controls="beuring-side" title="업무 목록"><svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3.5 5.5h13M3.5 10h13M3.5 14.5h13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button><span class="holicii-face" aria-hidden="true">뷰</span><div class="woni-head-title"><h2 id="beuring-title">뷰링이</h2><p id="beuring-subject" class="holicii-subject"></p><p id="beuring-status" class="woni-status" role="status"></p></div><div class="woni-head-actions"><button id="beuring-close" type="button" class="icon-button" aria-label="뷰링이 닫기">×</button></div></header>
+          <p id="beuring-banner" class="agent-banner" role="status" hidden></p>
+          <div id="beuring-messages" class="woni-messages" aria-label="뷰링이 대화"></div>
+          <form id="beuring-form" class="woni-form">
+            <div id="beuring-chips" class="woni-suggestions holicii-chips" role="group" aria-label="빠른 시작 · 누르면 입력창에 채워요"></div>
+            <label class="sr-only" for="beuring-input">뷰링이에게 업무 지시</label>
+            <div class="woni-composer">
+              <textarea id="beuring-input" rows="2" placeholder="새 업무를 적어 주세요" aria-describedby="beuring-hint" spellcheck="false" autocorrect="off" autocomplete="off" autocapitalize="off"></textarea>
+              <div class="woni-actions">
+                <span id="beuring-hint" class="woni-hint">Enter 보내기 · Shift+Enter 줄바꿈</span>
+                <button id="beuring-send" type="submit" class="primary" aria-keyshortcuts="Enter Meta+Enter Control+Enter">보내기</button>
+              </div>
+            </div>
+          </form>
+        </div>
+        <div id="beuring-scrim" class="woni-scrim" aria-hidden="true"></div>
       </dialog>
       <div
         id="connection-notice"

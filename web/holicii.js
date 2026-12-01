@@ -1,585 +1,626 @@
-// 홀릭이 창: 썸머홀릭 회사 운영 에이전트 홀릭이에게 라이언이 직접 업무를 맡기는 별도 진입점(라이언 2026-11-30).
+// 라이언 전용 에이전트 창: 홀릭이(썸머홀릭 회사 운영 에이전트, 2026-11-30)와 뷰링이(BEAULINK PC 앱 프로세스, 2026-12-02)에게
+// 라이언이 직접 업무를 맡기는 별도 진입점. 두 에이전트는 같은 계약(/v1/app/*)이라 이 코드 하나를 에이전트 설정만 바꿔 쓴다.
 // 이 창에서 시작한 대화만 보이며 원이 기록과 섞지 않는다. 회사 대화 본문은 화면 메모리에만 두고, 전송 대기 중인
-// 한 건만 sessionStorage에 남긴다(전송 여부가 불명일 때 같은 request_id로 다시 확인하기 위해).
-// 1단계: 접수·이어 지시·상태·목록·읽음. 승인 카드와 승인 버튼은 2단계에서 붙인다.
+// 한 건만 sessionStorage(에이전트별 키)에 남긴다(전송 여부가 불명일 때 같은 request_id로 다시 확인하기 위해).
+// 상태(초안·대기분·중지·다시 보내기·읽음)는 에이전트마다 따로 둔다. 다시 보내기 파생 ID 규칙은 두 에이전트가 같다.
+// 1단계: 접수·이어 지시·상태·목록·읽음·중지. 승인 카드와 승인 버튼은 2단계에서 붙인다.
 (() => {
   const $ = (id) => document.getElementById(id);
-  const dialog = $("holicii-dialog"), open = $("holicii-open");
-  if (!dialog || !open) return;
-  const side = $("holicii-side"), main = $("holicii-main"), menuButton = $("holicii-menu"), scrim = $("holicii-scrim");
-  const messages = $("holicii-messages"), status = $("holicii-status"), subject = $("holicii-subject");
-  const form = $("holicii-form"), input = $("holicii-input"), chipBox = $("holicii-chips"), badgeNode = $("holicii-badge");
-  const pendingKey = "sessionholic:holicii:pending";
-  const maxTextBytes = 8000;  // 홀릭이 접수 한도(앞뒤 공백 제외, UTF-8)
-  const uuid = "[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
-  const requestPattern = new RegExp(`^${uuid}$`), chatPattern = new RegExp(`^rchat_${uuid}$`);
-  const uncertainText = "보낸 내용이 이미 전달됐을 수 있어요. 결과를 확인한 뒤 필요할 때만 다시 보내요.";
-  // 빠른 시작: 입력창에 문장을 채울 뿐 보내지 않는다(별도 경로가 아니다).
-  const chips = [["외부채널 MD", "외부채널 MD 업무: "], ["이번 주 행사", "이번 주 행사 일정과 진행 상황을 정리해 줘."],
-    ["가격·재고 확인", "가격·재고 확인: "]];
-  const codeText = {
-    HOLICII_UNAVAILABLE: "홀릭이에 연결하지 못했어요.", AUTH_REQUIRED: "홀릭이 연결 토큰을 확인해 주세요.",
-    RATE_LIMIT: "요청이 많아 잠시 받지 않고 있어요. 잠시 뒤 다시 보내 주세요.",
-    RYAN_APP_TEXT_TOO_LARGE: "업무 내용이 너무 길어요. 나눠서 보내 주세요.", RYAN_APP_TEXT_REQUIRED: "업무 내용을 적어 주세요.",
-    RYAN_APP_CHAT_NOT_FOUND: "대화를 찾지 못했어요.", RYAN_APP_REQUEST_CONFLICT: "같은 요청 ID로 다른 내용이 이미 접수됐어요.",
-    RYAN_APP_REQUEST_INVALID: "요청 형식을 확인해 주세요.", RYAN_APP_MESSAGE_NOT_FOUND: "메시지를 찾지 못했어요.",
-  };
-  // 중지(/api/holicii/stop) 결과와 중지된 차례의 문구(홀릭이 계약 2026-12-01). 구버전 issuer는 이 코드를 보내지 않는다.
-  const stopConfirm = "중지할까요? 진행 중인 작업이 일부 반영됐을 수 있어요.";
-  const stopResult = { not_running: "지금은 끊을 수 있는 실행이 없어요. 결과를 확인하고 있어요.", final: "이미 끝난 작업이에요." };
-  const stopUncertain = "중지 요청이 전달됐는지 확인하지 못했어요.";
-  const clockFormat = new Intl.DateTimeFormat("ko-KR", { timeZone: "Asia/Seoul", hour: "numeric", minute: "2-digit", hour12: true });
-  const dayFormat = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Seoul", year: "numeric", month: "2-digit", day: "2-digit" });
-  let api = null, enabled = false, timer = 0, reading = false, again = false;
-  // authEpoch: 잠그기·다시 로그인으로 지난 응답을 버린다. viewEpoch: 다른 대화로 옮기면 그 전 대화의 상세 응답을 버린다.
-  let authEpoch = 0, viewEpoch = 0;
-  let chats = null, listError = "", detail = null, detailError = "", notice = "", currentId = null;  // currentId null = 새 업무
-  let pending = null, pendingState = "uncertain", sending = false;
-  let drawerOpen = false, composing = false, compositionEndedAt = 0, sideKey = "";
-  const readSent = new Map();  // 대화별로 읽음을 보낸 시각(ms): 4초 폴링마다 다시 보내지 않게
-  // 대화별 입력 초안("new" = 새 업무). 입력창은 지금 열린 대화의 것이라, 옮길 때 여기 맡겨 두고 돌아오면 꺼낸다.
-  const drafts = new Map();
-  const draftKey = (id) => id || "new";
-  // 중지: 메시지 request_id별 진행 상태("sending" 보내는 중 · "uncertain" 결과 불명 · "stopping" 신호 보냄).
-  // 결과 불명이면 같은 request_id로만 다시 보낸다(중지는 멱등).
-  // resendIds: 보류 메시지 request_id → 다시 보내기 request_id(원본에서 정해지는 값의 계산 결과만 기억한다).
-  // 다시 보냈는지는 이 기억이 아니라 서버 대화 목록·전송 대기분으로 판단한다(새로고침·다른 기기에서도 같다).
-  const stops = new Map(), resendIds = new Map();
-  let ticker = 0, elapsedNodes = [];
-
-  function el(tag, className, text) {
-    const node = document.createElement(tag);
-    if (className) node.className = className;
-    if (text != null) node.textContent = text;
-    return node;
-  }
-  function action(label, fn, className = "") {
-    const node = el("button", className, label); node.type = "button";
-    node.addEventListener("click", fn);
-    return node;
-  }
-  function touchDevice() { return !!globalThis.matchMedia?.("(pointer: coarse)")?.matches; }
-  function at(value) { const ms = typeof value === "string" ? Date.parse(value) : NaN; return Number.isFinite(ms) ? ms : 0; }
-  function timeLabel(value) {
-    const ms = at(value);
-    if (!ms) return "";
-    const date = new Date(ms);
-    if (dayFormat.format(date) === dayFormat.format(new Date())) return clockFormat.format(date);
-    const [, month, day] = dayFormat.format(date).split("-");
-    return `${Number(month)}/${Number(day)}`;
-  }
-  function describe(error) {
-    const message = String(error?.message || "");
-    return codeText[message] || (/^[A-Z][A-Z0-9_]{1,100}$/.test(message) ? `처리하지 못했어요(${message}).` : message || "처리하지 못했어요.");
-  }
-  // 보드나 홀릭이가 받지 않았다고 확정한 거절(4xx). 연결 실패·503·시간 초과는 전달됐을 수 있다.
-  // 429(요청 많음)는 거절이 아니다: 응답이 유실된 앞선 전송이 이미 접수됐을 수 있어 같은 request_id로 다시 확인한다.
-  function refused(error) {
-    const code = Number(error?.status);
-    return !error?.unauthorized && code >= 400 && code < 500 && code !== 408 && code !== 429;
-  }
-
-  function savedPending() {
-    try {
-      const value = JSON.parse(sessionStorage.getItem(pendingKey) || "null");
-      if (value && typeof value.text === "string" && requestPattern.test(value.request_id) &&
-          (value.chat_id === undefined || chatPattern.test(value.chat_id))) return value;
-    } catch (_) { /* 저장소를 못 쓰면 대기분 없이 시작한다 */ }
-    return null;
-  }
-  function savePending(value) {
-    pending = value;
-    try { if (value) sessionStorage.setItem(pendingKey, JSON.stringify(value)); else sessionStorage.removeItem(pendingKey); } catch (_) {}
-  }
-  // 대기분이 서버에 나타났으면 지운다: 새 업무는 목록의 rchat_<request_id>, 이어 지시는 그 대화의 requestId.
-  function settleFromList() {
-    if (!pending || pending.chat_id || !chats) return;
-    const id = `rchat_${pending.request_id}`;
-    if (!chats.some((chat) => chat.id === id)) return;
-    savePending(null);
-    // 그사이 새 업무 입력창에 다른 글을 쓰고 있으면 옮기지 않는다(그 글이 이 대화로 가지 않게).
-    if (currentId === null && !input.value.trim()) select(id, false);
-  }
-  function settleFromDetail(data) {
-    if (!pending || !Array.isArray(data?.messages) || !data.messages.some((message) => message.requestId === pending.request_id)) return;
-    const fresh = !pending.chat_id;
-    savePending(null);
-    // 목록 확인과 같다: 새 업무 화면에 다른 글이 없으면 접수된 대화를 연다.
-    if (fresh && currentId === null && !input.value.trim() && chatPattern.test(data.id)) {
-      select(data.id, false);
-      if (currentId === data.id) { detail = data; detailError = ""; if (dialog.open) render(); }  // 받은 상세를 바로 보여 준다
+  function mountAgent(cfg) {
+    const { key: agent, name, base } = cfg;
+    const dialog = $(`${agent}-dialog`), open = $(`${agent}-open`);
+    if (!dialog || !open) return;
+    const side = $(`${agent}-side`), main = $(`${agent}-main`), menuButton = $(`${agent}-menu`), scrim = $(`${agent}-scrim`);
+    const messages = $(`${agent}-messages`), status = $(`${agent}-status`), subject = $(`${agent}-subject`);
+    const form = $(`${agent}-form`), input = $(`${agent}-input`), chipBox = $(`${agent}-chips`), badgeNode = $(`${agent}-badge`);
+    const pendingKey = `sessionholic:${agent}:pending`;
+    const maxTextBytes = 8000;  // 접수 한도(앞뒤 공백 제외, UTF-8, 두 에이전트 같은 계약)
+    const uuid = "[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
+    const requestPattern = new RegExp(`^${uuid}$`), chatPattern = new RegExp(`^rchat_${uuid}$`);
+    const uncertainText = "보낸 내용이 이미 전달됐을 수 있어요. 결과를 확인한 뒤 필요할 때만 다시 보내요.";
+    // 빠른 시작: 입력창에 문장을 채울 뿐 보내지 않는다(별도 경로가 아니다).
+    const chips = cfg.chips;
+    const codeText = {
+      [cfg.unavailable]: cfg.unavailableText, AUTH_REQUIRED: `${name} 연결 토큰을 확인해 주세요.`,
+      RATE_LIMIT: "요청이 많아 잠시 받지 않고 있어요. 잠시 뒤 다시 보내 주세요.",
+      RYAN_APP_TEXT_TOO_LARGE: "업무 내용이 너무 길어요. 나눠서 보내 주세요.", RYAN_APP_TEXT_REQUIRED: "업무 내용을 적어 주세요.",
+      RYAN_APP_CHAT_NOT_FOUND: "대화를 찾지 못했어요.", RYAN_APP_REQUEST_CONFLICT: "같은 요청 ID로 다른 내용이 이미 접수됐어요.",
+      RYAN_APP_REQUEST_INVALID: "요청 형식을 확인해 주세요.", RYAN_APP_MESSAGE_NOT_FOUND: "메시지를 찾지 못했어요.",
+    };
+    // 중지(${base}/stop) 결과와 중지된 차례의 문구(홀릭이 계약 2026-12-01). 구버전 issuer는 이 코드를 보내지 않는다.
+    const stopConfirm = "중지할까요? 진행 중인 작업이 일부 반영됐을 수 있어요.";
+    const stopResult = { not_running: "지금은 끊을 수 있는 실행이 없어요. 결과를 확인하고 있어요.", final: "이미 끝난 작업이에요." };
+    const stopUncertain = "중지 요청이 전달됐는지 확인하지 못했어요.";
+    const clockFormat = new Intl.DateTimeFormat("ko-KR", { timeZone: "Asia/Seoul", hour: "numeric", minute: "2-digit", hour12: true });
+    const dayFormat = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Seoul", year: "numeric", month: "2-digit", day: "2-digit" });
+    let api = null, enabled = false, timer = 0, reading = false, again = false;
+    // authEpoch: 잠그기·다시 로그인으로 지난 응답을 버린다. viewEpoch: 다른 대화로 옮기면 그 전 대화의 상세 응답을 버린다.
+    let authEpoch = 0, viewEpoch = 0;
+    let chats = null, listError = "", detail = null, detailError = "", notice = "", currentId = null;  // currentId null = 새 업무
+    let pending = null, pendingState = "uncertain", sending = false;
+    let drawerOpen = false, composing = false, compositionEndedAt = 0, sideKey = "";
+    const readSent = new Map();  // 대화별로 읽음을 보낸 시각(ms): 4초 폴링마다 다시 보내지 않게
+    // 대화별 입력 초안("new" = 새 업무). 입력창은 지금 열린 대화의 것이라, 옮길 때 여기 맡겨 두고 돌아오면 꺼낸다.
+    const drafts = new Map();
+    const draftKey = (id) => id || "new";
+    // 중지: 메시지 request_id별 진행 상태("sending" 보내는 중 · "uncertain" 결과 불명 · "stopping" 신호 보냄).
+    // 결과 불명이면 같은 request_id로만 다시 보낸다(중지는 멱등).
+    // resendIds: 보류 메시지 request_id → 다시 보내기 request_id(원본에서 정해지는 값의 계산 결과만 기억한다).
+    // 다시 보냈는지는 이 기억이 아니라 서버 대화 목록·전송 대기분으로 판단한다(새로고침·다른 기기에서도 같다).
+    const stops = new Map(), resendIds = new Map();
+    let ticker = 0, elapsedNodes = [];
+    // PC 연결 확인(cfg.health, 뷰링이): 연결이 끊기면 보내기를 막고(대기열 없음), 화면 잠김은 안내만 한다(대화는 된다).
+    const banner = cfg.health ? $(`${agent}-banner`) : null, sendButton = $(`${agent}-send`);
+    let offline = false, screen = "ready";
+    const offlineText = "PC 연결 안 됨 — 지금은 보낼 수 없어요. PC가 켜지면 다시 보내 주세요.";
+    function blockedOffline() {
+      if (!cfg.health || !offline) return false;
+      notice = offlineText; render(); return true;
     }
-  }
-
-  function sectionOf(chat) {
-    if (["unknown", "blocked", "unread"].includes(chat.attention)) return "attention";
-    return ["running", "queued"].includes(chat.state) ? "running" : "recent";
-  }
-  function attentionCount() { return (chats || []).filter((chat) => sectionOf(chat) === "attention").length; }
-  function badge() {
-    const count = enabled ? attentionCount() : 0;
-    badgeNode.hidden = !count; badgeNode.textContent = count > 99 ? "99+" : String(count);
-    open.setAttribute("aria-label", count ? `홀릭이 열기, 확인 필요 ${count}` : "홀릭이 열기");
-  }
-  function chatMeta(chat) {
-    const state = chat.attention === "unknown" ? "결과 확인 필요" : chat.attention === "blocked" ? "시작하지 못함"
-      : chat.attention === "unread" ? "새 답" : chat.state === "running" ? (chat.progress || "작업 중")
-      : chat.state === "queued" ? "순서 대기" : "완료";
-    const time = timeLabel(chat.updatedAt);
-    return time ? `${state} · ${time}` : state;
-  }
-  function sideItem(key, label, meta, fn) {
-    const node = action("", fn, "woni-side-item holicii-item"); node.dataset.side = key;
-    node.append(el("span", "woni-side-label", label));
-    if (meta) node.append(el("span", "holicii-item-meta", meta));
-    return node;
-  }
-  function renderSide() {
-    const rows = chats || [];
-    const key = JSON.stringify([currentId, listError, chats === null, rows.map((chat) => [chat.id, chat.title, chatMeta(chat), sectionOf(chat)])]);
-    if (key === sideKey) return;
-    sideKey = key;
-    const fresh = action("새 업무", () => select(null), "holicii-new");
-    fresh.dataset.side = "new";
-    if (currentId === null) fresh.setAttribute("aria-current", "page");
-    const nodes = [fresh];
-    for (const [name, label] of [["attention", "확인이 필요한 일"], ["running", "진행 중"], ["recent", "최근 대화"]]) {
-      const shown = rows.filter((chat) => sectionOf(chat) === name);
-      if (!shown.length) continue;
-      nodes.push(el("p", "woni-side-heading", name === "recent" ? label : `${label} · ${shown.length}`));
-      for (const chat of shown) {
-        const item = sideItem(chat.id, chat.title || "제목 없는 업무", chatMeta(chat), () => select(chat.id));
-        if (chat.id === currentId) item.setAttribute("aria-current", "page");
-        nodes.push(item);
-      }
-    }
-    if (chats === null) nodes.push(el("p", "woni-side-note", listError || "목록을 불러오고 있어요."));
-    else if (!rows.length) nodes.push(el("p", "woni-side-note", "아직 대화가 없어요."));
-    else if (listError) nodes.push(el("p", "woni-side-note", listError));
-    const active = document.activeElement, focusKey = side.contains?.(active) ? active.dataset?.side : null;
-    side.replaceChildren(...nodes);
-    if (focusKey) nodes.find((node) => node.dataset?.side === focusKey)?.focus?.({ preventScroll: true });
-  }
-
-  function bubble(role, body, { time = null, state = null, markdown = false } = {}) {
-    const article = el("article", `woni-message ${role}`), content = el("div", "woni-message-body");
-    article.append(el("span", "sr-only", role === "user" ? "라이언" : "홀릭이"));
-    if (Array.isArray(body)) content.append(...body);
-    else if (markdown && typeof MessageFormat !== "undefined") MessageFormat.render(content, body);
-    else content.textContent = body;
-    if (state) article.dataset.state = state;
-    const clock = timeLabel(time);
-    if (clock && role === "user") {
-      const line = el("div", "woni-message-line"), stamp = el("time", "woni-sent-time", clock);
-      stamp.dateTime = time; stamp.setAttribute("aria-label", `보낸 시각 ${clock}`);
-      line.append(stamp, content); article.append(line);
-    } else {
-      article.append(content);
-      if (clock) {
-        const stamp = el("time", "woni-answer-time", clock);
-        stamp.dateTime = time; stamp.setAttribute("aria-label", `답한 시각 ${clock}`);
-        article.append(stamp);
-      }
-    }
-    return article;
-  }
-  // 경과 시간: 서버 시각과 어긋나 음수가 되면 0으로 자른다.
-  function elapsed(started) {
-    const total = Math.max(0, Math.floor((Date.now() - started) / 1000));
-    const hours = Math.floor(total / 3600), minutes = Math.floor(total % 3600 / 60), seconds = total % 60;
-    return hours ? `${hours}시간 ${minutes}분` : minutes ? `${minutes}분 ${seconds}초` : `${seconds}초`;
-  }
-  // 1초마다 경과 시간 글자만 바꾼다(말풍선을 다시 만들지 않는다). 서버 조회 간격은 schedule()이 그대로 정한다.
-  function tick() {
-    clearTimeout(ticker); ticker = 0;
-    if (!dialog.open || document.hidden || !elapsedNodes.length) return;
-    ticker = setTimeout(() => {
-      for (const node of elapsedNodes) { const text = elapsed(node.started); if (node.textContent !== text) node.textContent = text; }
-      tick();
-    }, 1000);
-  }
-  // 중지 대상은 열린 대화의 첫 번째 비종착 메시지(보통 실행 중인 글, 계약 12-01 정정). 이 글을 중지하면 서버가 뒤 대기 글을
-  // RYAN_APP_STOPPED_PRIOR로 함께 보류한다.
-  function stopTarget() {
-    if (!currentId || detail?.id !== currentId) return null;
-    return detail.messages.find((message) => ["running", "queued"].includes(message.state) && typeof message.reply !== "string") || null;
-  }
-  // 중지 버튼 줄: 대상 메시지의 상태 말풍선(실행 중 표시) 아래에 하나만 둔다.
-  function stopLine(message) {
-    const phase = stops.get(message.requestId);
-    const line = el("div", "woni-send-status holicii-stop-line", phase === "sending" ? "중지 요청 중…" : phase === "stopping" ? "중지하는 중…"
-      : phase === "uncertain" ? stopUncertain : "");
-    line.setAttribute("role", "status");
-    if (!phase) line.append(action("중지", () => stopMessage(message.requestId, true), "holicii-stop"));
-    else if (phase === "uncertain") line.append(action("다시 중지", () => stopMessage(message.requestId, false), "holicii-stop"));
-    return line;
-  }
-  async function stopMessage(requestId, ask) {
-    if (!api || stops.get(requestId) === "sending" || stops.get(requestId) === "stopping") return;
-    if (ask && !globalThis.confirm?.(stopConfirm)) return;
-    // 응답은 요청한 메시지(stops)와 그때 열린 대화의 안내 줄에만 반영한다. 그사이 다른 대화로 옮겼으면 안내를 쓰지 않는다.
-    const current = authEpoch, chat = currentId;
-    const tell = (text) => { if (currentId === chat) notice = text; };
-    stops.set(requestId, "sending"); notice = ""; render();
-    try {
-      const result = await api("/api/holicii/stop", { method: "POST", body: { request_id: requestId } });
-      if (current !== authEpoch) return;
-      // 이 요청의 네 가지 state가 아니면(본문 유실로 빈 객체 등) 확정이 아니다: 결과 불명으로 같은 request_id만 다시 보낸다.
-      const state = result?.requestId === requestId ? result.state : null;
-      // stopped·stopping은 상세에서 그 글이 끝난 것을 볼 때까지 "중지하는 중"을 유지한다(refresh가 푼다).
-      if (state === "stopping" || state === "stopped") stops.set(requestId, "stopping");
-      else if (state === "not_running" || state === "final") { stops.delete(requestId); tell(stopResult[state]); }
-      else stops.set(requestId, "uncertain");
-    } catch (error) {
-      if (current !== authEpoch) return;
-      // 429·연결 실패·503은 결과 불명: 같은 request_id로만 다시 보낸다. 확정 거절(404 등)은 알리고 버튼을 되살린다.
-      if (refused(error)) { stops.delete(requestId); tell(`중지하지 못했어요. ${describe(error)}`); } else stops.set(requestId, "uncertain");
-    } finally {
-      if (current === authEpoch) { if (dialog.open) render(); refresh(); }
-    }
-  }
-  // 다시 보내기 request_id: SHA-256("holicii-resend:" + 원본 request_id)를 UUID v4 모양으로 자른다(라이언원 앱과 같은 식).
-  // 원본에서 정해지므로 새로고침·반복 클릭·다른 기기에서 보내도 같은 ID가 나가고 홀릭이가 중복으로 거른다.
-  async function resendIdOf(original) {
-    const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`holicii-resend:${original}`)));
-    const h = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-    return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-${(parseInt(h[16], 16) & 3 | 8).toString(16)}${h.slice(17, 20)}-${h.slice(20, 32)}`;
-  }
-  // 계산이 끝난 파생 ID를 돌려준다. 아직이면 계산을 걸고 null(버튼은 계산이 끝난 뒤 그린다). 실패하면 다음 그리기 때 다시 계산한다.
-  function resendIdFor(original) {
-    if (resendIds.has(original)) return resendIds.get(original);
-    resendIds.set(original, null);
-    const current = authEpoch;
-    Promise.resolve().then(() => resendIdOf(original)).then((id) => {
-      if (current !== authEpoch) return;
-      resendIds.set(original, id); if (dialog.open) render();
-    }, () => { if (current === authEpoch) resendIds.delete(original); });
-    return null;
-  }
-  // 앞 작업을 중지해서 보류된 글을 파생 request_id로 다시 보낸다(같은 글, 같은 대화). 보내는 길은 일반 전송과 같다.
-  // 결과가 불명이면 전송 대기분이 같은 ID로만 다시 보낸다.
-  function resendBlocked(message, id) {
-    if (pending || sending) { notice = "이전 업무의 전송 여부를 먼저 확인해 주세요."; render(); return; }
-    if (!currentId || detail?.id !== currentId) return;
-    // resend: 다시 보내기 표시(화면 안에서만 쓰고 보내지 않는다). 거절돼도 초안을 건드리지 않게 한다.
-    savePending({ request_id: id, text: message.text, chat_id: currentId, resend: true });
-    sendPending();
-  }
-  // 답이 없는 메시지의 상태 한 줄. 진행률은 만들지 않고 홀릭이가 보낸 진행 문구만 그대로 쓴다.
-  function stateRow(message) {
-    if (typeof message.reply === "string") return bubble("assistant", message.reply, { time: message.replyAt, markdown: true });
-    if (message.state === "running" && at(message.startedAt)) {
-      const clock = el("span", "holicii-elapsed", elapsed(at(message.startedAt)));
-      clock.started = at(message.startedAt); elapsedNodes.push(clock);
-      const parts = [el("span", "", "작업 중 · "), clock];
-      if (message.progress) parts.push(el("span", "", ` · ${message.progress}`));
-      return bubble("assistant", parts, { state: "working" });
-    }
-    if (message.state === "running") return bubble("assistant", message.progress || "작업하고 있어요", { state: "working" });
-    if (message.state === "queued") return bubble("assistant", "순서를 기다리고 있어요", { state: "waiting" });
-    if (message.state === "unknown" && message.error === "RYAN_APP_STOPPED")
-      return bubble("assistant", "중지됨 — 일부 반영됐을 수 있어요. 결과를 확인해 주세요.", { state: "failed" });
-    if (message.state === "blocked" && message.error === "RYAN_APP_STOPPED") return bubble("assistant", "시작 전에 중지했어요.", { state: "waiting" });
-    if (message.state === "blocked" && message.error === "RYAN_APP_STOPPED_PRIOR") {
-      const row = bubble("assistant", "앞 작업을 중지해서 보내지 않았어요.", { state: "waiting" });
-      // 파생 ID 글이 서버 대화에 있거나 전송 대기 중이면 이미 다시 보낸 것이다(버튼을 숨긴다).
-      // 이전 방식(무작위 ID, 12-01 23:16~23:42 운영)으로 다시 보낸 기록: 원본보다 뒤에 본문이 정확히 같은 글이 있으면 다시 보낸 것으로 본다.
-      const id = resendIdFor(message.requestId), list = detail?.messages || [];
-      const legacy = list.slice(list.indexOf(message) + 1).some((item) => item.text === message.text);
-      if (id && !legacy && pending?.request_id !== id && !list.some((item) => item.requestId === id)) {
-        const line = el("div", "woni-send-status holicii-resend-line");
-        line.append(action("다시 보내기", () => resendBlocked(message, id)));
-        row.append(line);
-      }
-      return row;
-    }
-    if (message.state === "unknown") return bubble("assistant", "결과를 확인하지 못했어요. 다시 실행하지 않았어요.", { state: "failed" });
-    if (message.state === "blocked") return bubble("assistant", `시작하지 못했어요(${message.error || "코드 없음"})`, { state: "failed" });
-    return bubble("assistant", "작업을 마쳤어요.", { state: "waiting" });
-  }
-  function pendingShown() {
-    if (!pending) return false;
-    return pending.chat_id ? pending.chat_id === currentId : currentId === null || currentId === `rchat_${pending.request_id}`;
-  }
-  // 보이는 내용이 같으면 다시 그리지 않는다: 4초 폴링이 텍스트 선택·포커스를 풀거나 상태 줄을 다시 읽히지 않게.
-  let messagesKey = "", shownReply = null;
-  function renderMessages() {
-    const key = JSON.stringify([currentId, currentId && detail?.id === currentId ? detail.messages : null, detailError,
-      pendingShown() && [pending, pendingState, sending], timeLabel(new Date().toISOString()), [...stops], [...resendIds]]);
-    if (key === messagesKey && messages.dataset.loaded) { tick(); return; }
-    messagesKey = key;
-    elapsedNodes = [];
-    const wasAtEnd = atEnd();
-    const nodes = [];
-    const shown = currentId && detail?.id === currentId ? detail.messages : [];
-    // 화면에 실제로 그린 마지막 답(읽음은 이 말풍선이 보일 때만 보낸다).
-    shownReply = null;
-    const target = stopTarget();
-    for (const message of shown) {
-      if (pending?.request_id === message.requestId) continue;
-      const row = stateRow(message);
-      if (message === target) row.append(stopLine(message));
-      nodes.push(bubble("user", message.text, { time: message.at }), row);
-      if (typeof message.reply === "string" && at(message.replyAt) > (shownReply ? at(shownReply.at) : 0))
-        shownReply = { chat: currentId, at: message.replyAt, node: row, readThrough: detail.readThrough };
-    }
-    if (currentId === null && !pending) {
-      const welcome = el("div", "woni-welcome");
-      welcome.append(el("strong", "", "어떤 업무를 맡길까요?"), el("p", "", "이 창에서 시작한 홀릭이 대화만 여기에 보여요."));
-      nodes.push(welcome);
-    } else if (currentId && detail?.id !== currentId) {
-      nodes.push(el("p", "woni-side-note", detailError || "대화를 불러오고 있어요."));
-    }
-    if (pendingShown()) {
-      const outgoing = bubble("user", pending.text);
-      const line = el("div", "woni-send-status", pendingState === "sending" ? "전송 중…" : pendingState === "checking" ? "전달됨 · 확인 중…" : uncertainText);
-      line.setAttribute("role", "status");
-      if (pendingState === "uncertain" && !sending) line.append(action("다시 보내기", sendPending));
-      outgoing.append(line); nodes.push(outgoing);
-    }
-    messages.replaceChildren(...nodes);
-    if (wasAtEnd || !messages.dataset.loaded) messages.scrollTop = messages.scrollHeight;
-    messages.dataset.loaded = "1";
-    tick();
-  }
-  function render() {
-    renderSide();
-    const summary = (chats || []).find((chat) => chat.id === currentId);
-    const name = currentId === null ? "새 업무" : summary?.title || detail?.title || "대화";
-    if (subject.textContent !== name) subject.textContent = name;
-    const line = notice || (currentId && detailError) || "";
-    if (status.textContent !== line) status.textContent = line;
-    chipBox.hidden = currentId !== null;
-    input.placeholder = currentId === null ? "새 업무를 적어 주세요" : "이 업무에 추가 지시";
-    renderMessages();
-  }
-
-  // 화면에 그린 마지막 답 말풍선이 끝까지 보이면 그 답의 시각까지 읽음으로 표시한다(라이언원과 같은 표시).
-  // 아직 그리지 않은 답이나 화면 밖의 답은 읽음으로 보내지 않는다.
-  function atEnd() { return messages.scrollHeight - messages.scrollTop - messages.clientHeight < 80; }
-  // 답 말풍선의 끝이 메시지 영역 안에 보이면 끝까지 읽은 것으로 본다(긴 답은 끝까지 내려야 한다).
-  // 화면 좌표로 비교한다: offsetTop은 머리글이 있는 바깥 상자 기준이라 스크롤 영역과 어긋난다.
-  function replyVisible(node) {
-    const box = messages.getBoundingClientRect?.(), rect = node.getBoundingClientRect?.();
-    if (!box || !rect) return false;
-    return rect.bottom >= box.top && rect.bottom <= box.bottom + 4;
-  }
-  function markRead() {
-    const reply = shownReply;
-    if (!api || !dialog.open || document.hidden || drawerOpen || !reply || reply.chat !== currentId || !replyVisible(reply.node)) return;
-    const id = reply.chat, through = reply.at, last = at(through);
-    if (!last || last <= Math.max(at(reply.readThrough), at(detail?.id === id ? detail.readThrough : ""), readSent.get(id) || 0)) return;
-    readSent.set(id, last);
-    const current = authEpoch;
-    api("/api/holicii/read", { method: "POST", body: { chat_id: id, through } }).then((result) => {
-      if (current !== authEpoch || typeof result?.readThrough !== "string") return;
-      for (const chat of chats || []) if (chat.id === id) {
-        chat.readThrough = result.readThrough;
-        if (chat.attention === "unread" && at(chat.lastReplyAt) <= at(result.readThrough)) chat.attention = null;
-      }
-      if (detail?.id === id) detail.readThrough = result.readThrough;
-      badge(); if (dialog.open) renderSide();
-    }).catch(() => { if (readSent.get(id) === last) readSent.delete(id); });  // 다음 확인 때 다시 보낸다
-  }
-
-  function schedule(immediate = false) {
-    clearTimeout(timer);
-    if (!enabled || document.hidden) return;
-    const running = !!pending || (chats || []).some((chat) => ["running", "queued"].includes(chat.state));
-    timer = setTimeout(refresh, immediate ? 0 : dialog.open ? 4000 : running ? 6000 : 30000);
-  }
-  async function readChat(id) { return api(`/api/holicii/chat?id=${encodeURIComponent(id)}`); }
-  async function refresh() {
-    clearTimeout(timer);
-    if (!enabled || !api || document.hidden) return;
-    if (reading) { again = true; return; }
-    reading = true; again = false;
-    const current = authEpoch, viewing = viewEpoch, id = dialog.open ? currentId : null;
-    try {
+    async function checkHealth(current) {
       try {
-        const list = await api("/api/holicii");
+        const data = await api(`${base}/health`);
         if (current !== authEpoch) return;
-        chats = Array.isArray(list?.chats) ? list.chats : []; listError = "";
-        settleFromList();
+        offline = data?.ok !== true; screen = typeof data?.screen === "string" ? data.screen : "unavailable";
       } catch (error) {
-        if (current === authEpoch) listError = `목록을 불러오지 못했어요. ${describe(error)}`;
+        if (current === authEpoch && !error?.unauthorized) offline = true;
       }
-      if (id) {
-        try {
-          const data = await readChat(id);
-          if (current !== authEpoch) return;
-          settleFromDetail(data);
-          if (viewing === viewEpoch && currentId === id && data?.id === id && Array.isArray(data.messages)) { detail = data; detailError = ""; }
-          // 중지 신호를 보낸 글이 상세에서 끝났으면(비종착이 아니면) "중지하는 중" 상태를 푼다.
-          if (data?.id === id && Array.isArray(data.messages))
-            for (const message of data.messages)
-              if (stops.get(message.requestId) === "stopping" && !["running", "queued"].includes(message.state)) stops.delete(message.requestId);
-        } catch (error) {
-          if (current === authEpoch && viewing === viewEpoch) detailError = `대화를 불러오지 못했어요. ${describe(error)}`;
+    }
+
+    function el(tag, className, text) {
+      const node = document.createElement(tag);
+      if (className) node.className = className;
+      if (text != null) node.textContent = text;
+      return node;
+    }
+    function action(label, fn, className = "") {
+      const node = el("button", className, label); node.type = "button";
+      node.addEventListener("click", fn);
+      return node;
+    }
+    function touchDevice() { return !!globalThis.matchMedia?.("(pointer: coarse)")?.matches; }
+    function at(value) { const ms = typeof value === "string" ? Date.parse(value) : NaN; return Number.isFinite(ms) ? ms : 0; }
+    function timeLabel(value) {
+      const ms = at(value);
+      if (!ms) return "";
+      const date = new Date(ms);
+      if (dayFormat.format(date) === dayFormat.format(new Date())) return clockFormat.format(date);
+      const [, month, day] = dayFormat.format(date).split("-");
+      return `${Number(month)}/${Number(day)}`;
+    }
+    function describe(error) {
+      const message = String(error?.message || "");
+      return codeText[message] || (/^[A-Z][A-Z0-9_]{1,100}$/.test(message) ? `처리하지 못했어요(${message}).` : message || "처리하지 못했어요.");
+    }
+    // 보드나 홀릭이가 받지 않았다고 확정한 거절(4xx). 연결 실패·503·시간 초과는 전달됐을 수 있다.
+    // 429(요청 많음)는 거절이 아니다: 응답이 유실된 앞선 전송이 이미 접수됐을 수 있어 같은 request_id로 다시 확인한다.
+    function refused(error) {
+      const code = Number(error?.status);
+      return !error?.unauthorized && code >= 400 && code < 500 && code !== 408 && code !== 429;
+    }
+
+    function savedPending() {
+      try {
+        const value = JSON.parse(sessionStorage.getItem(pendingKey) || "null");
+        if (value && typeof value.text === "string" && requestPattern.test(value.request_id) &&
+            (value.chat_id === undefined || chatPattern.test(value.chat_id))) return value;
+      } catch (_) { /* 저장소를 못 쓰면 대기분 없이 시작한다 */ }
+      return null;
+    }
+    function savePending(value) {
+      pending = value;
+      try { if (value) sessionStorage.setItem(pendingKey, JSON.stringify(value)); else sessionStorage.removeItem(pendingKey); } catch (_) {}
+    }
+    // 대기분이 서버에 나타났으면 지운다: 새 업무는 목록의 rchat_<request_id>, 이어 지시는 그 대화의 requestId.
+    function settleFromList() {
+      if (!pending || pending.chat_id || !chats) return;
+      const id = `rchat_${pending.request_id}`;
+      if (!chats.some((chat) => chat.id === id)) return;
+      savePending(null);
+      // 그사이 새 업무 입력창에 다른 글을 쓰고 있으면 옮기지 않는다(그 글이 이 대화로 가지 않게).
+      if (currentId === null && !input.value.trim()) select(id, false);
+    }
+    function settleFromDetail(data) {
+      if (!pending || !Array.isArray(data?.messages) || !data.messages.some((message) => message.requestId === pending.request_id)) return;
+      const fresh = !pending.chat_id;
+      savePending(null);
+      // 목록 확인과 같다: 새 업무 화면에 다른 글이 없으면 접수된 대화를 연다.
+      if (fresh && currentId === null && !input.value.trim() && chatPattern.test(data.id)) {
+        select(data.id, false);
+        if (currentId === data.id) { detail = data; detailError = ""; if (dialog.open) render(); }  // 받은 상세를 바로 보여 준다
+      }
+    }
+
+    function sectionOf(chat) {
+      if (["unknown", "blocked", "unread"].includes(chat.attention)) return "attention";
+      return ["running", "queued"].includes(chat.state) ? "running" : "recent";
+    }
+    function attentionCount() { return (chats || []).filter((chat) => sectionOf(chat) === "attention").length; }
+    function badge() {
+      const count = enabled ? attentionCount() : 0;
+      badgeNode.hidden = !count; badgeNode.textContent = count > 99 ? "99+" : String(count);
+      open.setAttribute("aria-label", count ? `${name} 열기, 확인 필요 ${count}` : `${name} 열기`);
+    }
+    function chatMeta(chat) {
+      const state = chat.attention === "unknown" ? "결과 확인 필요" : chat.attention === "blocked" ? "시작하지 못함"
+        : chat.attention === "unread" ? "새 답" : chat.state === "running" ? (chat.progress || "작업 중")
+        : chat.state === "queued" ? "순서 대기" : "완료";
+      const time = timeLabel(chat.updatedAt);
+      return time ? `${state} · ${time}` : state;
+    }
+    function sideItem(key, label, meta, fn) {
+      const node = action("", fn, "woni-side-item holicii-item"); node.dataset.side = key;
+      node.append(el("span", "woni-side-label", label));
+      if (meta) node.append(el("span", "holicii-item-meta", meta));
+      return node;
+    }
+    function renderSide() {
+      const rows = chats || [];
+      const key = JSON.stringify([currentId, listError, chats === null, rows.map((chat) => [chat.id, chat.title, chatMeta(chat), sectionOf(chat)])]);
+      if (key === sideKey) return;
+      sideKey = key;
+      const fresh = action("새 업무", () => select(null), "holicii-new");
+      fresh.dataset.side = "new";
+      if (currentId === null) fresh.setAttribute("aria-current", "page");
+      const nodes = [fresh];
+      for (const [name, label] of [["attention", "확인이 필요한 일"], ["running", "진행 중"], ["recent", "최근 대화"]]) {
+        const shown = rows.filter((chat) => sectionOf(chat) === name);
+        if (!shown.length) continue;
+        nodes.push(el("p", "woni-side-heading", name === "recent" ? label : `${label} · ${shown.length}`));
+        for (const chat of shown) {
+          const item = sideItem(chat.id, chat.title || "제목 없는 업무", chatMeta(chat), () => select(chat.id));
+          if (chat.id === currentId) item.setAttribute("aria-current", "page");
+          nodes.push(item);
         }
       }
-      // 다른 대화에 보낸 이어 지시가 아직 확인 전이면 그 대화도 읽어 확인한다.
-      // 새 업무는 목록이 실패해도 그 대화(rchat_<request_id>)의 상세로 접수를 확인한다.
-      const target = pending ? pending.chat_id || `rchat_${pending.request_id}` : null;
-      const other = dialog.open && target && target !== id ? target : null;
-      if (other) {
-        try { const data = await readChat(other); if (current === authEpoch) settleFromDetail(data); } catch (_) { /* 다음 확인 때 */ }
+      if (chats === null) nodes.push(el("p", "woni-side-note", listError || "목록을 불러오고 있어요."));
+      else if (!rows.length) nodes.push(el("p", "woni-side-note", "아직 대화가 없어요."));
+      else if (listError) nodes.push(el("p", "woni-side-note", listError));
+      const active = document.activeElement, focusKey = side.contains?.(active) ? active.dataset?.side : null;
+      side.replaceChildren(...nodes);
+      if (focusKey) nodes.find((node) => node.dataset?.side === focusKey)?.focus?.({ preventScroll: true });
+    }
+
+    function bubble(role, body, { time = null, state = null, markdown = false } = {}) {
+      const article = el("article", `woni-message ${role}`), content = el("div", "woni-message-body");
+      article.append(el("span", "sr-only", role === "user" ? "라이언" : name));
+      if (Array.isArray(body)) content.append(...body);
+      else if (markdown && typeof MessageFormat !== "undefined") MessageFormat.render(content, body);
+      else content.textContent = body;
+      if (state) article.dataset.state = state;
+      const clock = timeLabel(time);
+      if (clock && role === "user") {
+        const line = el("div", "woni-message-line"), stamp = el("time", "woni-sent-time", clock);
+        stamp.dateTime = time; stamp.setAttribute("aria-label", `보낸 시각 ${clock}`);
+        line.append(stamp, content); article.append(line);
+      } else {
+        article.append(content);
+        if (clock) {
+          const stamp = el("time", "woni-answer-time", clock);
+          stamp.dateTime = time; stamp.setAttribute("aria-label", `답한 시각 ${clock}`);
+          article.append(stamp);
+        }
       }
-    } finally {
-      if (current === authEpoch) {
-        reading = false;
-        badge();
-        if (dialog.open) { render(); markRead(); }
-        schedule(again);
-      }
+      return article;
     }
-  }
-  document.addEventListener("visibilitychange", () => refresh());
-  messages.addEventListener("scroll", () => markRead(), { passive: true });
-
-  function select(id, focus = true) {
-    if (id !== null && !chatPattern.test(id)) return;
-    if (id !== currentId) {
-      if (input.value.trim()) drafts.set(draftKey(currentId), input.value); else drafts.delete(draftKey(currentId));
-      input.value = drafts.get(draftKey(id)) || ""; drafts.delete(draftKey(id));
-      currentId = id; viewEpoch++; detail = null; detailError = ""; delete messages.dataset.loaded;
+    // 경과 시간: 서버 시각과 어긋나 음수가 되면 0으로 자른다.
+    function elapsed(started) {
+      const total = Math.max(0, Math.floor((Date.now() - started) / 1000));
+      const hours = Math.floor(total / 3600), minutes = Math.floor(total % 3600 / 60), seconds = total % 60;
+      return hours ? `${hours}시간 ${minutes}분` : minutes ? `${minutes}분 ${seconds}초` : `${seconds}초`;
     }
-    notice = ""; closeDrawer(false);
-    if (!dialog.open) return;
-    render();
-    if (focus && !touchDevice()) input.focus?.({ preventScroll: true });
-    refresh();
-  }
-  function openPanel() {
-    if (dialog.open) return;
-    pending = pending || savedPending();
-    for (const other of document.querySelectorAll?.(".woni-dialog[open], .gideon-dialog[open]") || []) if (other !== dialog) other.close();
-    dialog.showModal();
-    render();
-    if (!touchDevice()) input.focus?.({ preventScroll: true });
-    refresh();
-  }
-
-  // 900px 이상이면 목록이 왼쪽에 고정되고, 좁으면 ≡로 여는 서랍이다(원이 창과 같은 style.css 규칙).
-  function openDrawer() {
-    drawerOpen = true; dialog.dataset.drawer = "open"; menuButton.setAttribute("aria-expanded", "true");
-    main.inert = true; renderSide();
-    (side.querySelector?.("[aria-current]") || side.querySelector?.("button"))?.focus?.({ preventScroll: true });
-  }
-  function closeDrawer(returnFocus = true) {
-    if (!drawerOpen) return;
-    drawerOpen = false; dialog.dataset.drawer = "closed"; menuButton.setAttribute("aria-expanded", "false");
-    main.inert = false;
-    if (returnFocus) menuButton.focus?.({ preventScroll: true });
-    markRead();
-  }
-  menuButton.addEventListener("click", () => { if (drawerOpen) closeDrawer(); else openDrawer(); });
-  scrim.addEventListener("click", () => closeDrawer());
-  globalThis.matchMedia?.("(min-width: 900px)")?.addEventListener?.("change", (event) => { if (event.matches) closeDrawer(false); });
-  // 목록에서 위·아래 화살표로 항목 사이를 옮긴다.
-  side.addEventListener("keydown", (event) => {
-    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-    const items = [...(side.querySelectorAll?.("button") || [])], index = items.indexOf(document.activeElement);
-    if (index < 0) return;
-    event.preventDefault();
-    items[Math.min(items.length - 1, Math.max(0, index + (event.key === "ArrowDown" ? 1 : -1)))]?.focus?.();
-  });
-
-  open.addEventListener("click", openPanel);
-  $("holicii-close").addEventListener("click", () => dialog.close());
-  dialog.addEventListener("close", () => { closeDrawer(false); viewEpoch++; clearTimeout(ticker); ticker = 0; schedule(); });
-  dialog.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && !event.isComposing && drawerOpen) { event.preventDefault(); closeDrawer(); }
-  });
-  dialog.addEventListener("cancel", (event) => { if (drawerOpen) { event.preventDefault(); closeDrawer(); } });
-  for (const [label, text] of chips) {
-    chipBox.append(action(label, () => {
-      if (!input.value.startsWith(text)) input.value = text + input.value;
-      input.focus?.();
-      input.setSelectionRange?.(input.value.length, input.value.length);
-    }));
-  }
-
-  input.addEventListener("compositionstart", () => { composing = true; });
-  input.addEventListener("compositionend", () => { composing = false; compositionEndedAt = Date.now(); });
-  // 원이 입력창과 같은 규칙: 컴퓨터는 Enter 보내기·Shift+Enter 줄바꿈, 폰은 보내기 버튼. 한글 조합을 끝내는 Enter는 보내지 않는다.
-  if (touchDevice() && $("holicii-hint")) $("holicii-hint").textContent = "보내기 버튼으로 보내요";
-  input.addEventListener("keydown", (event) => {
-    if (event.key !== "Enter") return;
-    const shortcut = event.metaKey || event.ctrlKey;
-    if (!shortcut && (event.shiftKey || event.altKey || touchDevice())) return;
-    if (event.isComposing || composing || event.keyCode === 229) { if (shortcut) event.preventDefault(); return; }
-    event.preventDefault();
-    if (shortcut && Date.now() - compositionEndedAt < 80) return;
-    form.requestSubmit();
-  });
-  // 한 번만 보낸다(csrfRetry:false). 확정 거절이면 문장을 입력창에 돌려놓고, 그 밖의 실패는 전달됐을 수 있어 같은
-  // request_id·같은 본문으로만 다시 보낸다(홀릭이가 같은 요청으로 처리한다).
-  async function sendPending() {
-    if (!pending || sending || !api) return;
-    const request = pending, current = authEpoch;
-    sending = true; pendingState = "sending"; notice = ""; render();
-    try {
-      const { resend, ...body } = request;
-      const result = await api("/api/holicii", { method: "POST", body, csrfRetry: false });
-      if (current !== authEpoch || pending?.request_id !== request.request_id) return;
-      pendingState = "checking";
-      if (!request.chat_id && currentId === null && !input.value.trim() && chatPattern.test(result?.chatId)) select(result.chatId, false);
-    } catch (error) {
-      if (current !== authEpoch || pending?.request_id !== request.request_id) return;
-      if (refused(error) && request.resend) {
-        // 다시 보내기 거절: 초안은 그대로 두고 안내만 띄운다. 원본 버튼이 다시 보여 같은 파생 ID로 다시 시도할 수 있다.
-        savePending(null);
-        if (request.chat_id === currentId) notice = `다시 보내지 못했어요. ${describe(error)}`;
-      } else if (refused(error)) {
-        savePending(null);
-        // 거절된 글은 보낸 대화의 입력창으로만 돌려준다(다른 대화를 보고 있으면 그 대화 초안에 맡긴다).
-        const join = (text) => (text ? `${request.text}\n${text}` : request.text);
-        if (draftKey(request.chat_id) === draftKey(currentId)) input.value = join(input.value);
-        else drafts.set(draftKey(request.chat_id), join(drafts.get(draftKey(request.chat_id)) || ""));
-        notice = `보내지 못했어요. ${describe(error)}`;
-      } else pendingState = "uncertain";  // 안내는 보낸 말풍선 아래 상태 줄에 둔다
-    } finally {
-      if (current === authEpoch) { sending = false; if (dialog.open) render(); refresh(); }
+    // 1초마다 경과 시간 글자만 바꾼다(말풍선을 다시 만들지 않는다). 서버 조회 간격은 schedule()이 그대로 정한다.
+    function tick() {
+      clearTimeout(ticker); ticker = 0;
+      if (!dialog.open || document.hidden || !elapsedNodes.length) return;
+      ticker = setTimeout(() => {
+        for (const node of elapsedNodes) { const text = elapsed(node.started); if (node.textContent !== text) node.textContent = text; }
+        tick();
+      }, 1000);
     }
-  }
-  form.addEventListener("submit", (event) => {
-    event.preventDefault();
-    if (composing) return;
-    if (pending || sending) { notice = "이전 업무의 전송 여부를 먼저 확인해 주세요."; render(); return; }
-    const text = input.value;
-    if (!text.trim()) return;
-    if (new TextEncoder().encode(text.trim()).length > maxTextBytes) {
-      notice = "업무 내용이 너무 길어요(한글 약 2,600자까지). 나눠서 보내 주세요."; render(); return;
+    // 중지 대상은 열린 대화의 첫 번째 비종착 메시지(보통 실행 중인 글, 계약 12-01 정정). 이 글을 중지하면 서버가 뒤 대기 글을
+    // RYAN_APP_STOPPED_PRIOR로 함께 보류한다.
+    function stopTarget() {
+      if (!currentId || detail?.id !== currentId) return null;
+      return detail.messages.find((message) => ["running", "queued"].includes(message.state) && typeof message.reply !== "string") || null;
     }
-    savePending({ request_id: crypto.randomUUID(), text, ...(currentId ? { chat_id: currentId } : {}) });
-    input.value = "";
-    sendPending();
-  });
-
-  function setAvailable(value) { enabled = value; open.hidden = !enabled; badge(); }
-  window.SessionholicHolicii = {
-    get available() { return enabled; },
-    hasDraft() { return !!input.value.trim() || !!pending || drafts.size > 0; },
-    async check(call) {
-      api = call; const current = authEpoch;
+    // 중지 버튼 줄: 대상 메시지의 상태 말풍선(실행 중 표시) 아래에 하나만 둔다.
+    function stopLine(message) {
+      const phase = stops.get(message.requestId);
+      const line = el("div", "woni-send-status holicii-stop-line", phase === "sending" ? "중지 요청 중…" : phase === "stopping" ? "중지하는 중…"
+        : phase === "uncertain" ? stopUncertain : "");
+      line.setAttribute("role", "status");
+      if (!phase) line.append(action("중지", () => stopMessage(message.requestId, true), "holicii-stop"));
+      else if (phase === "uncertain") line.append(action("다시 중지", () => stopMessage(message.requestId, false), "holicii-stop"));
+      return line;
+    }
+    async function stopMessage(requestId, ask) {
+      if (!api || stops.get(requestId) === "sending" || stops.get(requestId) === "stopping") return;
+      if (ask && !globalThis.confirm?.(stopConfirm)) return;
+      // 응답은 요청한 메시지(stops)와 그때 열린 대화의 안내 줄에만 반영한다. 그사이 다른 대화로 옮겼으면 안내를 쓰지 않는다.
+      const current = authEpoch, chat = currentId;
+      const tell = (text) => { if (currentId === chat) notice = text; };
+      stops.set(requestId, "sending"); notice = ""; render();
       try {
-        const data = await api("/api/holicii?availability=1");
+        const result = await api(`${base}/stop`, { method: "POST", body: { request_id: requestId } });
         if (current !== authEpoch) return;
-        setAvailable(!!data?.enabled);
-        if (enabled) { pending = savedPending(); refresh(); }
-      } catch (_) { if (current === authEpoch) setAvailable(false); }
-    },
-    // 잠그면 회사 대화와 전송 대기분(sessionStorage)까지 지운다.
-    lock() {
-      authEpoch++; viewEpoch++; clearTimeout(timer); reading = false; again = false;
-      setAvailable(false); closeDrawer(false);
-      if (dialog.open) dialog.close();
-      chats = null; detail = null; currentId = null; listError = detailError = notice = "";
-      savePending(null); pendingState = "uncertain"; sending = false; readSent.clear(); drafts.clear();
-      stops.clear(); resendIds.clear(); clearTimeout(ticker); ticker = 0; elapsedNodes = [];
-      input.value = ""; messages.replaceChildren(); delete messages.dataset.loaded; messagesKey = ""; side.replaceChildren(); sideKey = "";
-      status.textContent = ""; subject.textContent = ""; badge();
-    },
-  };
+        // 이 요청의 네 가지 state가 아니면(본문 유실로 빈 객체 등) 확정이 아니다: 결과 불명으로 같은 request_id만 다시 보낸다.
+        const state = result?.requestId === requestId ? result.state : null;
+        // stopped·stopping은 상세에서 그 글이 끝난 것을 볼 때까지 "중지하는 중"을 유지한다(refresh가 푼다).
+        if (state === "stopping" || state === "stopped") stops.set(requestId, "stopping");
+        else if (state === "not_running" || state === "final") { stops.delete(requestId); tell(stopResult[state]); }
+        else stops.set(requestId, "uncertain");
+      } catch (error) {
+        if (current !== authEpoch) return;
+        // 429·연결 실패·503은 결과 불명: 같은 request_id로만 다시 보낸다. 확정 거절(404 등)은 알리고 버튼을 되살린다.
+        if (refused(error)) { stops.delete(requestId); tell(`중지하지 못했어요. ${describe(error)}`); } else stops.set(requestId, "uncertain");
+      } finally {
+        if (current === authEpoch) { if (dialog.open) render(); refresh(); }
+      }
+    }
+    // 다시 보내기 request_id: SHA-256("holicii-resend:" + 원본 request_id)를 UUID v4 모양으로 자른다(라이언원 앱과 같은 식).
+    // 원본에서 정해지므로 새로고침·반복 클릭·다른 기기에서 보내도 같은 ID가 나가고 홀릭이가 중복으로 거른다.
+    async function resendIdOf(original) {
+      const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`holicii-resend:${original}`)));
+      const h = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+      return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-${(parseInt(h[16], 16) & 3 | 8).toString(16)}${h.slice(17, 20)}-${h.slice(20, 32)}`;
+    }
+    // 계산이 끝난 파생 ID를 돌려준다. 아직이면 계산을 걸고 null(버튼은 계산이 끝난 뒤 그린다). 실패하면 다음 그리기 때 다시 계산한다.
+    function resendIdFor(original) {
+      if (resendIds.has(original)) return resendIds.get(original);
+      resendIds.set(original, null);
+      const current = authEpoch;
+      Promise.resolve().then(() => resendIdOf(original)).then((id) => {
+        if (current !== authEpoch) return;
+        resendIds.set(original, id); if (dialog.open) render();
+      }, () => { if (current === authEpoch) resendIds.delete(original); });
+      return null;
+    }
+    // 앞 작업을 중지해서 보류된 글을 파생 request_id로 다시 보낸다(같은 글, 같은 대화). 보내는 길은 일반 전송과 같다.
+    // 결과가 불명이면 전송 대기분이 같은 ID로만 다시 보낸다.
+    function resendBlocked(message, id) {
+      if (pending || sending) { notice = "이전 업무의 전송 여부를 먼저 확인해 주세요."; render(); return; }
+      if (blockedOffline()) return;
+      if (!currentId || detail?.id !== currentId) return;
+      // resend: 다시 보내기 표시(화면 안에서만 쓰고 보내지 않는다). 거절돼도 초안을 건드리지 않게 한다.
+      savePending({ request_id: id, text: message.text, chat_id: currentId, resend: true });
+      sendPending();
+    }
+    // 답이 없는 메시지의 상태 한 줄. 진행률은 만들지 않고 홀릭이가 보낸 진행 문구만 그대로 쓴다.
+    function stateRow(message) {
+      if (typeof message.reply === "string") return bubble("assistant", message.reply, { time: message.replyAt, markdown: true });
+      if (message.state === "running" && at(message.startedAt)) {
+        const clock = el("span", "holicii-elapsed", elapsed(at(message.startedAt)));
+        clock.started = at(message.startedAt); elapsedNodes.push(clock);
+        const parts = [el("span", "", "작업 중 · "), clock];
+        if (message.progress) parts.push(el("span", "", ` · ${message.progress}`));
+        return bubble("assistant", parts, { state: "working" });
+      }
+      if (message.state === "running") return bubble("assistant", message.progress || "작업하고 있어요", { state: "working" });
+      if (message.state === "queued") return bubble("assistant", "순서를 기다리고 있어요", { state: "waiting" });
+      if (message.state === "unknown" && message.error === "RYAN_APP_STOPPED")
+        return bubble("assistant", "중지됨 — 일부 반영됐을 수 있어요. 결과를 확인해 주세요.", { state: "failed" });
+      if (message.state === "blocked" && message.error === "RYAN_APP_STOPPED") return bubble("assistant", "시작 전에 중지했어요.", { state: "waiting" });
+      if (message.state === "blocked" && message.error === "RYAN_APP_STOPPED_PRIOR") {
+        const row = bubble("assistant", "앞 작업을 중지해서 보내지 않았어요.", { state: "waiting" });
+        // 파생 ID 글이 서버 대화에 있거나 전송 대기 중이면 이미 다시 보낸 것이다(버튼을 숨긴다).
+        // 이전 방식(무작위 ID, 12-01 23:16~23:42 운영)으로 다시 보낸 기록: 원본보다 뒤에 본문이 정확히 같은 글이 있으면 다시 보낸 것으로 본다.
+        const id = resendIdFor(message.requestId), list = detail?.messages || [];
+        const legacy = list.slice(list.indexOf(message) + 1).some((item) => item.text === message.text);
+        if (id && !legacy && pending?.request_id !== id && !list.some((item) => item.requestId === id)) {
+          const line = el("div", "woni-send-status holicii-resend-line");
+          line.append(action("다시 보내기", () => resendBlocked(message, id)));
+          row.append(line);
+        }
+        return row;
+      }
+      if (message.state === "unknown") return bubble("assistant", "결과를 확인하지 못했어요. 다시 실행하지 않았어요.", { state: "failed" });
+      if (message.state === "blocked") return bubble("assistant", `시작하지 못했어요(${message.error || "코드 없음"})`, { state: "failed" });
+      return bubble("assistant", "작업을 마쳤어요.", { state: "waiting" });
+    }
+    function pendingShown() {
+      if (!pending) return false;
+      return pending.chat_id ? pending.chat_id === currentId : currentId === null || currentId === `rchat_${pending.request_id}`;
+    }
+    // 보이는 내용이 같으면 다시 그리지 않는다: 4초 폴링이 텍스트 선택·포커스를 풀거나 상태 줄을 다시 읽히지 않게.
+    let messagesKey = "", shownReply = null;
+    function renderMessages() {
+      const key = JSON.stringify([currentId, currentId && detail?.id === currentId ? detail.messages : null, detailError,
+        pendingShown() && [pending, pendingState, sending], timeLabel(new Date().toISOString()), [...stops], [...resendIds]]);
+      if (key === messagesKey && messages.dataset.loaded) { tick(); return; }
+      messagesKey = key;
+      elapsedNodes = [];
+      const wasAtEnd = atEnd();
+      const nodes = [];
+      const shown = currentId && detail?.id === currentId ? detail.messages : [];
+      // 화면에 실제로 그린 마지막 답(읽음은 이 말풍선이 보일 때만 보낸다).
+      shownReply = null;
+      const target = stopTarget();
+      for (const message of shown) {
+        if (pending?.request_id === message.requestId) continue;
+        const row = stateRow(message);
+        if (message === target) row.append(stopLine(message));
+        nodes.push(bubble("user", message.text, { time: message.at }), row);
+        if (typeof message.reply === "string" && at(message.replyAt) > (shownReply ? at(shownReply.at) : 0))
+          shownReply = { chat: currentId, at: message.replyAt, node: row, readThrough: detail.readThrough };
+      }
+      if (currentId === null && !pending) {
+        const welcome = el("div", "woni-welcome");
+        welcome.append(el("strong", "", "어떤 업무를 맡길까요?"), el("p", "", `이 창에서 시작한 ${name} 대화만 여기에 보여요.`));
+        nodes.push(welcome);
+      } else if (currentId && detail?.id !== currentId) {
+        nodes.push(el("p", "woni-side-note", detailError || "대화를 불러오고 있어요."));
+      }
+      if (pendingShown()) {
+        const outgoing = bubble("user", pending.text);
+        const line = el("div", "woni-send-status", pendingState === "sending" ? "전송 중…" : pendingState === "checking" ? "전달됨 · 확인 중…" : uncertainText);
+        line.setAttribute("role", "status");
+        if (pendingState === "uncertain" && !sending) line.append(action("다시 보내기", sendPending));
+        outgoing.append(line); nodes.push(outgoing);
+      }
+      messages.replaceChildren(...nodes);
+      if (wasAtEnd || !messages.dataset.loaded) messages.scrollTop = messages.scrollHeight;
+      messages.dataset.loaded = "1";
+      tick();
+    }
+    function render() {
+      renderSide();
+      if (banner) {
+        const text = offline ? offlineText : screen !== "ready" ? "화면 잠김 — 화면 작업 불가 · 일반 대화는 할 수 있어요." : "";
+        if (banner.textContent !== text) banner.textContent = text;
+        banner.hidden = !text; banner.dataset.tone = offline ? "offline" : "screen";
+      }
+      if (sendButton) sendButton.disabled = !!(cfg.health && offline);
+      const summary = (chats || []).find((chat) => chat.id === currentId);
+      const name = currentId === null ? "새 업무" : summary?.title || detail?.title || "대화";
+      if (subject.textContent !== name) subject.textContent = name;
+      const line = notice || (currentId && detailError) || "";
+      if (status.textContent !== line) status.textContent = line;
+      chipBox.hidden = currentId !== null;
+      input.placeholder = currentId === null ? "새 업무를 적어 주세요" : "이 업무에 추가 지시";
+      renderMessages();
+    }
+
+    // 화면에 그린 마지막 답 말풍선이 끝까지 보이면 그 답의 시각까지 읽음으로 표시한다(라이언원과 같은 표시).
+    // 아직 그리지 않은 답이나 화면 밖의 답은 읽음으로 보내지 않는다.
+    function atEnd() { return messages.scrollHeight - messages.scrollTop - messages.clientHeight < 80; }
+    // 답 말풍선의 끝이 메시지 영역 안에 보이면 끝까지 읽은 것으로 본다(긴 답은 끝까지 내려야 한다).
+    // 화면 좌표로 비교한다: offsetTop은 머리글이 있는 바깥 상자 기준이라 스크롤 영역과 어긋난다.
+    function replyVisible(node) {
+      const box = messages.getBoundingClientRect?.(), rect = node.getBoundingClientRect?.();
+      if (!box || !rect) return false;
+      return rect.bottom >= box.top && rect.bottom <= box.bottom + 4;
+    }
+    function markRead() {
+      const reply = shownReply;
+      if (!api || !dialog.open || document.hidden || drawerOpen || !reply || reply.chat !== currentId || !replyVisible(reply.node)) return;
+      const id = reply.chat, through = reply.at, last = at(through);
+      if (!last || last <= Math.max(at(reply.readThrough), at(detail?.id === id ? detail.readThrough : ""), readSent.get(id) || 0)) return;
+      readSent.set(id, last);
+      const current = authEpoch;
+      api(`${base}/read`, { method: "POST", body: { chat_id: id, through } }).then((result) => {
+        if (current !== authEpoch || typeof result?.readThrough !== "string") return;
+        for (const chat of chats || []) if (chat.id === id) {
+          chat.readThrough = result.readThrough;
+          if (chat.attention === "unread" && at(chat.lastReplyAt) <= at(result.readThrough)) chat.attention = null;
+        }
+        if (detail?.id === id) detail.readThrough = result.readThrough;
+        badge(); if (dialog.open) renderSide();
+      }).catch(() => { if (readSent.get(id) === last) readSent.delete(id); });  // 다음 확인 때 다시 보낸다
+    }
+
+    function schedule(immediate = false) {
+      clearTimeout(timer);
+      if (!enabled || document.hidden) return;
+      const running = !!pending || (chats || []).some((chat) => ["running", "queued"].includes(chat.state));
+      timer = setTimeout(refresh, immediate ? 0 : dialog.open ? 4000 : running ? 6000 : 30000);
+    }
+    async function readChat(id) { return api(`${base}/chat?id=${encodeURIComponent(id)}`); }
+    async function refresh() {
+      clearTimeout(timer);
+      if (!enabled || !api || document.hidden) return;
+      if (reading) { again = true; return; }
+      reading = true; again = false;
+      const current = authEpoch, viewing = viewEpoch, id = dialog.open ? currentId : null;
+      try {
+        if (cfg.health) await checkHealth(current);
+        try {
+          const list = await api(base);
+          if (current !== authEpoch) return;
+          chats = Array.isArray(list?.chats) ? list.chats : []; listError = "";
+          settleFromList();
+        } catch (error) {
+          if (current === authEpoch) listError = `목록을 불러오지 못했어요. ${describe(error)}`;
+        }
+        if (id) {
+          try {
+            const data = await readChat(id);
+            if (current !== authEpoch) return;
+            settleFromDetail(data);
+            if (viewing === viewEpoch && currentId === id && data?.id === id && Array.isArray(data.messages)) { detail = data; detailError = ""; }
+            // 중지 신호를 보낸 글이 상세에서 끝났으면(비종착이 아니면) "중지하는 중" 상태를 푼다.
+            if (data?.id === id && Array.isArray(data.messages))
+              for (const message of data.messages)
+                if (stops.get(message.requestId) === "stopping" && !["running", "queued"].includes(message.state)) stops.delete(message.requestId);
+          } catch (error) {
+            if (current === authEpoch && viewing === viewEpoch) detailError = `대화를 불러오지 못했어요. ${describe(error)}`;
+          }
+        }
+        // 다른 대화에 보낸 이어 지시가 아직 확인 전이면 그 대화도 읽어 확인한다.
+        // 새 업무는 목록이 실패해도 그 대화(rchat_<request_id>)의 상세로 접수를 확인한다.
+        const target = pending ? pending.chat_id || `rchat_${pending.request_id}` : null;
+        const other = dialog.open && target && target !== id ? target : null;
+        if (other) {
+          try { const data = await readChat(other); if (current === authEpoch) settleFromDetail(data); } catch (_) { /* 다음 확인 때 */ }
+        }
+      } finally {
+        if (current === authEpoch) {
+          reading = false;
+          badge();
+          if (dialog.open) { render(); markRead(); }
+          schedule(again);
+        }
+      }
+    }
+    document.addEventListener("visibilitychange", () => refresh());
+    messages.addEventListener("scroll", () => markRead(), { passive: true });
+
+    function select(id, focus = true) {
+      if (id !== null && !chatPattern.test(id)) return;
+      if (id !== currentId) {
+        if (input.value.trim()) drafts.set(draftKey(currentId), input.value); else drafts.delete(draftKey(currentId));
+        input.value = drafts.get(draftKey(id)) || ""; drafts.delete(draftKey(id));
+        currentId = id; viewEpoch++; detail = null; detailError = ""; delete messages.dataset.loaded;
+      }
+      notice = ""; closeDrawer(false);
+      if (!dialog.open) return;
+      render();
+      if (focus && !touchDevice()) input.focus?.({ preventScroll: true });
+      refresh();
+    }
+    function openPanel() {
+      if (dialog.open) return;
+      pending = pending || savedPending();
+      for (const other of document.querySelectorAll?.(".woni-dialog[open], .gideon-dialog[open]") || []) if (other !== dialog) other.close();
+      dialog.showModal();
+      render();
+      if (!touchDevice()) input.focus?.({ preventScroll: true });
+      refresh();
+    }
+
+    // 900px 이상이면 목록이 왼쪽에 고정되고, 좁으면 ≡로 여는 서랍이다(원이 창과 같은 style.css 규칙).
+    function openDrawer() {
+      drawerOpen = true; dialog.dataset.drawer = "open"; menuButton.setAttribute("aria-expanded", "true");
+      main.inert = true; renderSide();
+      (side.querySelector?.("[aria-current]") || side.querySelector?.("button"))?.focus?.({ preventScroll: true });
+    }
+    function closeDrawer(returnFocus = true) {
+      if (!drawerOpen) return;
+      drawerOpen = false; dialog.dataset.drawer = "closed"; menuButton.setAttribute("aria-expanded", "false");
+      main.inert = false;
+      if (returnFocus) menuButton.focus?.({ preventScroll: true });
+      markRead();
+    }
+    menuButton.addEventListener("click", () => { if (drawerOpen) closeDrawer(); else openDrawer(); });
+    scrim.addEventListener("click", () => closeDrawer());
+    globalThis.matchMedia?.("(min-width: 900px)")?.addEventListener?.("change", (event) => { if (event.matches) closeDrawer(false); });
+    // 목록에서 위·아래 화살표로 항목 사이를 옮긴다.
+    side.addEventListener("keydown", (event) => {
+      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+      const items = [...(side.querySelectorAll?.("button") || [])], index = items.indexOf(document.activeElement);
+      if (index < 0) return;
+      event.preventDefault();
+      items[Math.min(items.length - 1, Math.max(0, index + (event.key === "ArrowDown" ? 1 : -1)))]?.focus?.();
+    });
+
+    open.addEventListener("click", openPanel);
+    $(`${agent}-close`).addEventListener("click", () => dialog.close());
+    dialog.addEventListener("close", () => { closeDrawer(false); viewEpoch++; clearTimeout(ticker); ticker = 0; schedule(); });
+    dialog.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && !event.isComposing && drawerOpen) { event.preventDefault(); closeDrawer(); }
+    });
+    dialog.addEventListener("cancel", (event) => { if (drawerOpen) { event.preventDefault(); closeDrawer(); } });
+    for (const [label, text] of chips) {
+      chipBox.append(action(label, () => {
+        if (!input.value.startsWith(text)) input.value = text + input.value;
+        input.focus?.();
+        input.setSelectionRange?.(input.value.length, input.value.length);
+      }));
+    }
+
+    input.addEventListener("compositionstart", () => { composing = true; });
+    input.addEventListener("compositionend", () => { composing = false; compositionEndedAt = Date.now(); });
+    // 원이 입력창과 같은 규칙: 컴퓨터는 Enter 보내기·Shift+Enter 줄바꿈, 폰은 보내기 버튼. 한글 조합을 끝내는 Enter는 보내지 않는다.
+    if (touchDevice() && $(`${agent}-hint`)) $(`${agent}-hint`).textContent = "보내기 버튼으로 보내요";
+    input.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter") return;
+      const shortcut = event.metaKey || event.ctrlKey;
+      if (!shortcut && (event.shiftKey || event.altKey || touchDevice())) return;
+      if (event.isComposing || composing || event.keyCode === 229) { if (shortcut) event.preventDefault(); return; }
+      event.preventDefault();
+      if (shortcut && Date.now() - compositionEndedAt < 80) return;
+      form.requestSubmit();
+    });
+    // 한 번만 보낸다(csrfRetry:false). 확정 거절이면 문장을 입력창에 돌려놓고, 그 밖의 실패는 전달됐을 수 있어 같은
+    // request_id·같은 본문으로만 다시 보낸다(홀릭이가 같은 요청으로 처리한다).
+    async function sendPending() {
+      if (!pending || sending || !api) return;
+      if (blockedOffline()) return;
+      const request = pending, current = authEpoch;
+      sending = true; pendingState = "sending"; notice = ""; render();
+      try {
+        const { resend, ...body } = request;
+        const result = await api(base, { method: "POST", body, csrfRetry: false });
+        if (current !== authEpoch || pending?.request_id !== request.request_id) return;
+        pendingState = "checking";
+        if (!request.chat_id && currentId === null && !input.value.trim() && chatPattern.test(result?.chatId)) select(result.chatId, false);
+      } catch (error) {
+        if (current !== authEpoch || pending?.request_id !== request.request_id) return;
+        if (refused(error) && request.resend) {
+          // 다시 보내기 거절: 초안은 그대로 두고 안내만 띄운다. 원본 버튼이 다시 보여 같은 파생 ID로 다시 시도할 수 있다.
+          savePending(null);
+          if (request.chat_id === currentId) notice = `다시 보내지 못했어요. ${describe(error)}`;
+        } else if (refused(error)) {
+          savePending(null);
+          // 거절된 글은 보낸 대화의 입력창으로만 돌려준다(다른 대화를 보고 있으면 그 대화 초안에 맡긴다).
+          const join = (text) => (text ? `${request.text}\n${text}` : request.text);
+          if (draftKey(request.chat_id) === draftKey(currentId)) input.value = join(input.value);
+          else drafts.set(draftKey(request.chat_id), join(drafts.get(draftKey(request.chat_id)) || ""));
+          notice = `보내지 못했어요. ${describe(error)}`;
+        } else pendingState = "uncertain";  // 안내는 보낸 말풍선 아래 상태 줄에 둔다
+      } finally {
+        if (current === authEpoch) { sending = false; if (dialog.open) render(); refresh(); }
+      }
+    }
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (composing) return;
+      if (pending || sending) { notice = "이전 업무의 전송 여부를 먼저 확인해 주세요."; render(); return; }
+      const text = input.value;
+      if (!text.trim()) return;
+      if (blockedOffline()) return;
+      if (new TextEncoder().encode(text.trim()).length > maxTextBytes) {
+        notice = "업무 내용이 너무 길어요(한글 약 2,600자까지). 나눠서 보내 주세요."; render(); return;
+      }
+      savePending({ request_id: crypto.randomUUID(), text, ...(currentId ? { chat_id: currentId } : {}) });
+      input.value = "";
+      sendPending();
+    });
+
+    function setAvailable(value) { enabled = value; open.hidden = !enabled; badge(); }
+    window[cfg.global] = {
+      get available() { return enabled; },
+      hasDraft() { return !!input.value.trim() || !!pending || drafts.size > 0; },
+      async check(call) {
+        api = call; const current = authEpoch;
+        try {
+          const data = await api(`${base}?availability=1`);
+          if (current !== authEpoch) return;
+          setAvailable(!!data?.enabled);
+          if (enabled) { pending = savedPending(); refresh(); }
+        } catch (_) { if (current === authEpoch) setAvailable(false); }
+      },
+      // 잠그면 회사 대화와 전송 대기분(sessionStorage)까지 지운다.
+      lock() {
+        authEpoch++; viewEpoch++; clearTimeout(timer); reading = false; again = false;
+        setAvailable(false); closeDrawer(false);
+        if (dialog.open) dialog.close();
+        chats = null; detail = null; currentId = null; listError = detailError = notice = "";
+        savePending(null); pendingState = "uncertain"; sending = false; readSent.clear(); drafts.clear();
+        stops.clear(); resendIds.clear(); clearTimeout(ticker); ticker = 0; elapsedNodes = [];
+        offline = false; screen = "ready"; if (banner) { banner.hidden = true; banner.textContent = ""; }
+        input.value = ""; messages.replaceChildren(); delete messages.dataset.loaded; messagesKey = ""; side.replaceChildren(); sideKey = "";
+        status.textContent = ""; subject.textContent = ""; badge();
+      },
+    };
+  }
+
+  mountAgent({ key: "holicii", name: "홀릭이", base: "/api/holicii", global: "SessionholicHolicii",
+    unavailable: "HOLICII_UNAVAILABLE", unavailableText: "홀릭이에 연결하지 못했어요.",
+    chips: [["외부채널 MD", "외부채널 MD 업무: "], ["이번 주 행사", "이번 주 행사 일정과 진행 상황을 정리해 줘."],
+      ["가격·재고 확인", "가격·재고 확인: "]] });
+  mountAgent({ key: "beuring", name: "뷰링이", base: "/api/beuring", global: "SessionholicBeuring", health: true,
+    unavailable: "BEURING_UNAVAILABLE", unavailableText: "뷰링이 PC에 연결하지 못했어요.",
+    chips: [["아마존 광고 점검", "아마존 광고 성과를 점검해 줘: "], ["브랜드 매출", "이번 주 브랜드별 매출을 정리해 줘."],
+      ["이카운트 조회", "이카운트 조회: "]] });
 })();

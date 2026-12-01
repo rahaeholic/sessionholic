@@ -1,4 +1,5 @@
-"""라이언 전용 홀릭이 진입점: 하던일 /api/holicii* 를 홀릭이 issuer v1(/v1/app/*)로 중계한다.
+"""라이언 전용 에이전트 진입점: 하던일 /api/holicii* 를 홀릭이 issuer v1(/v1/app/*)로, /api/beuring* 를 뷰링이 PC 앱
+프로세스 v1(같은 계약, 라이언 2026-12-02)로 중계한다. 에이전트마다 설정 파일·오류 코드·안내 이름만 다르다.
 
 설정 파일 하나(소유자 본인·0600·링크 아님)에 issuer 주소와 토큰을 둔다. 응답은 알려진 칸만 골라 업스트림과 같은
 모양으로 돌려준다(하던일 웹과 라이언원 앱이 같은 JSON을 쓴다). 업스트림 4xx는 그 상태와 코드를 보존하고, 연결
@@ -30,6 +31,7 @@ STOP_STATES = ("stopping", "stopped", "not_running", "final")  # /v1/app/stop �
 MAX_TEXT_BYTES = 8000  # 업스트림 RYAN_APP_TEXT_TOO_LARGE 기준(앞뒤 공백 제외, UTF-8)
 MAX_RESPONSE = 8 * 1024 * 1024
 UNAVAILABLE = "HOLICII_UNAVAILABLE"
+SCREENS = ("ready", "locked", "unavailable")  # 뷰링이 /v1/health의 screen(화면 작업 가능 여부)
 
 
 class HoliciiError(Exception):
@@ -75,10 +77,10 @@ def clean_summary(row):
     return item
 
 
-def clean_list(result):
+def clean_list(result, unavailable=UNAVAILABLE):
     rows = result.get("chats")
     if not isinstance(rows, list):
-        raise HoliciiError(503, UNAVAILABLE)
+        raise HoliciiError(503, unavailable)
     return {"chats": [clean_summary(row) for row in rows[:200]
                       if isinstance(row, dict) and isinstance(row.get("id"), str) and CHAT_ID.fullmatch(row["id"])]}
 
@@ -99,37 +101,46 @@ def clean_message(row):
     return item
 
 
-def clean_chat(result, chat_id):
+def clean_chat(result, chat_id, unavailable=UNAVAILABLE):
     rows = result.get("messages")
     if result.get("id") != chat_id or not isinstance(rows, list):
-        raise HoliciiError(503, UNAVAILABLE)
+        raise HoliciiError(503, unavailable)
     return {"id": chat_id, "title": text(result.get("title"), 200), "state": state_of(result.get("state")),
             "readThrough": iso(result.get("readThrough")), "attention": attention_of(result.get("attention")),
             "messages": [clean_message(row) for row in rows[:500]
                          if isinstance(row, dict) and isinstance(row.get("requestId"), str) and REQUEST_ID.fullmatch(row["requestId"])]}
 
 
-def clean_sent(result, data):
+def clean_sent(result, data, unavailable=UNAVAILABLE):
     chat, request = result.get("chatId"), result.get("requestId")
     # 접수 결과가 이 요청의 것이 아니면 판단하지 않는다(전송 여부 불명 → 화면이 같은 ID로 다시 확인한다).
     if not isinstance(chat, str) or not CHAT_ID.fullmatch(chat) or request != data["request_id"] or \
             data.get("chat_id") and chat != data["chat_id"]:
-        raise HoliciiError(503, UNAVAILABLE)
+        raise HoliciiError(503, unavailable)
     return {"chatId": chat, "requestId": request, "state": state_of(result.get("state")), "duplicate": result.get("duplicate") is True}
 
 
-def clean_read(result):
+def clean_read(result, unavailable=UNAVAILABLE):
     through = iso(result.get("readThrough"))
     if through is None:
-        raise HoliciiError(503, UNAVAILABLE)
+        raise HoliciiError(503, unavailable)
     return {"readThrough": through}
 
 
-def clean_stopped(result, data):
+def clean_stopped(result, data, unavailable=UNAVAILABLE):
     # 이 요청의 결과가 아니거나 모르는 state면 판단하지 않는다(화면은 결과 불명으로 보고 같은 request_id로만 다시 보낸다).
     if result.get("requestId") != data["request_id"] or result.get("state") not in STOP_STATES:
-        raise HoliciiError(503, UNAVAILABLE)
+        raise HoliciiError(503, unavailable)
     return {"requestId": data["request_id"], "state": result["state"]}
+
+
+def clean_health(result, unavailable=UNAVAILABLE):
+    # ok가 참일 때만 연결된 것으로 본다. 모르는 screen 값은 화면 작업 불가로 읽는다.
+    if result.get("ok") is not True:
+        raise HoliciiError(503, unavailable)
+    version = result.get("version")
+    return {"ok": True, "version": version if isinstance(version, str) and len(version) <= 100 else "",
+            "screen": result.get("screen") if result.get("screen") in SCREENS else "unavailable"}
 
 
 def validate_send(data):
@@ -186,22 +197,25 @@ def valid_url(value):
 
 
 class HoliciiBridge:
-    def __init__(self, config, opener=OPENER):
+    """에이전트 하나의 중계. 기본값은 홀릭이다(기존 동작 그대로). health=True면 /v1/health 조회를 연다."""
+
+    def __init__(self, config, opener=OPENER, name="홀릭이", unavailable=UNAVAILABLE, health=False):
         self.config, self.opener = Path(config), opener
+        self.name, self.unavailable, self.health = name, unavailable, health
 
     def settings(self):
         if not self.config.exists():
             return None
         info = self.config.lstat()
         if not self.config.is_file() or self.config.is_symlink() or info.st_uid != os.getuid() or info.st_mode & 0o077:
-            raise ValueError("홀릭이 연결 설정의 소유권과 권한을 확인해 주세요.")
+            raise ValueError(f"{self.name} 연결 설정의 소유권과 권한을 확인해 주세요.")
         try:
             data = json.loads(self.config.read_text())
         except ValueError:
-            raise ValueError("홀릭이 연결 설정을 확인해 주세요.") from None
+            raise ValueError(f"{self.name} 연결 설정을 확인해 주세요.") from None
         if not isinstance(data, dict) or set(data) != {"url", "token"} or not valid_url(data["url"]) or \
                 not isinstance(data["token"], str) or not TOKEN.fullmatch(data["token"]):
-            raise ValueError("홀릭이 연결 설정을 확인해 주세요.")
+            raise ValueError(f"{self.name} 연결 설정을 확인해 주세요.")
         return data
 
     def enabled(self):
@@ -221,21 +235,26 @@ class HoliciiBridge:
             method, path, body = "POST", "/v1/app/read", validate_read(data)
         elif operation == "stop" and not query:
             method, path, body = "POST", "/v1/app/stop", validate_stop(data)
+        elif operation == "health" and self.health and data is None and not query:
+            method, path, body = "GET", "/v1/health", None
         else:
-            raise ValueError("홀릭이 요청을 다시 확인해 주세요.")
+            raise ValueError(f"{self.name} 요청을 다시 확인해 주세요.")
         settings = self.settings()
         if settings is None:
-            raise ValueError("홀릭이가 연결되지 않았어요.")
+            raise ValueError(f"{self.name}가 연결되지 않았어요.")
         result = self.request(settings, method, path, body)
+        code = self.unavailable
         if operation == "chats":
-            return clean_list(result)
+            return clean_list(result, code)
         if operation == "chat":
-            return clean_chat(result, query["id"])
+            return clean_chat(result, query["id"], code)
         if operation == "send":
-            return clean_sent(result, body)
+            return clean_sent(result, body, code)
         if operation == "stop":
-            return clean_stopped(result, body)
-        return clean_read(result)
+            return clean_stopped(result, body, code)
+        if operation == "health":
+            return clean_health(result, code)
+        return clean_read(result, code)
 
     def request(self, settings, method, path, body):
         headers = {"Authorization": "Bearer " + settings["token"], "Accept": "application/json"}
@@ -258,16 +277,16 @@ class HoliciiBridge:
                 exc.close()
             code = code if isinstance(code, str) and CODE.fullmatch(code) else None
             if 400 <= exc.code < 500 and exc.code != 401:
-                raise HoliciiError(exc.code, code or "HOLICII_REQUEST_REFUSED") from None
-            raise HoliciiError(503, code or UNAVAILABLE) from None
+                raise HoliciiError(exc.code, code or self.unavailable.replace("_UNAVAILABLE", "_REQUEST_REFUSED")) from None
+            raise HoliciiError(503, code or self.unavailable) from None
         except (URLError, OSError, ValueError, http.client.HTTPException):
-            raise HoliciiError(503, UNAVAILABLE) from None
+            raise HoliciiError(503, self.unavailable) from None
         if len(raw) > MAX_RESPONSE:
-            raise HoliciiError(503, UNAVAILABLE)
+            raise HoliciiError(503, self.unavailable)
         try:
             result = json.loads(raw)
         except ValueError:
-            raise HoliciiError(503, UNAVAILABLE) from None
+            raise HoliciiError(503, self.unavailable) from None
         if not isinstance(result, dict):
-            raise HoliciiError(503, UNAVAILABLE)
+            raise HoliciiError(503, self.unavailable)
         return result

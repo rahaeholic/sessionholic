@@ -3918,11 +3918,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_body(code, body, "application/json; charset=utf-8", {"Cache-Control": "no-store", **(extra or {})},
                        compress=True)
 
-    def send_holicii(self, operation, data=None, query=None):
-        """홀릭이 중계: 업스트림 4xx는 그 상태·코드 그대로, 연결 실패는 503(holicii_bridge). 입력 검사 실패는 바깥에서 400."""
+    def send_holicii(self, operation, data=None, query=None, agent="holicii"):
+        """홀릭이·뷰링이 중계: 업스트림 4xx는 그 상태·코드 그대로, 연결 실패는 503(holicii_bridge). 입력 검사 실패는 바깥에서 400."""
         from holicii_bridge import HoliciiError
         try:
-            result = self.server.holicii.call(operation, data, query)
+            result = getattr(self.server, agent).call(operation, data, query)
         except HoliciiError as exc:
             return self.send_json(exc.status, exc.payload)
         return self.send_json(200, scrub_payload(result))
@@ -4368,6 +4368,15 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_holicii("chats", query=query)
                 if url.path == "/api/holicii/chat":
                     return self.send_holicii("chat", query=query)
+                # 뷰링이(BEAULINK PC 앱 프로세스, 라이언 2026-12-02): 홀릭이와 같은 계약에 PC 연결 확인(health)만 더한다.
+                if url.path == "/api/beuring":
+                    if query.get("availability") == "1":
+                        return self.send_json(200, {"enabled": self.server.beuring.enabled()})
+                    return self.send_holicii("chats", query=query, agent="beuring")
+                if url.path == "/api/beuring/chat":
+                    return self.send_holicii("chat", query=query, agent="beuring")
+                if url.path == "/api/beuring/health":
+                    return self.send_holicii("health", query=query, agent="beuring")
                 if url.path == "/api/bot-requests/conversation":
                     # A listed request's conversation, watch-only: a bounded read-only read,
                     # at most two at once. Nothing is sent to, or resumed in, the bot.
@@ -4980,6 +4989,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_holicii("read", data)
             if path == "/api/holicii/stop":
                 return self.send_holicii("stop", data)
+            if path == "/api/beuring":
+                return self.send_holicii("send", data, agent="beuring")
+            if path == "/api/beuring/read":
+                return self.send_holicii("read", data, agent="beuring")
+            if path == "/api/beuring/stop":
+                return self.send_holicii("stop", data, agent="beuring")
             if path == "/api/push/subscribe":
                 return self.send_json(200, self.server.push.subscribe(data))
             if path == "/api/push/unsubscribe":
@@ -5464,6 +5479,7 @@ def make_server(bind, port, board, token, terminals=None, workflow=None, state_d
     server.woni_upload_gate = threading.BoundedSemaphore(2)
     from holicii_bridge import HoliciiBridge
     server.holicii = HoliciiBridge(CONFIG_DIR / "holicii.json")
+    server.beuring = HoliciiBridge(CONFIG_DIR / "beuring.json", name="뷰링이", unavailable="BEURING_UNAVAILABLE", health=True)
     from chat import Chat
     server.chat = Chat(board, server.workflow, state_dir)
     server.chat.boot = (server.boot_id, server.boot_at)

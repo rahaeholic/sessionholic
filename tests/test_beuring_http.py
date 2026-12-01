@@ -1,0 +1,62 @@
+"""/api/beuring* 라우트(라이언 2026-12-02): 홀릭이와 같은 로그인·CSRF·Origin 검사, 뷰링이 브리지로만 간다. 브리지는 가짜다."""
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock
+import test_goals_http
+from holicii_bridge import HoliciiError
+
+setUpModule = test_goals_http.setUpModule
+CHAT = "rchat_3f2c1d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
+REQUEST = "3f2c1d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
+
+
+class BeuringHTTPTest(unittest.TestCase):
+    setUp = test_goals_http.GoalsHTTPTest.setUp
+    tearDown = test_goals_http.GoalsHTTPTest.tearDown
+    request = test_goals_http.GoalsHTTPTest.request
+
+    def fake(self, result=None, side_effect=None):
+        self.httpd.beuring = SimpleNamespace(enabled=Mock(return_value=True), call=Mock(return_value=result, side_effect=side_effect))
+        self.httpd.holicii = SimpleNamespace(enabled=Mock(return_value=False), call=Mock(side_effect=AssertionError("홀릭이로 가면 안 된다")))
+        return self.httpd.beuring
+
+    def test_reads_go_to_the_beuring_bridge_only(self):
+        bridge = self.fake({"chats": [], "id": CHAT, "messages": [], "ok": True, "version": "1", "screen": "locked"})
+        for path in ("/api/beuring", "/api/beuring?availability=1", "/api/beuring/chat?id=" + CHAT, "/api/beuring/health"):
+            self.assertEqual(self.request("GET", path, authenticated=False)[0].status, 401)
+        bridge.call.assert_not_called()
+        self.assertEqual(self.request("GET", "/api/beuring?availability=1", csrf=False)[1], {"enabled": True})
+        self.assertEqual(self.request("GET", "/api/beuring", csrf=False)[0].status, 200)
+        bridge.call.assert_called_with("chats", None, {})
+        self.request("GET", "/api/beuring/chat?id=" + CHAT, csrf=False)
+        bridge.call.assert_called_with("chat", None, {"id": CHAT})
+        self.assertEqual(self.request("GET", "/api/beuring/health", csrf=False)[1]["screen"], "locked")
+        bridge.call.assert_called_with("health", None, {})
+        self.assertEqual(self.request("GET", "/api/beuring/other")[0].status, 404)
+
+    def test_writes_need_login_csrf_and_same_origin(self):
+        body = {"request_id": REQUEST, "text": "합성 업무"}
+        bridge = self.fake({"chatId": CHAT, "requestId": REQUEST, "state": "queued", "duplicate": False})
+        for path in ("/api/beuring", "/api/beuring/read", "/api/beuring/stop"):
+            self.assertEqual(self.request("POST", path, body, authenticated=False)[0].status, 401)
+            self.assertEqual(self.request("POST", path, body, csrf=False)[0].status, 403)
+            self.assertEqual(self.request("POST", path, body, extra={"Origin": "https://example.invalid"})[0].status, 403)
+        bridge.call.assert_not_called()
+        self.assertEqual(self.request("POST", "/api/beuring", body)[1]["chatId"], CHAT)
+        bridge.call.assert_called_with("send", body, None)
+        bridge.call.return_value = {"requestId": REQUEST, "state": "stopped"}
+        self.request("POST", "/api/beuring/stop", {"request_id": REQUEST})
+        bridge.call.assert_called_with("stop", {"request_id": REQUEST}, None)
+        bridge.call.return_value = {"readThrough": "2026-12-02T01:00:00.000Z"}
+        self.request("POST", "/api/beuring/read", {"chat_id": CHAT, "through": "2026-12-02T01:00:00.000Z"})
+        bridge.call.assert_called_with("read", {"chat_id": CHAT, "through": "2026-12-02T01:00:00.000Z"}, None)
+
+    def test_pc_off_is_503_with_the_agent_code(self):
+        self.fake(side_effect=HoliciiError(503, "BEURING_UNAVAILABLE"))
+        for method, path in (("GET", "/api/beuring/health"), ("GET", "/api/beuring")):
+            response, body = self.request(method, path)
+            self.assertEqual((response.status, body), (503, {"error": "BEURING_UNAVAILABLE"}))
+
+
+if __name__ == "__main__":
+    unittest.main()
