@@ -14,7 +14,8 @@
   let mobileNavigation, activityBar;
   let archiveStale = false, archiveRevision = null;
   let pendingState = "uncertain";
-  let rejectedSend = null;
+  let sendRejection = "", restoredDecisionId = null;
+  const rejectedDrafts = new Map();
   let enabled = false, focusId = null;
   // The open message menu stays on its message when the conversation redraws.
   let menuKey = null;
@@ -168,6 +169,13 @@
   function savePending(value) {
     pending = value;
     try { if (value) sessionStorage.setItem(pendingKey, JSON.stringify(value)); else sessionStorage.removeItem(pendingKey); } catch (_) {}
+  }
+  function hasDraft() {
+    return !!input.value || !!attachments.length || uploading || !!pending || !!replyTarget || rejectedDrafts.size > 0;
+  }
+  function restoreRejectedDraft(request) {
+    input.value = request.text;
+    restoredDecisionId = request.replyTo?.decisionVersion ? request.replyTo.id : null;
   }
   function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -597,8 +605,7 @@
     return `다음 확인 ${Number(day.slice(5, 7))}/${Number(day.slice(8, 10))} ${clockLabel(Number(at))}`;
   }
   function replyToDelegated(row, draft) {
-    const rejectedDraft = rejectedSend?.draft;
-    const reuseDraft = rejectedDraft?.replyTo?.decisionVersion && rejectedDraft.replyTo.id === row.id && input.value === rejectedDraft.text;
+    const reuseDraft = restoredDecisionId === row.id;
     if (uploading || pending || replyTarget || (!reuseDraft && (input.value.trim() || attachments.length))) {
       notify("작성 중인 대화를 먼저 정리해 주세요.");
       return;
@@ -821,7 +828,7 @@
       activityBar.hidden = view !== "chat" || !(statusRunning || check);
     }
     const text = pending ? (pendingState === "uncertain" ? "전송 확인이 필요해요." : "메시지를 전달하고 있어요.")
-      : rejectedSend?.message || "";
+      : sendRejection;
     if (status.textContent !== text) status.textContent = text;
   }
   function taskBadge() {
@@ -1682,7 +1689,7 @@
     const allChats = mergedChats(chats), visibleChats = filter ? allChats.filter((chat) => chat.stream === filter.id) : allChats;
     const now = Date.now() / 1000, hasOlder = canLoadOlder(allChats);
     const revision = JSON.stringify([visibleChats, dayNumber(now), filter?.id, streamChatsFor, hasOlder,
-      olderLoading, olderError, highlight, menuKey, pending,
+      olderLoading, olderError, highlight, menuKey, [...rejectedDrafts.keys()], pending,
       pending && [pendingState, sending, attachments, replyTarget,
         allChats.find((chat) => chat.id === pending.replyTo?.id)]]);
     if (!messages.dataset.loaded || messages.chatRevision !== revision) {
@@ -1718,11 +1725,25 @@
       if (found === item.key) for (const node of nodes.slice(first)) if (node.className.startsWith("woni-message ")) node.className += " is-found";
     }
     // An empty chat says what Woni is for and offers the same first ask as the menu.
-    if (!visibleChats.length && !pending && !filter && !olderLoading) {
+    if (!visibleChats.length && !pending && !rejectedDrafts.size && !filter && !olderLoading) {
       const welcome = el("div", "woni-welcome");
       const ask = action("오늘 정리 부탁", () => sendSuggestion(todayAsk));
       welcome.append(el("strong", "", "무엇을 도와드릴까요?"), el("p", "", "하던 일 정리, 할 일 확인, 기록 찾기를 원이에게 맡겨 보세요."), ask);
       nodes.push(welcome);
+    }
+    for (const request of rejectedDrafts.values()) {
+      const outgoing = row("user", request.text);
+      const indicator = el("div", "woni-send-status", "전송되지 않았어요.");
+      indicator.append(action("입력창에 복원", () => {
+        if (input.value || replyTarget || pending || sending || uploading) {
+          notify("작성 중인 대화를 먼저 정리해 주세요.");
+          return;
+        }
+        if (!rejectedDrafts.delete(request.requestId)) return;
+        restoreRejectedDraft(request);
+        redraw(); input.focus?.();
+      }));
+      outgoing.append(indicator); nodes.push(outgoing);
     }
     if (pending) {
       const sentFiles = (pending.attachments || []).map((id) => attachments.find((item) => item.id === id) || { name: "첨부 파일" });
@@ -1736,7 +1757,7 @@
       const message = pendingState === "sending" ? "전송 중…" : pendingState === "checking" ? "전달됨 · 대화 확인 중…" : "전송 여부를 확인하지 못했어요.";
       const indicator = el("div", "woni-send-status", message);
       indicator.setAttribute("role", "status");
-      if (pendingState === "uncertain" && !sending) indicator.append(action("다시 보내기", sendPending));
+      if (pendingState === "uncertain" && !sending) indicator.append(action("다시 보내기", () => sendPending({ retry: true })));
       outgoing.append(indicator); nodes.push(outgoing);
     }
     messages.replaceChildren(...nodes);
@@ -1855,7 +1876,7 @@
   function openPanel(next = "chat", allowNative = true) {
     if (dialog.open) { setView(next); return; }
     pending = savedPending();
-    if (allowNative && !input.value && !attachments.length && !uploading && !pending && !replyTarget && !sending) {
+    if (allowNative && !hasDraft() && !sending) {
       try {
         const host = window.RyanOneHost;
         if ((host?.version === 1 || host?.version === 2) && host.openWoni?.(focusId || "") === true) {
@@ -1936,7 +1957,10 @@
     const files = Array.from(event.clipboardData?.files || []);
     if (files.length) { event.preventDefault(); addFiles(files); }
   });
-  input.addEventListener("input", (event) => services.voice?.typed(input, event));
+  input.addEventListener("input", (event) => {
+    if (!input.value) restoredDecisionId = null;
+    services.voice?.typed(input, event);
+  });
   input.addEventListener("compositionstart", () => { composing = true; });
   input.addEventListener("compositionend", () => { composing = false; compositionEndedAt = Date.now(); });
   // The board's rule (app.js terminal draft): on a computer Enter sends and Shift+Enter keeps a newline; a phone's
@@ -1954,10 +1978,10 @@
     form.requestSubmit();
   });
   mic.addEventListener("click", () => services.voice?.toggle(input, (text) => { if (text) status.textContent = text; }));
-  async function sendPending() {
+  async function sendPending({ retry = false } = {}) {
     if (!pending || sending) return;
     const request = pending, current = authEpoch;
-    rejectedSend = null;
+    sendRejection = "";
     sending = true; pendingState = "sending"; renderAttachments();
     show(latestData || { chats: [], activity: {} });
     try {
@@ -1967,15 +1991,17 @@
       if (current !== authEpoch || pending?.requestId !== request.requestId) return;
       const { status: httpStatus, code, message } = error || {};
       // The shared API supplies a generic message if a response has no server error text.
-      const refused = httpStatus >= 400 && httpStatus < 500 && httpStatus !== 408 && httpStatus !== 409 &&
+      // A refusal of a retry only describes that attempt. The original may already be saved.
+      const refused = !retry && httpStatus >= 400 && httpStatus < 500 && httpStatus !== 408 && httpStatus !== 409 &&
         code !== "csrf_expired" && typeof message === "string" && message.trim() &&
         message !== `요청을 완료하지 못했습니다 (${httpStatus}).`;
       if (!refused) {
         pendingState = "uncertain";
       } else {
         savePending(null);
-        rejectedSend = { message, draft: input.value ? null : request };
-        if (rejectedSend.draft) input.value = request.text;
+        sendRejection = message;
+        if (input.value) rejectedDrafts.set(request.requestId, request);
+        else restoreRejectedDraft(request);
         if (replyTarget && request.replyTo?.id === replyTarget.id && request.replyTo.part === replyTarget.part) {
           replyTarget = null; replyBox.hidden = true;
         }
@@ -1998,7 +2024,7 @@
     const reply = replyTarget ? { id: replyTarget.id, part: replyTarget.part,
       ...(replyTarget.decisionVersion ? { decisionVersion: replyTarget.decisionVersion } : {}) } : null;
     savePending({ text, requestId: crypto.randomUUID(), ...(ids.length ? { attachments: ids } : {}), ...(reply ? { replyTo: reply } : {}) });
-    input.value = ""; replyBox.hidden = true; leaveStream(); renderReplyPicks();
+    input.value = ""; restoredDecisionId = null; replyBox.hidden = true; leaveStream(); renderReplyPicks();
     services.voice?.stop(input);
     const result = sendPending(); messages.scrollTop = messages.scrollHeight;
     await result;
@@ -2012,7 +2038,7 @@
     makeAgentNav,
     get available() { return enabled; },
     openSection(next) { if (enabled) openPanel(["chat", "tasks", "notes"].includes(next) ? next : "chat", false); },
-    hasDraft() { return !!input.value || !!attachments.length || uploading || !!pending || !!replyTarget; },
+    hasDraft,
     async check(call, helpers = {}) {
       api = call; services = helpers; mic.hidden = !services.voice?.supported(); const current = authEpoch;
       try {
@@ -2036,7 +2062,8 @@
       input.value = ""; attachments = []; replyTarget = null; replyBox.hidden = true; replyPicks.replaceChildren(); replyPicks.hidden = true;
       delete replyPicks.dataset.revision; messages.chatRevision = null;
       filter = null; latestData = null; workData = null; resetHistory();
-      pending = null; pendingState = "uncertain"; rejectedSend = null; sending = false; seen = null; unread.clear(); badge();
+      pending = null; pendingState = "uncertain"; sendRejection = ""; restoredDecisionId = null; rejectedDrafts.clear();
+      sending = false; seen = null; unread.clear(); badge();
       readThrough = null; serverRead = 0; readPosting = 0; streamRead = Object.create(null); streamMarks = false; streamPosting = Object.create(null);
       archiveStale = false; renderArchiveFollowup();
       delegatedOpen.clear(); delegatedDetails.clear(); delegatedClosedShown = false; delegatedRevision = null;
