@@ -195,6 +195,29 @@ test('중지 요청이 PC 연결 실패(503)를 받아도 바로 끊김으로 �
   assert.equal(nodes['beuring-input'].value, '이어서 할 일');
 });
 
+test('연결 실패(503) 전에 보낸 health의 늦은 성공 응답은 그 실패를 덮지 않는다', async () => {
+  const log = []; const late = deferred(); let first = true;
+  const call = server({
+    'GET /api/beuring?availability=1': { enabled: true, reachable: true, screen: 'ready' },
+    'GET /api/beuring/health': () => { if (first) { first = false; return healthy; } return late.promise; },
+    'GET /api/beuring': { chats: [] },
+    'POST /api/beuring': () => { throw Object.assign(new Error('BEURING_UNAVAILABLE'), { status: 503 }); },
+  }, log);
+  const { nodes, beuring } = fixture(call);
+  await beuring.check(call); nodes['beuring-open'].click(); await flush();
+  // 연결 확인(health)이 가는 중에 보낸 글이 503으로 끝나고, 그 뒤 health가 200으로 늦게 도착한다.
+  const checking = beuring.check(call); await flush();
+  nodes['beuring-input'].value = '첫 글';
+  nodes['beuring-form'].requestSubmit(); await flush();
+  assert.equal(nodes['beuring-banner'].dataset.tone, 'offline');
+  late.resolve(healthy); await checking; await flush();
+  assert.equal(nodes['beuring-banner'].dataset.tone, 'offline', '늦은 성공이 실패를 덮지 않는다');
+  const before = log.filter((item) => item.method === 'POST').length;
+  nodes['beuring-input'].value = '둘째 글';
+  nodes['beuring-form'].requestSubmit(); await flush();
+  assert.equal(log.filter((item) => item.method === 'POST').length, before, '새 확인 성공 전에는 보내지 않는다');
+});
+
 test('뷰링이 보류 글의 다시 보내기 ID는 홀릭이와 같은 규칙(원본에서 파생)이다', async () => {
   const BLOCKED = '00000000-0000-4000-8000-0000000000c2', DERIVED = 'a1d82883-e9dd-4d8c-8222-ce03008d751d';
   const log = [];

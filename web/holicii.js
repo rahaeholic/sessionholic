@@ -65,13 +65,17 @@
       if (dialog.open) render();  // 목록 응답을 기다리지 않고 배너·버튼에 바로 반영한다
     }
     // 목록·상세·전송이 PC 연결 실패(503)로 끝나도 바로 끊김으로 본다(다음 health 성공 전까지 보내기를 막는다).
+    // 연결 실패를 본 횟수. 실패보다 먼저 보낸 health의 늦은 성공 응답이 그 실패를 덮지 않게 한다.
+    let failures = 0;
     function noteUnavailable(error) {
-      if (cfg.health && Number(error?.status) === 503) setConnection("offline");
+      if (cfg.health && Number(error?.status) === 503) { failures += 1; setConnection("offline"); }
     }
     async function checkHealth(current) {
+      const seen = failures;
       try {
         const data = await api(`${base}/health`);
         if (current !== authEpoch) return;
+        if (data?.ok === true && seen !== failures) return;  // 이 확인을 보낸 뒤 실패가 있었다. 다음 확인이 정한다.
         setConnection(data?.ok === true ? "online" : "offline", typeof data?.screen === "string" ? data.screen : "unavailable");
       } catch (error) {
         if (current === authEpoch && !error?.unauthorized) setConnection("offline");
