@@ -459,7 +459,8 @@ def scrub_payload(value):
     if isinstance(value, list):
         return [scrub_payload(item) for item in value]
     if isinstance(value, dict):
-        return {key: scrub_text(item) if key in ("text", "title", "snippet", "account", "error") and isinstance(item, str)
+        # progress: 에이전트 진행 문구(웹 검색어 원문이 들어갈 수 있다).
+        return {key: scrub_text(item) if key in ("text", "title", "snippet", "account", "error", "progress") and isinstance(item, str)
                 else scrub_payload(item) for key, item in value.items()}
     return value
 

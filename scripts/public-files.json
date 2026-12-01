@@ -217,5 +217,8 @@
   "web/holicii.js",
   "tests/test_holicii_bridge.py",
   "tests/test_holicii_http.py",
-  "tests/test_holicii_frontend.cjs"
+  "tests/test_holicii_frontend.cjs",
+  "tests/test_beuring_bridge.py",
+  "tests/test_beuring_http.py",
+  "tests/test_beuring_frontend.cjs"
 ]

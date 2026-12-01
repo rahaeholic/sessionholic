@@ -96,6 +96,9 @@ class HoliciiBridgeTest(unittest.TestCase):
         self.assertEqual(self.bridge.call("read", {"chat_id": CHAT, "through": "2026-11-30T05:01:00.000Z"}),
                          {"readThrough": "2026-11-30T05:01:00.000Z"})
         self.assertEqual(self.upstream.seen[-1]["body"], {"chat_id": CHAT, "through": "2026-11-30T05:01:00.000Z"})
+        # 답이 아직 없는 대화는 readThrough=null이 정상 응답이다(PC·홀릭이 계약). 503으로 바꾸지 않는다.
+        self.upstream.route("POST", "/v1/app/read", {"readThrough": None})
+        self.assertEqual(self.bridge.call("read", {"chat_id": CHAT, "through": "2026-11-30T05:01:00.000Z"}), {"readThrough": None})
 
     def test_upstream_4xx_keeps_status_and_code_but_401_becomes_503(self):
         body = {"request_id": REQUEST, "chat_id": CHAT, "text": "다른 내용"}

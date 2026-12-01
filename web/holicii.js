@@ -49,21 +49,28 @@
     // 다시 보냈는지는 이 기억이 아니라 서버 대화 목록·전송 대기분으로 판단한다(새로고침·다른 기기에서도 같다).
     const stops = new Map(), resendIds = new Map();
     let ticker = 0, elapsedNodes = [];
-    // PC 연결 확인(cfg.health, 뷰링이): 연결이 끊기면 보내기를 막고(대기열 없음), 화면 잠김은 안내만 한다(대화는 된다).
+    // PC 연결 확인(cfg.health, 뷰링이): 연결이 확인되기 전과 끊긴 동안은 보내기·다시 보내기를 모두 막고(대기열 없음),
+    // 화면 잠김은 안내만 한다(대화는 된다). connection: "checking"(확인 전) · "online" · "offline".
     const banner = cfg.health ? $(`${agent}-banner`) : null, sendButton = $(`${agent}-send`);
-    let offline = false, screen = "ready";
+    let connection = "checking", screen = "ready";
     const offlineText = "PC 연결 안 됨 — 지금은 보낼 수 없어요. PC가 켜지면 다시 보내 주세요.";
+    const checkingText = "PC 연결을 확인하고 있어요…";
     function blockedOffline() {
-      if (!cfg.health || !offline) return false;
-      notice = offlineText; render(); return true;
+      if (!cfg.health || connection === "online") return false;
+      notice = connection === "offline" ? offlineText : checkingText; render(); return true;
+    }
+    function setConnection(value, screenValue = screen) {
+      connection = value; screen = screenValue;
+      if (value === "online" && (notice === offlineText || notice === checkingText)) notice = "";
+      if (dialog.open) render();  // 목록 응답을 기다리지 않고 배너·버튼에 바로 반영한다
     }
     async function checkHealth(current) {
       try {
         const data = await api(`${base}/health`);
         if (current !== authEpoch) return;
-        offline = data?.ok !== true; screen = typeof data?.screen === "string" ? data.screen : "unavailable";
+        setConnection(data?.ok === true ? "online" : "offline", typeof data?.screen === "string" ? data.screen : "unavailable");
       } catch (error) {
-        if (current === authEpoch && !error?.unauthorized) offline = true;
+        if (current === authEpoch && !error?.unauthorized) setConnection("offline");
       }
     }
 
@@ -94,9 +101,10 @@
     }
     // 보드나 홀릭이가 받지 않았다고 확정한 거절(4xx). 연결 실패·503·시간 초과는 전달됐을 수 있다.
     // 429(요청 많음)는 거절이 아니다: 응답이 유실된 앞선 전송이 이미 접수됐을 수 있어 같은 request_id로 다시 확인한다.
+    // 403 csrf_expired도 이번 시도만 거절한 것이다(보드가 처리 전에 막았다). 앞 시도의 접수 여부는 아직 모르므로 같은 ID로 다시 확인한다.
     function refused(error) {
       const code = Number(error?.status);
-      return !error?.unauthorized && code >= 400 && code < 500 && code !== 408 && code !== 429;
+      return !error?.unauthorized && code >= 400 && code < 500 && code !== 408 && code !== 429 && error?.code !== "csrf_expired";
     }
 
     function savedPending() {
@@ -297,7 +305,8 @@
         return bubble("assistant", parts, { state: "working" });
       }
       if (message.state === "running") return bubble("assistant", message.progress || "작업하고 있어요", { state: "working" });
-      if (message.state === "queued") return bubble("assistant", "순서를 기다리고 있어요", { state: "waiting" });
+      // 대기 사유(예: 공용 한도 대기)를 서버가 보내면 그 문구를 쓴다.
+      if (message.state === "queued") return bubble("assistant", message.progress || "순서를 기다리고 있어요", { state: "waiting" });
       if (message.state === "unknown" && message.error === "RYAN_APP_STOPPED")
         return bubble("assistant", "중지됨 — 일부 반영됐을 수 있어요. 결과를 확인해 주세요.", { state: "failed" });
       if (message.state === "blocked" && message.error === "RYAN_APP_STOPPED") return bubble("assistant", "시작 전에 중지했어요.", { state: "waiting" });
@@ -305,8 +314,10 @@
         const row = bubble("assistant", "앞 작업을 중지해서 보내지 않았어요.", { state: "waiting" });
         // 파생 ID 글이 서버 대화에 있거나 전송 대기 중이면 이미 다시 보낸 것이다(버튼을 숨긴다).
         // 이전 방식(무작위 ID, 12-01 23:16~23:42 운영)으로 다시 보낸 기록: 원본보다 뒤에 본문이 정확히 같은 글이 있으면 다시 보낸 것으로 본다.
+        // 같은 중지로 함께 보류된 뒤 글(본문이 같아도)은 다시 보낸 기록이 아니다.
         const id = resendIdFor(message.requestId), list = detail?.messages || [];
-        const legacy = list.slice(list.indexOf(message) + 1).some((item) => item.text === message.text);
+        const held = (item) => item.state === "blocked" && ["RYAN_APP_STOPPED_PRIOR", "RYAN_APP_STOPPED"].includes(item.error);
+        const legacy = list.slice(list.indexOf(message) + 1).some((item) => item.text === message.text && !held(item));
         if (id && !legacy && pending?.request_id !== id && !list.some((item) => item.requestId === id)) {
           const line = el("div", "woni-send-status holicii-resend-line");
           line.append(action("다시 보내기", () => resendBlocked(message, id)));
@@ -366,11 +377,13 @@
     function render() {
       renderSide();
       if (banner) {
-        const text = offline ? offlineText : screen !== "ready" ? "화면 잠김 — 화면 작업 불가 · 일반 대화는 할 수 있어요." : "";
+        const offline = connection === "offline";
+        const text = offline ? offlineText : connection === "checking" ? checkingText
+          : screen !== "ready" ? "화면 잠김 — 화면 작업 불가 · 일반 대화는 할 수 있어요." : "";
         if (banner.textContent !== text) banner.textContent = text;
-        banner.hidden = !text; banner.dataset.tone = offline ? "offline" : "screen";
+        banner.hidden = !text; banner.dataset.tone = offline ? "offline" : connection === "checking" ? "checking" : "screen";
       }
-      if (sendButton) sendButton.disabled = !!(cfg.health && offline);
+      if (sendButton) sendButton.disabled = !!(cfg.health && connection !== "online");
       const summary = (chats || []).find((chat) => chat.id === currentId);
       const name = currentId === null ? "새 업무" : summary?.title || detail?.title || "대화";
       if (subject.textContent !== name) subject.textContent = name;
@@ -541,8 +554,8 @@
       if (shortcut && Date.now() - compositionEndedAt < 80) return;
       form.requestSubmit();
     });
-    // 한 번만 보낸다(csrfRetry:false). 확정 거절이면 문장을 입력창에 돌려놓고, 그 밖의 실패는 전달됐을 수 있어 같은
-    // request_id·같은 본문으로만 다시 보낸다(홀릭이가 같은 요청으로 처리한다).
+    // 확정 거절이면 문장을 입력창에 돌려놓고, 그 밖의 실패는 전달됐을 수 있어 같은 request_id·같은 본문으로만 다시 보낸다
+    // (에이전트가 같은 요청으로 처리한다). 보안 연결 만료(csrf_expired)는 api()가 새 토큰으로 한 번 더 보낸다(같은 ID라 안전하다).
     async function sendPending() {
       if (!pending || sending || !api) return;
       if (blockedOffline()) return;
@@ -550,7 +563,7 @@
       sending = true; pendingState = "sending"; notice = ""; render();
       try {
         const { resend, ...body } = request;
-        const result = await api(base, { method: "POST", body, csrfRetry: false });
+        const result = await api(base, { method: "POST", body });
         if (current !== authEpoch || pending?.request_id !== request.request_id) return;
         pendingState = "checking";
         if (!request.chat_id && currentId === null && !input.value.trim() && chatPattern.test(result?.chatId)) select(result.chatId, false);
@@ -597,6 +610,8 @@
           const data = await api(`${base}?availability=1`);
           if (current !== authEpoch) return;
           setAvailable(!!data?.enabled);
+          // 라이언원과 같은 조회 결과: PC 연결이 이미 끊긴 것으로 확인됐으면 health를 기다리지 않고 막는다.
+          if (cfg.health && data?.reachable === false) setConnection("offline");
           if (enabled) { pending = savedPending(); refresh(); }
         } catch (_) { if (current === authEpoch) setAvailable(false); }
       },
@@ -608,7 +623,7 @@
         chats = null; detail = null; currentId = null; listError = detailError = notice = "";
         savePending(null); pendingState = "uncertain"; sending = false; readSent.clear(); drafts.clear();
         stops.clear(); resendIds.clear(); clearTimeout(ticker); ticker = 0; elapsedNodes = [];
-        offline = false; screen = "ready"; if (banner) { banner.hidden = true; banner.textContent = ""; }
+        connection = "checking"; screen = "ready"; if (banner) { banner.hidden = true; banner.textContent = ""; }
         input.value = ""; messages.replaceChildren(); delete messages.dataset.loaded; messagesKey = ""; side.replaceChildren(); sideKey = "";
         status.textContent = ""; subject.textContent = ""; badge();
       },

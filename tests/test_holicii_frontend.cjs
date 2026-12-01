@@ -116,7 +116,7 @@ test('새 업무는 pending을 먼저 저장하고 한 번만 보내며, 실패�
   const posts = () => log.filter((item) => item.method === 'POST');
   assert.equal(posts().length, 1);
   assert.deepEqual(posts()[0].body, { request_id: REQUEST, text: '이번 행사 들어갈 만해?' });
-  assert.equal(posts()[0].csrfRetry, false);
+  assert.equal(posts()[0].csrfRetry, undefined, '보안 연결 만료는 api()가 새 토큰으로 같은 ID를 한 번 더 보낸다');
   assert.equal(nodes['holicii-input'].value, '');
   assert.ok(texts(nodes['holicii-messages']).includes('보낸 내용이 이미 전달됐을 수 있어요. 결과를 확인한 뒤 필요할 때만 다시 보내요.'));
   assert.equal(app.hasDraft(), true);
@@ -727,4 +727,45 @@ test('실행 중 표시는 startedAt 기준 경과 시간을 1초마다 글자�
   assert.ok(texts(old.nodes['holicii-messages']).includes('쿠팡 가격을 보는 중'));
   assert.ok(!texts(old.nodes['holicii-messages']).some((text) => text.startsWith('작업 중 ·')));
   assert.ok(!old.waiting().includes(1000));
+});
+
+test('응답 유실 뒤 같은 ID 재시도가 CSRF 만료(403 csrf_expired)로 거절돼도 대기분을 지우지 않고 같은 ID로만 다시 보낸다', async () => {
+  let attempts = 0; const log = [];
+  const call = server({ 'GET /api/holicii?availability=1': { enabled: true }, 'GET /api/holicii': { chats: [] },
+    'POST /api/holicii': ({ body }) => {
+      attempts++;
+      if (attempts === 1) throw new Error('응답 유실');  // 접수됐을 수 있다
+      if (attempts === 2) throw Object.assign(new Error('보안 연결을 갱신한 뒤 다시 시도해 주세요.'), { status: 403, code: 'csrf_expired' });
+      return { chatId: CHAT, requestId: body.request_id, state: 'queued', duplicate: true };
+    } }, log);
+  const storage = new Map();
+  const { nodes, app } = fixture(call, { storage });
+  await app.check(call); nodes['holicii-open'].click(); await flush();
+  nodes['holicii-input'].value = '이번 행사 들어갈 만해?';
+  nodes['holicii-form'].requestSubmit(); await flush();
+  const again = () => buttons(nodes['holicii-messages']).find((node) => node.textContent === '다시 보내기');
+  again().click(); await flush();
+  assert.ok(storage.has(PENDING), 'CSRF 만료는 이번 시도만 거절한 것이다: 앞 시도의 접수 여부는 아직 모른다');
+  assert.equal(nodes['holicii-input'].value, '', '초안으로 돌려놓지 않는다(새 ID로 다시 보내지 않게)');
+  again().click(); await flush();
+  const ids = log.filter((item) => item.path === '/api/holicii' && item.method === 'POST').map((item) => item.body.request_id);
+  assert.deepEqual(ids, [REQUEST, REQUEST, REQUEST]);
+});
+
+test('한 번의 중지로 함께 보류된 같은 본문 글 둘은 각각 다시 보내기 버튼이 나온다', async () => {
+  const STOP_C = '00000000-0000-4000-8000-0000000000c3';
+  const messages = [
+    { requestId: STOP_A, text: '첫 지시', at: '2026-12-01T05:00:00.000Z', state: 'unknown', error: 'RYAN_APP_STOPPED' },
+    { requestId: STOP_B, text: '같은 지시', at: '2026-12-01T05:01:00.000Z', state: 'blocked', error: 'RYAN_APP_STOPPED_PRIOR' },
+    { requestId: STOP_C, text: '같은 지시', at: '2026-12-01T05:02:00.000Z', state: 'blocked', error: 'RYAN_APP_STOPPED_PRIOR' }];
+  const { nodes, open } = stopScene(messages);
+  await open(); await flush();
+  assert.equal(buttons(nodes['holicii-messages']).filter((node) => node.textContent === '다시 보내기').length, 2);
+});
+
+test('대기 중 메시지에 서버가 보낸 사유(진행 문구)가 있으면 그 문구를 보여 준다', async () => {
+  const messages = [{ requestId: STOP_A, text: '첫 지시', at: '2026-12-01T05:00:00.000Z', state: 'queued', progress: '공용 ChatGPT 한도를 넘어 기다리는 중이에요' }];
+  const { nodes, open } = stopScene(messages);
+  await open();
+  assert.ok(texts(nodes['holicii-messages']).includes('공용 ChatGPT 한도를 넘어 기다리는 중이에요'));
 });

@@ -121,7 +121,11 @@ def clean_sent(result, data, unavailable=UNAVAILABLE):
 
 
 def clean_read(result, unavailable=UNAVAILABLE):
-    through = iso(result.get("readThrough"))
+    # 답이 아직 없는 대화는 readThrough=null이 정상이다(홀릭이·뷰링이 계약). 그 밖에 시각이 아닌 값만 거부한다.
+    value = result.get("readThrough")
+    if value is None and "readThrough" in result:
+        return {"readThrough": None}
+    through = iso(value)
     if through is None:
         raise HoliciiError(503, unavailable)
     return {"readThrough": through}

@@ -167,3 +167,65 @@ test('뷰링이 보류 글의 다시 보내기 ID는 홀릭이와 같은 규칙(
   button.click(); await flush();
   assert.deepEqual(log.filter((item) => item.method === 'POST').map((item) => item.body), [{ request_id: DERIVED, text: '뒤 작업', chat_id: CHAT }]);
 });
+
+function deferred() { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; }
+const posts = (log) => log.filter((item) => item.method === 'POST');
+
+test('연결 확인 전에는 보내지 않는다(초기 상태도 막는다)', async () => {
+  const log = [], health = deferred();
+  const call = server({ 'GET /api/beuring?availability=1': { enabled: true }, 'GET /api/beuring': { chats: [] },
+    'GET /api/beuring/health': () => health.promise,
+    'POST /api/beuring': { chatId: CHAT, requestId: REQUEST, state: 'queued', duplicate: false } }, log);
+  const { nodes, storage, beuring } = fixture(call);
+  await beuring.check(call); nodes['beuring-open'].click(); await flush();
+  assert.equal(nodes['beuring-send'].disabled, true);
+  nodes['beuring-input'].value = '매출 정리해 줘';
+  nodes['beuring-form'].requestSubmit(); await flush();
+  assert.equal(posts(log).length, 0);
+  assert.equal(storage.has('sessionholic:beuring:pending'), false);
+  assert.equal(nodes['beuring-input'].value, '매출 정리해 줘');
+  health.resolve(healthy); await flush();
+  assert.equal(nodes['beuring-send'].disabled, false);
+  nodes['beuring-form'].requestSubmit(); await flush();
+  assert.equal(posts(log).length, 1);
+});
+
+test('연결 상태 조회의 reachable=false를 바로 반영하고, health 실패는 목록 응답을 기다리지 않고 배너에 나온다', async () => {
+  const log = [], list = deferred();
+  const call = server({ 'GET /api/beuring?availability=1': { enabled: true, reachable: false },
+    'GET /api/beuring': () => list.promise,
+    'GET /api/beuring/health': () => { throw Object.assign(new Error('BEURING_UNAVAILABLE'), { status: 503 }); },
+    'POST /api/beuring': { chatId: CHAT, requestId: REQUEST, state: 'queued', duplicate: false } }, log);
+  const { nodes, beuring } = fixture(call);
+  await beuring.check(call); nodes['beuring-open'].click(); await flush();
+  assert.equal(nodes['beuring-banner'].hidden, false);
+  assert.match(nodes['beuring-banner'].textContent, /^PC 연결 안 됨/);
+  assert.equal(nodes['beuring-send'].disabled, true);
+  nodes['beuring-input'].value = 'x';
+  nodes['beuring-form'].requestSubmit(); await flush();
+  assert.equal(posts(log).length, 0);
+  list.resolve({ chats: [] }); await flush();
+});
+
+test('PC 연결이 끊긴 동안에는 결과 불명 글의 다시 보내기와 보류 글 다시 보내기도 보내지 않는다', async () => {
+  const BLOCKED = '00000000-0000-4000-8000-0000000000c2';
+  const log = [];
+  const storage = new Map([['sessionholic:beuring:pending', JSON.stringify({ request_id: SECOND, text: '결과 모르는 글', chat_id: CHAT })]]);
+  const detail = { id: CHAT, title: 'x', state: 'blocked', readThrough: null, attention: 'blocked', messages: [
+    { requestId: REQUEST, text: '앞 작업', at: '2026-12-02T01:00:00.000Z', state: 'unknown', error: 'RYAN_APP_STOPPED' },
+    { requestId: BLOCKED, text: '뒤 작업', at: '2026-12-02T01:00:01.000Z', state: 'blocked', error: 'RYAN_APP_STOPPED_PRIOR' }] };
+  const call = server({ 'GET /api/beuring?availability=1': { enabled: true, reachable: false },
+    'GET /api/beuring/health': () => { throw Object.assign(new Error('BEURING_UNAVAILABLE'), { status: 503 }); },
+    'GET /api/beuring': { chats: [{ id: CHAT, title: 'x', state: 'blocked', updatedAt: '2026-12-02T01:00:00.000Z', lastReplyAt: null, readThrough: null, attention: 'blocked' }] },
+    [`GET /api/beuring/chat?id=${CHAT}`]: detail,
+    'POST /api/beuring': (options) => ({ chatId: CHAT, requestId: options.body.request_id, state: 'queued', duplicate: false }) }, log);
+  const { nodes, beuring } = fixture(call, { storage });
+  await beuring.check(call); nodes['beuring-open'].click(); await flush();
+  nodes['beuring-side'].children.find((node) => node.dataset.side === CHAT).click(); await flush();
+  const all = (function find(node, out = []) { if (node?.tag === 'button' && node.textContent === '다시 보내기') out.push(node);
+    for (const child of node?.children || []) find(child, out); return out; })(nodes['beuring-messages']);
+  assert.ok(all.length >= 1);
+  for (const button of all) { button.click(); await flush(); }
+  assert.equal(posts(log).length, 0);
+  assert.equal(storage.has('sessionholic:beuring:pending'), true, '결과 불명 글은 같은 ID로 남는다');
+});

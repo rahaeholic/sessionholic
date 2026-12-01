@@ -1,5 +1,6 @@
 """/api/holicii* 라우트: 로그인·CSRF·Origin 검사와 상태 보존. 브리지는 가짜(Mock)로 바꿔 실제 설정·홀릭이를 쓰지 않는다."""
 from types import SimpleNamespace
+import json
 import unittest
 from unittest.mock import Mock
 import test_goals_http
@@ -70,6 +71,18 @@ class HoliciiHTTPTest(unittest.TestCase):
         self.fake({"id": CHAT, "title": secret, "messages": [{"requestId": "r", "text": secret, "reply": "답"}]})
         body = self.request("GET", "/api/holicii/chat?id=" + CHAT)[1]
         self.assertEqual((body["title"], body["messages"][0]["text"], body["messages"][0]["reply"]), ("[redacted]", "[redacted]", "답"))
+
+    def test_progress_is_scrubbed_too(self):
+        # 진행 문구에는 웹 검색어 원문이 들어간다(뷰링이). 목록·상세 모두 가린다.
+        secret = "웹 검색 중: api_key=abcdefgh12345678"
+        self.fake({"id": CHAT, "title": "t", "progress": secret,
+                   "chats": [{"id": CHAT, "title": "t", "progress": secret}],
+                   "messages": [{"requestId": "r", "text": "a", "state": "running", "progress": secret}]})
+        body = self.request("GET", "/api/holicii/chat?id=" + CHAT)[1]
+        self.assertNotIn("abcdefgh12345678", json.dumps(body, ensure_ascii=False))
+        self.assertIn("[redacted]", body["messages"][0]["progress"])
+        body = self.request("GET", "/api/holicii")[1]
+        self.assertNotIn("abcdefgh12345678", json.dumps(body, ensure_ascii=False))
 
 
 if __name__ == "__main__":
