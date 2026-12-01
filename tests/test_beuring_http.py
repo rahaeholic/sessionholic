@@ -25,7 +25,9 @@ class BeuringHTTPTest(unittest.TestCase):
         for path in ("/api/beuring", "/api/beuring?availability=1", "/api/beuring/chat?id=" + CHAT, "/api/beuring/health"):
             self.assertEqual(self.request("GET", path, authenticated=False)[0].status, 401)
         bridge.call.assert_not_called()
-        self.assertEqual(self.request("GET", "/api/beuring?availability=1", csrf=False)[1], {"enabled": True})
+        self.assertEqual(self.request("GET", "/api/beuring?availability=1", csrf=False)[1],
+                         {"enabled": True, "reachable": True, "screen": "locked"})
+        bridge.call.assert_called_with("health", None, {})
         self.assertEqual(self.request("GET", "/api/beuring", csrf=False)[0].status, 200)
         bridge.call.assert_called_with("chats", None, {})
         self.request("GET", "/api/beuring/chat?id=" + CHAT, csrf=False)
@@ -53,6 +55,9 @@ class BeuringHTTPTest(unittest.TestCase):
 
     def test_pc_off_is_503_with_the_agent_code(self):
         self.fake(side_effect=HoliciiError(503, "BEURING_UNAVAILABLE"))
+        # 연결 상태 조회는 PC가 꺼져 있어도 200이다(라이언원이 배너를 띄운다).
+        self.assertEqual(self.request("GET", "/api/beuring?availability=1", csrf=False)[1],
+                         {"enabled": True, "reachable": False})
         for method, path in (("GET", "/api/beuring/health"), ("GET", "/api/beuring")):
             response, body = self.request(method, path)
             self.assertEqual((response.status, body), (503, {"error": "BEURING_UNAVAILABLE"}))

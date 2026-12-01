@@ -4371,7 +4371,16 @@ class Handler(BaseHTTPRequestHandler):
                 # 뷰링이(BEAULINK PC 앱 프로세스, 라이언 2026-12-02): 홀릭이와 같은 계약에 PC 연결 확인(health)만 더한다.
                 if url.path == "/api/beuring":
                     if query.get("availability") == "1":
-                        return self.send_json(200, {"enabled": self.server.beuring.enabled()})
+                        # 라이언원은 이 한 번의 조회로 PC 연결(reachable)과 화면 상태(screen)까지 읽는다.
+                        # PC가 꺼져 있어도 200이다(설정은 있고 연결만 안 된 것: "PC 연결 안 됨" 배너).
+                        body = {"enabled": self.server.beuring.enabled()}
+                        if body["enabled"]:
+                            try:
+                                health = self.server.beuring.call("health", None, {})
+                                body.update(reachable=True, screen=health.get("screen", "unavailable"))
+                            except Exception:
+                                body["reachable"] = False
+                        return self.send_json(200, body)
                     return self.send_holicii("chats", query=query, agent="beuring")
                 if url.path == "/api/beuring/chat":
                     return self.send_holicii("chat", query=query, agent="beuring")
