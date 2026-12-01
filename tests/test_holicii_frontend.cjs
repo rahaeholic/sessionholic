@@ -596,6 +596,46 @@ test('서로 다른 화면(새로고침·다른 기기)에서 다시 보내도 �
   assert.deepEqual(sent, [RESEND_B, RESEND_B]);
 });
 
+test('다시 보내기가 확정 거절되면 초안을 건드리지 않고 안내만 띄우며, 같은 파생 request_id로 다시 시도할 수 있다', async () => {
+  let attempts = 0;
+  const storage = new Map();
+  const { nodes, log, open } = stopScene(stoppedPair(), { 'POST /api/holicii': ({ body }) => {
+    attempts++;
+    if (attempts <= 2) throw Object.assign(new Error('csrf_expired'), { status: 403 });
+    return { chatId: OLD_CHAT, requestId: body.request_id, state: 'queued', duplicate: false };
+  } }, { storage, uuids: [REQUEST, SECOND] });
+  await open();
+  nodes['holicii-input'].value = '쓰던 초안';
+  resendButton(nodes).click(); await flush();
+  assert.equal(nodes['holicii-input'].value, '쓰던 초안', '거절돼도 초안에 원문을 붙이지 않는다');
+  assert.ok(nodes['holicii-status'].textContent.startsWith('다시 보내지 못했어요.'), nodes['holicii-status'].textContent);
+  assert.equal(storage.has(PENDING), false);
+  assert.ok(resendButton(nodes), '원본 버튼이 다시 보인다');
+  resendButton(nodes).click(); await flush();
+  assert.equal(nodes['holicii-input'].value, '쓰던 초안', '반복해도 쌓이지 않는다');
+  resendButton(nodes).click(); await flush();
+  assert.deepEqual(resendPosts(log).map((item) => item.body), Array(3).fill({ request_id: RESEND_B, text: '보류된 지시', chat_id: OLD_CHAT }),
+    '같은 파생 ID·같은 본문, 내부 표시 칸은 보내지 않는다');
+  assert.equal(nodes['holicii-input'].value, '쓰던 초안');
+});
+
+test('이전 방식(무작위 ID)으로 이미 다시 보낸 원본은 뒤에 같은 본문 글이 있으면 버튼을 숨긴다', async () => {
+  const LEGACY = '99999999-8888-4777-8666-555555555555';
+  const later = (text) => ({ requestId: LEGACY, text, at: '2026-12-01T05:03:00.000Z', state: 'completed', reply: '끝', replyAt: '2026-12-01T05:04:00.000Z' });
+  const { nodes, log, open } = stopScene(stoppedPair([later('보류된 지시')]));
+  await open();
+  assert.ok(texts(nodes['holicii-messages']).includes('앞 작업을 중지해서 보내지 않았어요.'));
+  assert.equal(resendButton(nodes), undefined);
+  assert.equal(resendPosts(log).length, 0);
+  // 본문이 다르거나 원본보다 앞에 있는 같은 본문은 다시 보낸 것으로 보지 않는다.
+  for (const messages of [stoppedPair([later('보류된 지시 ')]), [{ ...later('보류된 지시'), at: '2026-12-01T04:00:00.000Z' }, ...stoppedPair()]]) {
+    const scene = stopScene(messages);
+    await scene.open();
+    const row = scene.nodes['holicii-messages'].children.find((node) => texts(node).includes('앞 작업을 중지해서 보내지 않았어요.'));
+    assert.ok(buttons(row).some((node) => node.textContent === '다시 보내기'));
+  }
+});
+
 test('다시 보내기 결과가 불명이면 원본 버튼은 숨기고 같은 파생 request_id로만 다시 보낸다', async () => {
   let attempts = 0;
   const storage = new Map();

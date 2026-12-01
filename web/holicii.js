@@ -261,7 +261,8 @@
   function resendBlocked(message, id) {
     if (pending || sending) { notice = "이전 업무의 전송 여부를 먼저 확인해 주세요."; render(); return; }
     if (!currentId || detail?.id !== currentId) return;
-    savePending({ request_id: id, text: message.text, chat_id: currentId });
+    // resend: 다시 보내기 표시(화면 안에서만 쓰고 보내지 않는다). 거절돼도 초안을 건드리지 않게 한다.
+    savePending({ request_id: id, text: message.text, chat_id: currentId, resend: true });
     sendPending();
   }
   // 답이 없는 메시지의 상태 한 줄. 진행률은 만들지 않고 홀릭이가 보낸 진행 문구만 그대로 쓴다.
@@ -282,8 +283,10 @@
     if (message.state === "blocked" && message.error === "RYAN_APP_STOPPED_PRIOR") {
       const row = bubble("assistant", "앞 작업을 중지해서 보내지 않았어요.", { state: "waiting" });
       // 파생 ID 글이 서버 대화에 있거나 전송 대기 중이면 이미 다시 보낸 것이다(버튼을 숨긴다).
-      const id = resendIdFor(message.requestId);
-      if (id && pending?.request_id !== id && !detail?.messages?.some((item) => item.requestId === id)) {
+      // 이전 방식(무작위 ID, 12-01 23:16~23:42 운영)으로 다시 보낸 기록: 원본보다 뒤에 본문이 정확히 같은 글이 있으면 다시 보낸 것으로 본다.
+      const id = resendIdFor(message.requestId), list = detail?.messages || [];
+      const legacy = list.slice(list.indexOf(message) + 1).some((item) => item.text === message.text);
+      if (id && !legacy && pending?.request_id !== id && !list.some((item) => item.requestId === id)) {
         const line = el("div", "woni-send-status holicii-resend-line");
         line.append(action("다시 보내기", () => resendBlocked(message, id)));
         row.append(line);
@@ -517,13 +520,18 @@
     const request = pending, current = authEpoch;
     sending = true; pendingState = "sending"; notice = ""; render();
     try {
-      const result = await api("/api/holicii", { method: "POST", body: request, csrfRetry: false });
+      const { resend, ...body } = request;
+      const result = await api("/api/holicii", { method: "POST", body, csrfRetry: false });
       if (current !== authEpoch || pending?.request_id !== request.request_id) return;
       pendingState = "checking";
       if (!request.chat_id && currentId === null && !input.value.trim() && chatPattern.test(result?.chatId)) select(result.chatId, false);
     } catch (error) {
       if (current !== authEpoch || pending?.request_id !== request.request_id) return;
-      if (refused(error)) {
+      if (refused(error) && request.resend) {
+        // 다시 보내기 거절: 초안은 그대로 두고 안내만 띄운다. 원본 버튼이 다시 보여 같은 파생 ID로 다시 시도할 수 있다.
+        savePending(null);
+        if (request.chat_id === currentId) notice = `다시 보내지 못했어요. ${describe(error)}`;
+      } else if (refused(error)) {
         savePending(null);
         // 거절된 글은 보낸 대화의 입력창으로만 돌려준다(다른 대화를 보고 있으면 그 대화 초안에 맡긴다).
         const join = (text) => (text ? `${request.text}\n${text}` : request.text);
