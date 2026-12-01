@@ -41,8 +41,10 @@
   const drafts = new Map();
   const draftKey = (id) => id || "new";
   // 중지: 메시지 request_id별 진행 상태("sending" 보내는 중 · "uncertain" 결과 불명 · "stopping" 신호 보냄).
-  // 결과 불명이면 같은 request_id로만 다시 보낸다(중지는 멱등). resent: [다시 보내기]를 누른 보류 메시지(중복 접수 방지).
-  const stops = new Map(), resent = new Set();
+  // 결과 불명이면 같은 request_id로만 다시 보낸다(중지는 멱등).
+  // resendIds: 보류 메시지 request_id → 다시 보내기 request_id(원본에서 정해지는 값의 계산 결과만 기억한다).
+  // 다시 보냈는지는 이 기억이 아니라 서버 대화 목록·전송 대기분으로 판단한다(새로고침·다른 기기에서도 같다).
+  const stops = new Map(), resendIds = new Map();
   let ticker = 0, elapsedNodes = [];
 
   function el(tag, className, text) {
@@ -215,27 +217,51 @@
   async function stopMessage(requestId, ask) {
     if (!api || stops.get(requestId) === "sending" || stops.get(requestId) === "stopping") return;
     if (ask && !globalThis.confirm?.(stopConfirm)) return;
-    const current = authEpoch;
+    // 응답은 요청한 메시지(stops)와 그때 열린 대화의 안내 줄에만 반영한다. 그사이 다른 대화로 옮겼으면 안내를 쓰지 않는다.
+    const current = authEpoch, chat = currentId;
+    const tell = (text) => { if (currentId === chat) notice = text; };
     stops.set(requestId, "sending"); notice = ""; render();
     try {
       const result = await api("/api/holicii/stop", { method: "POST", body: { request_id: requestId } });
       if (current !== authEpoch) return;
-      if (result?.state === "stopping") stops.set(requestId, "stopping");
-      else { stops.delete(requestId); notice = stopResult[result?.state] || ""; }
+      // 이 요청의 네 가지 state가 아니면(본문 유실로 빈 객체 등) 확정이 아니다: 결과 불명으로 같은 request_id만 다시 보낸다.
+      const state = result?.requestId === requestId ? result.state : null;
+      // stopped·stopping은 상세에서 그 글이 끝난 것을 볼 때까지 "중지하는 중"을 유지한다(refresh가 푼다).
+      if (state === "stopping" || state === "stopped") stops.set(requestId, "stopping");
+      else if (state === "not_running" || state === "final") { stops.delete(requestId); tell(stopResult[state]); }
+      else stops.set(requestId, "uncertain");
     } catch (error) {
       if (current !== authEpoch) return;
       // 429·연결 실패·503은 결과 불명: 같은 request_id로만 다시 보낸다. 확정 거절(404 등)은 알리고 버튼을 되살린다.
-      if (refused(error)) { stops.delete(requestId); notice = `중지하지 못했어요. ${describe(error)}`; } else stops.set(requestId, "uncertain");
+      if (refused(error)) { stops.delete(requestId); tell(`중지하지 못했어요. ${describe(error)}`); } else stops.set(requestId, "uncertain");
     } finally {
       if (current === authEpoch) { if (dialog.open) render(); refresh(); }
     }
   }
-  // 앞 작업을 중지해서 보류된 글을 새 request_id로 다시 보낸다(같은 글, 같은 대화). 보내는 길은 일반 전송과 같다.
-  function resendBlocked(message) {
+  // 다시 보내기 request_id: SHA-256("holicii-resend:" + 원본 request_id)를 UUID v4 모양으로 자른다(라이언원 앱과 같은 식).
+  // 원본에서 정해지므로 새로고침·반복 클릭·다른 기기에서 보내도 같은 ID가 나가고 홀릭이가 중복으로 거른다.
+  async function resendIdOf(original) {
+    const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`holicii-resend:${original}`)));
+    const h = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+    return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-${(parseInt(h[16], 16) & 3 | 8).toString(16)}${h.slice(17, 20)}-${h.slice(20, 32)}`;
+  }
+  // 계산이 끝난 파생 ID를 돌려준다. 아직이면 계산을 걸고 null(버튼은 계산이 끝난 뒤 그린다). 실패하면 다음 그리기 때 다시 계산한다.
+  function resendIdFor(original) {
+    if (resendIds.has(original)) return resendIds.get(original);
+    resendIds.set(original, null);
+    const current = authEpoch;
+    Promise.resolve().then(() => resendIdOf(original)).then((id) => {
+      if (current !== authEpoch) return;
+      resendIds.set(original, id); if (dialog.open) render();
+    }, () => { if (current === authEpoch) resendIds.delete(original); });
+    return null;
+  }
+  // 앞 작업을 중지해서 보류된 글을 파생 request_id로 다시 보낸다(같은 글, 같은 대화). 보내는 길은 일반 전송과 같다.
+  // 결과가 불명이면 전송 대기분이 같은 ID로만 다시 보낸다.
+  function resendBlocked(message, id) {
     if (pending || sending) { notice = "이전 업무의 전송 여부를 먼저 확인해 주세요."; render(); return; }
-    if (!currentId || resent.has(message.requestId)) return;
-    resent.add(message.requestId);
-    savePending({ request_id: crypto.randomUUID(), text: message.text, chat_id: currentId });
+    if (!currentId || detail?.id !== currentId) return;
+    savePending({ request_id: id, text: message.text, chat_id: currentId });
     sendPending();
   }
   // 답이 없는 메시지의 상태 한 줄. 진행률은 만들지 않고 홀릭이가 보낸 진행 문구만 그대로 쓴다.
@@ -255,9 +281,11 @@
     if (message.state === "blocked" && message.error === "RYAN_APP_STOPPED") return bubble("assistant", "시작 전에 중지했어요.", { state: "waiting" });
     if (message.state === "blocked" && message.error === "RYAN_APP_STOPPED_PRIOR") {
       const row = bubble("assistant", "앞 작업을 중지해서 보내지 않았어요.", { state: "waiting" });
-      if (!resent.has(message.requestId)) {
+      // 파생 ID 글이 서버 대화에 있거나 전송 대기 중이면 이미 다시 보낸 것이다(버튼을 숨긴다).
+      const id = resendIdFor(message.requestId);
+      if (id && pending?.request_id !== id && !detail?.messages?.some((item) => item.requestId === id)) {
         const line = el("div", "woni-send-status holicii-resend-line");
-        line.append(action("다시 보내기", () => resendBlocked(message)));
+        line.append(action("다시 보내기", () => resendBlocked(message, id)));
         row.append(line);
       }
       return row;
@@ -274,7 +302,7 @@
   let messagesKey = "", shownReply = null;
   function renderMessages() {
     const key = JSON.stringify([currentId, currentId && detail?.id === currentId ? detail.messages : null, detailError,
-      pendingShown() && [pending, pendingState, sending], timeLabel(new Date().toISOString()), [...stops], [...resent]]);
+      pendingShown() && [pending, pendingState, sending], timeLabel(new Date().toISOString()), [...stops], [...resendIds]]);
     if (key === messagesKey && messages.dataset.loaded) { tick(); return; }
     messagesKey = key;
     elapsedNodes = [];
@@ -379,6 +407,10 @@
           if (current !== authEpoch) return;
           settleFromDetail(data);
           if (viewing === viewEpoch && currentId === id && data?.id === id && Array.isArray(data.messages)) { detail = data; detailError = ""; }
+          // 중지 신호를 보낸 글이 상세에서 끝났으면(비종착이 아니면) "중지하는 중" 상태를 푼다.
+          if (data?.id === id && Array.isArray(data.messages))
+            for (const message of data.messages)
+              if (stops.get(message.requestId) === "stopping" && !["running", "queued"].includes(message.state)) stops.delete(message.requestId);
         } catch (error) {
           if (current === authEpoch && viewing === viewEpoch) detailError = `대화를 불러오지 못했어요. ${describe(error)}`;
         }
@@ -537,7 +569,7 @@
       if (dialog.open) dialog.close();
       chats = null; detail = null; currentId = null; listError = detailError = notice = "";
       savePending(null); pendingState = "uncertain"; sending = false; readSent.clear(); drafts.clear();
-      stops.clear(); resent.clear(); clearTimeout(ticker); ticker = 0; elapsedNodes = [];
+      stops.clear(); resendIds.clear(); clearTimeout(ticker); ticker = 0; elapsedNodes = [];
       input.value = ""; messages.replaceChildren(); delete messages.dataset.loaded; messagesKey = ""; side.replaceChildren(); sideKey = "";
       status.textContent = ""; subject.textContent = ""; badge();
     },
