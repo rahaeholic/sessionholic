@@ -10,7 +10,7 @@ const CHAT = `rchat_${REQUEST}`;
 const OLD_CHAT = 'rchat_aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
 const PENDING = 'sessionholic:holicii:pending';
 
-function fixture(call, { storage = new Map(), uuids = [REQUEST, SECOND] } = {}) {
+function fixture(call, { storage = new Map(), uuids = [REQUEST, SECOND], confirm = () => true } = {}) {
   const nodes = {}, timers = new Map(), delays = new Map(); let timerId = 0;
   function element(tag = 'div') {
     return { tag, hidden: false, value: '', textContent: '', dataset: {}, children: [], listeners: {},
@@ -31,12 +31,14 @@ function fixture(call, { storage = new Map(), uuids = [REQUEST, SECOND] } = {}) 
     'holicii-messages', 'holicii-status', 'holicii-subject', 'holicii-form', 'holicii-input', 'holicii-chips', 'holicii-close', 'holicii-hint']) nodes[id] = element();
   nodes['holicii-open'].hidden = true;
   const document = { ...element(), hidden: false, activeElement: null, getElementById: (id) => nodes[id], createElement: element };
-  const context = { document, window: {}, TextEncoder, crypto: { randomUUID: () => uuids.shift() },
+  const context = { document, window: {}, TextEncoder, confirm, crypto: { randomUUID: () => uuids.shift() },
     sessionStorage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: (key) => storage.delete(key) },
     setTimeout: (fn, ms) => { timers.set(++timerId, fn); delays.set(timerId, ms); return timerId; }, clearTimeout: (id) => { timers.delete(id); } };
   vm.runInNewContext(fs.readFileSync('web/holicii.js', 'utf8'), context);
   const waiting = () => [...timers.keys()].map((id) => delays.get(id));
-  return { nodes, storage, app: context.window.SessionholicHolicii, waiting };
+  // 지정한 간격의 타이머 하나를 실행한다(1초 경과 시간 갱신 확인용).
+  const fire = (ms) => { const id = [...timers.keys()].find((key) => delays.get(key) === ms); const fn = timers.get(id); timers.delete(id); fn(); };
+  return { nodes, storage, app: context.window.SessionholicHolicii, waiting, fire };
 }
 const flush = async () => { for (let i = 0; i < 10; i++) await new Promise(setImmediate); };
 function texts(node, out = []) {
@@ -451,4 +453,135 @@ test('응답 유실 뒤 다시 보내기에서 429가 와도 같은 request_id�
   resend(); await flush();
   const ids = log.filter((item) => item.path === '/api/holicii' && item.method === 'POST').map((item) => item.body.request_id);
   assert.deepEqual(ids, [REQUEST, REQUEST, REQUEST]);
+});
+
+// 작업 중지·경과 시간(홀릭이 계약 2026-12-01).
+const STOP_A = '00000000-0000-4000-8000-0000000000c1', STOP_B = '00000000-0000-4000-8000-0000000000c2';
+const ago = (seconds) => new Date(Date.now() - seconds * 1000).toISOString();
+function stopScene(messages, routes = {}, options = {}) {
+  const log = [];
+  const call = server({ 'GET /api/holicii?availability=1': { enabled: true }, 'GET /api/holicii': { chats: [summary(OLD_CHAT, { state: 'running' })] },
+    [`GET /api/holicii/chat?id=${OLD_CHAT}`]: () => ({ id: OLD_CHAT, title: '가격 확인', state: 'running', readThrough: null, attention: null,
+      messages: typeof messages === 'function' ? messages() : messages }), ...routes }, log);
+  const scene = fixture(call, options);
+  return { ...scene, log, call, async open() {
+    await scene.app.check(call); scene.nodes['holicii-open'].click(); await flush();
+    sideButton(scene.nodes, OLD_CHAT).click(); await flush();
+  } };
+}
+const stopButtons = (nodes) => buttons(nodes['holicii-messages']).filter((node) => node.className === 'holicii-stop');
+const stopPosts = (log) => log.filter((item) => item.path === '/api/holicii/stop');
+
+test('중지 버튼은 첫 비종착 메시지(running·queued) 아래에 하나만 나오고 확인 뒤 그 request_id로 보낸다', async () => {
+  // 실행 중 A 뒤에 대기 B가 있으면 대상은 A(계약 12-01 정정: 첫 번째 비종착 메시지). A를 중지하면 B는 서버가 함께 보류한다.
+  let messages = [{ requestId: STOP_A, text: '첫 지시', at: '2026-12-01T05:00:00.000Z', state: 'running', startedAt: ago(5) },
+    { requestId: STOP_B, text: '둘째 지시', at: '2026-12-01T05:01:00.000Z', state: 'queued' }];
+  const asked = [];
+  const { nodes, log, open, app, call } = stopScene(() => messages, {
+    'POST /api/holicii/stop': ({ body }) => ({ requestId: body.request_id, state: 'stopping' }) },
+    { confirm: (text) => { asked.push(text); return asked.length > 1; } });
+  await open();
+  assert.equal(stopButtons(nodes).length, 1);
+  const rows = nodes['holicii-messages'].children;
+  assert.ok(texts(rows[1]).includes('중지'), '실행 중인 첫 메시지의 상태 줄 아래');
+  assert.ok(!texts(rows[3]).includes('중지'));
+  stopButtons(nodes)[0].click(); await flush();
+  assert.deepEqual(asked, ['중지할까요? 진행 중인 작업이 일부 반영됐을 수 있어요.']);
+  assert.equal(stopPosts(log).length, 0, '취소하면 보내지 않는다');
+  stopButtons(nodes)[0].click(); await flush();
+  assert.deepEqual(stopPosts(log).map((item) => item.body), [{ request_id: STOP_A }]);
+  assert.ok(texts(nodes['holicii-messages']).includes('중지하는 중…'));
+  assert.equal(stopButtons(nodes).length, 0, '중지 신호를 보낸 뒤에는 버튼을 다시 띄우지 않는다');
+  messages = [{ ...messages[0], state: 'unknown', error: 'RYAN_APP_STOPPED' }, { ...messages[1], state: 'blocked', error: 'RYAN_APP_STOPPED_PRIOR' }];
+  await app.check(call); await flush();
+  assert.ok(texts(nodes['holicii-messages']).includes('중지됨 — 일부 반영됐을 수 있어요. 결과를 확인해 주세요.'));
+  assert.ok(texts(nodes['holicii-messages']).includes('앞 작업을 중지해서 보내지 않았어요.'));
+  assert.equal(stopButtons(nodes).length, 0, '끝난 대화에는 버튼이 없다');
+  // 대기 글만 남아 있으면 그 글이 대상이다(blocked + RYAN_APP_STOPPED 문구).
+  messages = [{ ...messages[0], state: 'completed', reply: '끝', replyAt: '2026-12-01T05:02:00.000Z' }, { ...messages[1], state: 'queued', error: undefined }];
+  await app.check(call); await flush();
+  assert.ok(texts(nodes['holicii-messages'].children[3]).includes('중지'));
+  messages = [messages[0], { ...messages[1], state: 'blocked', error: 'RYAN_APP_STOPPED' }];
+  await app.check(call); await flush();
+  assert.ok(texts(nodes['holicii-messages']).includes('시작 전에 중지했어요.'));
+  assert.equal(stopButtons(nodes).length, 0);
+});
+
+test('중지 응답이 429·연결 오류면 결과 불명으로 같은 request_id만 다시 보내고, 확정 거절은 알린다', async () => {
+  let attempts = 0;
+  const messages = [{ requestId: STOP_A, text: '첫 지시', at: '2026-12-01T05:00:00.000Z', state: 'running' }];
+  const { nodes, log, open } = stopScene(messages, { 'POST /api/holicii/stop': ({ body }) => {
+    attempts++;
+    if (attempts === 1) throw Object.assign(new Error('RATE_LIMIT'), { status: 429 });
+    if (attempts === 2) throw new Error('응답 유실');
+    if (attempts === 3) throw Object.assign(new Error('RYAN_APP_MESSAGE_NOT_FOUND'), { status: 404 });
+    return { requestId: body.request_id, state: 'stopping' };
+  } });
+  await open();
+  stopButtons(nodes)[0].click(); await flush();
+  assert.ok(texts(nodes['holicii-messages']).includes('중지 요청이 전달됐는지 확인하지 못했어요.'));
+  const retry = () => buttons(nodes['holicii-messages']).find((node) => node.textContent === '다시 중지');
+  retry().click(); await flush();
+  retry().click(); await flush();
+  assert.equal(nodes['holicii-status'].textContent, '중지하지 못했어요. 메시지를 찾지 못했어요.');
+  stopButtons(nodes)[0].click(); await flush();
+  assert.deepEqual(stopPosts(log).map((item) => item.body.request_id), [STOP_A, STOP_A, STOP_A, STOP_A]);
+  assert.ok(texts(nodes['holicii-messages']).includes('중지하는 중…'));
+  assert.equal(stopButtons(nodes).length, 0);
+});
+
+test('중지 결과가 not_running·final이면 그 사실을 알린다', async () => {
+  for (const [state, line] of [['not_running', '지금은 끊을 수 있는 실행이 없어요. 결과를 확인하고 있어요.'], ['final', '이미 끝난 작업이에요.']]) {
+    const messages = [{ requestId: STOP_A, text: '첫 지시', at: '2026-12-01T05:00:00.000Z', state: 'running' }];
+    const { nodes, open } = stopScene(messages, { 'POST /api/holicii/stop': ({ body }) => ({ requestId: body.request_id, state }) });
+    await open();
+    stopButtons(nodes)[0].click(); await flush();
+    assert.equal(nodes['holicii-status'].textContent, line);
+  }
+});
+
+test('중지된 차례는 계약 문구로 보이고, 앞 작업 중지로 보류된 글은 새 request_id로 한 번만 다시 보낸다', async () => {
+  let messages = [
+    { requestId: STOP_A, text: '첫 지시', at: '2026-12-01T05:00:00.000Z', state: 'unknown', error: 'RYAN_APP_STOPPED' },
+    { requestId: STOP_B, text: '보류된 지시', at: '2026-12-01T05:01:00.000Z', state: 'blocked', error: 'RYAN_APP_STOPPED_PRIOR' }];
+  const { nodes, log, open, app, call } = stopScene(() => messages, {
+    'POST /api/holicii': ({ body }) => ({ chatId: OLD_CHAT, requestId: body.request_id, state: 'queued', duplicate: false }) }, { uuids: [REQUEST] });
+  await open();
+  const shown = texts(nodes['holicii-messages']);
+  assert.ok(shown.includes('중지됨 — 일부 반영됐을 수 있어요. 결과를 확인해 주세요.'));
+  assert.ok(shown.includes('앞 작업을 중지해서 보내지 않았어요.'));
+  assert.equal(stopButtons(nodes).length, 0);
+  nodes['holicii-input'].value = '쓰던 초안';
+  const resend = () => buttons(nodes['holicii-messages'].children[3]).find((node) => node.textContent === '다시 보내기');
+  resend().click(); await flush();
+  const sent = log.filter((item) => item.path === '/api/holicii' && item.method === 'POST');
+  assert.deepEqual(sent.map((item) => item.body), [{ request_id: REQUEST, text: '보류된 지시', chat_id: OLD_CHAT }]);
+  assert.notEqual(REQUEST, STOP_B);
+  assert.equal(nodes['holicii-input'].value, '쓰던 초안', '입력 중인 초안은 건드리지 않는다');
+  messages = [...messages, { requestId: REQUEST, text: '보류된 지시', at: '2026-12-01T05:03:00.000Z', state: 'queued' }];
+  await app.check(call); await flush();
+  assert.equal(resend(), undefined, '다시 보낸 보류 글에는 버튼을 다시 띄우지 않는다');
+});
+
+test('실행 중 표시는 startedAt 기준 경과 시간을 1초마다 글자만 바꾸고, startedAt이 없으면 생략한다', async () => {
+  const messages = [{ requestId: STOP_A, text: '첫 지시', at: '2026-12-01T05:00:00.000Z', state: 'running', progress: '쿠팡 가격을 보는 중', startedAt: ago(192) }];
+  const { nodes, open, waiting, fire } = stopScene(messages);
+  await open();
+  const row = nodes['holicii-messages'].children[1];
+  assert.equal(texts(row.children[1]).join(''), '작업 중 · 3분 12초 · 쿠팡 가격을 보는 중');
+  assert.deepEqual(waiting().sort(), [1000, 4000], '서버 조회 4초는 그대로, 화면 갱신만 1초');
+  const before = nodes['holicii-messages'].children;
+  const node = row.children[1].children[1];
+  node.started = Date.now() - 253000;  // 시간이 흐른 것으로 두고 같은 노드의 글자가 바뀌는지 본다
+  fire(1000);
+  assert.equal(node.textContent, '4분 13초');
+  assert.equal(nodes['holicii-messages'].children, before, '말풍선을 다시 만들지 않는다');
+  nodes['holicii-dialog'].close();
+  assert.ok(!waiting().includes(1000), '창을 닫으면 1초 갱신을 멈춘다');
+  // 구버전 서버: startedAt 없음 → 기존 진행 문구만.
+  const old = stopScene([{ requestId: STOP_A, text: '첫 지시', at: '2026-12-01T05:00:00.000Z', state: 'running', progress: '쿠팡 가격을 보는 중' }]);
+  await old.open();
+  assert.ok(texts(old.nodes['holicii-messages']).includes('쿠팡 가격을 보는 중'));
+  assert.ok(!texts(old.nodes['holicii-messages']).some((text) => text.startsWith('작업 중 ·')));
+  assert.ok(!old.waiting().includes(1000));
 });

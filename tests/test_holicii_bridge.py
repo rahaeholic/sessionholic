@@ -170,6 +170,52 @@ class HoliciiBridgeTest(unittest.TestCase):
         self.assertLessEqual(len(("가" * 2666).encode()), holicii_bridge.MAX_TEXT_BYTES)
         self.assertEqual(self.bridge.call("send", {"request_id": REQUEST, "text": "가" * 2666})["chatId"], CHAT)
 
+    def test_stop_forwards_request_id_and_keeps_the_contract_states(self):
+        for state in ("stopping", "stopped", "not_running", "final"):
+            self.upstream.route("POST", "/v1/app/stop", {"requestId": REQUEST, "state": state, "extra": 1})
+            self.assertEqual(self.bridge.call("stop", {"request_id": REQUEST}), {"requestId": REQUEST, "state": state})
+            self.assertEqual(self.upstream.seen[-1]["body"], {"request_id": REQUEST})
+            self.assertEqual(self.upstream.seen[-1]["auth"], "Bearer test-token_1")
+        # 없는 메시지(404)·형식 오류(400)·요청 많음(429)은 상태와 코드를 그대로 전달한다.
+        for status, code in ((404, "RYAN_APP_MESSAGE_NOT_FOUND"), (400, "RYAN_APP_REQUEST_INVALID"), (429, "RATE_LIMIT")):
+            self.upstream.route("POST", "/v1/app/stop", {"error": code}, status)
+            with self.assertRaises(HoliciiError) as caught:
+                self.bridge.call("stop", {"request_id": REQUEST})
+            self.assertEqual((caught.exception.status, caught.exception.payload), (status, {"error": code}))
+        # 401·5xx·다른 요청의 결과·모르는 state·연결 실패는 503이다.
+        for value, status in (({"error": "AUTH_REQUIRED"}, 401), ({"error": "INTERNAL_ERROR"}, 500),
+                              ({"requestId": OTHER, "state": "stopping"}, 200), ({"requestId": REQUEST, "state": "cancelled"}, 200),
+                              ({"requestId": REQUEST}, 200)):
+            self.upstream.route("POST", "/v1/app/stop", value, status)
+            with self.assertRaises(HoliciiError) as caught:
+                self.bridge.call("stop", {"request_id": REQUEST})
+            self.assertEqual(caught.exception.status, 503, value)
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0)); port = probe.getsockname()[1]
+        self.write_config({"url": "http://127.0.0.1:%d" % port, "token": "test-token_1"})
+        with self.assertRaises(HoliciiError) as caught:
+            self.bridge.call("stop", {"request_id": REQUEST})
+        self.assertEqual(caught.exception.payload, {"error": "HOLICII_UNAVAILABLE"})
+
+    def test_invalid_stop_requests_are_refused_before_any_upstream_call(self):
+        for data, query in (({}, None), ({"request_id": "x"}, None), ({"request_id": REQUEST.upper()}, None),
+                            ({"request_id": REQUEST, "chat_id": CHAT}, None), (None, None), ({"request_id": REQUEST}, {"x": "1"})):
+            with self.assertRaises(ValueError, msg=data):
+                self.bridge.call("stop", data, query)
+        self.assertEqual(self.upstream.seen, [])
+
+    def test_started_at_is_kept_only_for_running_messages(self):
+        started = "2026-12-01T05:00:00.000Z"
+        rows = [{"requestId": REQUEST, "text": "a", "at": started, "state": "running", "startedAt": started},
+                {"requestId": OTHER, "text": "b", "at": started, "state": "queued", "startedAt": started},
+                {"requestId": "aaaaaaaa-bbbb-4ccc-8ddd-000000000001", "text": "c", "at": started, "state": "running", "startedAt": "어제"},
+                {"requestId": "aaaaaaaa-bbbb-4ccc-8ddd-000000000002", "text": "d", "at": started, "state": "unknown",
+                 "error": "RYAN_APP_STOPPED", "startedAt": started}]
+        self.upstream.route("GET", "/v1/app/chats/" + CHAT, {"id": CHAT, "title": "t", "state": "running", "messages": rows})
+        messages = self.bridge.call("chat", query={"id": CHAT})["messages"]
+        self.assertEqual([item.get("startedAt") for item in messages], [started, None, None, None])
+        self.assertEqual(messages[3]["error"], "RYAN_APP_STOPPED")
+
     def test_config_file_is_owner_only_regular_and_well_formed(self):
         self.assertTrue(self.bridge.enabled())
         missing = HoliciiBridge(Path(self.temp.name) / "none.json")

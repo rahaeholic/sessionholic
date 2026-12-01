@@ -26,6 +26,7 @@ CODE = re.compile(r"[A-Z][A-Z0-9_]{1,100}\Z")
 ISO = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z\Z")
 STATES = ("queued", "running", "completed", "unknown", "blocked")
 ATTENTION = ("unknown", "blocked", "unread")
+STOP_STATES = ("stopping", "stopped", "not_running", "final")  # /v1/app/stop 응답 state(계약의 네 값)
 MAX_TEXT_BYTES = 8000  # 업스트림 RYAN_APP_TEXT_TOO_LARGE 기준(앞뒤 공백 제외, UTF-8)
 MAX_RESPONSE = 8 * 1024 * 1024
 UNAVAILABLE = "HOLICII_UNAVAILABLE"
@@ -87,6 +88,9 @@ def clean_message(row):
             "state": state_of(row.get("state"))}
     if isinstance(row.get("progress"), str) and row["progress"].strip():
         item["progress"] = row["progress"][:1200]
+    # 실행 중일 때만 처음 시작한 시각을 넣는다(경과 시간 표시용). 구버전 issuer는 보내지 않는다.
+    if item["state"] == "running" and iso(row.get("startedAt")):
+        item["startedAt"] = row["startedAt"]
     if isinstance(row.get("reply"), str):
         item["reply"] = row["reply"][:400000]
         item["replyAt"] = iso(row.get("replyAt"))
@@ -121,6 +125,13 @@ def clean_read(result):
     return {"readThrough": through}
 
 
+def clean_stopped(result, data):
+    # 이 요청의 결과가 아니거나 모르는 state면 판단하지 않는다(화면은 결과 불명으로 보고 같은 request_id로만 다시 보낸다).
+    if result.get("requestId") != data["request_id"] or result.get("state") not in STOP_STATES:
+        raise HoliciiError(503, UNAVAILABLE)
+    return {"requestId": data["request_id"], "state": result["state"]}
+
+
 def validate_send(data):
     if not isinstance(data, dict) or not {"request_id", "text"} <= set(data) or set(data) - {"request_id", "chat_id", "text"}:
         raise ValueError("업무 내용과 요청 ID를 확인해 주세요.")
@@ -144,6 +155,14 @@ def validate_read(data):
         raise ValueError("대화를 다시 선택해 주세요.")
     if iso(data["through"]) is None:
         raise ValueError("읽은 시각을 확인해 주세요.")
+    return dict(data)
+
+
+def validate_stop(data):
+    if not isinstance(data, dict) or set(data) != {"request_id"}:
+        raise ValueError("중지 요청을 확인해 주세요.")
+    if not isinstance(data["request_id"], str) or not REQUEST_ID.fullmatch(data["request_id"]):
+        raise ValueError("요청 ID를 확인해 주세요.")
     return dict(data)
 
 
@@ -200,6 +219,8 @@ class HoliciiBridge:
             method, path, body = "POST", "/v1/app/messages", validate_send(data)
         elif operation == "read" and not query:
             method, path, body = "POST", "/v1/app/read", validate_read(data)
+        elif operation == "stop" and not query:
+            method, path, body = "POST", "/v1/app/stop", validate_stop(data)
         else:
             raise ValueError("홀릭이 요청을 다시 확인해 주세요.")
         settings = self.settings()
@@ -212,6 +233,8 @@ class HoliciiBridge:
             return clean_chat(result, query["id"])
         if operation == "send":
             return clean_sent(result, body)
+        if operation == "stop":
+            return clean_stopped(result, body)
         return clean_read(result)
 
     def request(self, settings, method, path, body):

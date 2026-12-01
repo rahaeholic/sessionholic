@@ -4978,6 +4978,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_holicii("send", data)
             if path == "/api/holicii/read":
                 return self.send_holicii("read", data)
+            if path == "/api/holicii/stop":
+                return self.send_holicii("stop", data)
             if path == "/api/push/subscribe":
                 return self.send_json(200, self.server.push.subscribe(data))
             if path == "/api/push/unsubscribe":
