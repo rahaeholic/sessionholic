@@ -167,6 +167,34 @@ test('health가 정상이어도 목록 조회가 PC 연결 실패(503)면 바로
   assert.equal(nodes['beuring-banner'].dataset.tone, 'offline');
 });
 
+test('중지 요청이 PC 연결 실패(503)를 받아도 바로 끊김으로 보고 이어 쓰기를 보내지 않는다(모든 호출 공통)', async () => {
+  const log = []; let pcUp = true;
+  const call = server({
+    'GET /api/beuring?availability=1': { enabled: true, reachable: true, screen: 'ready' },
+    // PC가 꺼진 뒤의 health는 아직 응답하지 않았다(다음 확인 전).
+    'GET /api/beuring/health': () => (pcUp ? healthy : new Promise(() => {})),
+    'GET /api/beuring': { chats: [{ id: CHAT, title: 'x', state: 'running', updatedAt: '2026-12-02T01:00:00.000Z', lastReplyAt: null, readThrough: null, attention: null }] },
+    [`GET /api/beuring/chat?id=${CHAT}`]: { id: CHAT, title: 'x', state: 'running', readThrough: null, attention: null, messages: [
+      { requestId: REQUEST, text: '긴 작업', at: '2026-12-02T01:00:00.000Z', state: 'running', startedAt: '2026-12-02T01:00:00.000Z' }] },
+    'POST /api/beuring/stop': () => { throw Object.assign(new Error('BEURING_UNAVAILABLE'), { status: 503 }); },
+    'POST /api/beuring': { chatId: CHAT, requestId: SECOND, state: 'queued', duplicate: false },
+  }, log);
+  const { nodes, storage, beuring } = fixture(call);
+  await beuring.check(call); nodes['beuring-open'].click(); await flush();
+  nodes['beuring-side'].children.find((node) => node.dataset.side === CHAT).click(); await flush();
+  const stop = (function find(node) { if (node?.tag === 'button' && node.className === 'holicii-stop') return node;
+    for (const child of node?.children || []) { const hit = find(child); if (hit) return hit; } return null; })(nodes['beuring-messages']);
+  assert.ok(stop, '중지 버튼');
+  pcUp = false;
+  stop.click(); await flush();
+  assert.equal(nodes['beuring-banner'].dataset.tone, 'offline');
+  nodes['beuring-input'].value = '이어서 할 일';
+  nodes['beuring-form'].requestSubmit(); await flush();
+  assert.equal(log.filter((item) => item.method === 'POST' && item.path === '/api/beuring').length, 0);
+  assert.equal(storage.has('sessionholic:beuring:pending'), false);
+  assert.equal(nodes['beuring-input'].value, '이어서 할 일');
+});
+
 test('뷰링이 보류 글의 다시 보내기 ID는 홀릭이와 같은 규칙(원본에서 파생)이다', async () => {
   const BLOCKED = '00000000-0000-4000-8000-0000000000c2', DERIVED = 'a1d82883-e9dd-4d8c-8222-ce03008d751d';
   const log = [];

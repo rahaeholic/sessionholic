@@ -613,7 +613,10 @@
       get available() { return enabled; },
       hasDraft() { return !!input.value.trim() || !!pending || drafts.size > 0; },
       async check(call) {
-        api = call; const current = authEpoch;
+        // 뷰링이: 어떤 호출(목록·상세·전송·중지·읽음·접수 확인)이든 PC 연결 실패(503)를 받으면 바로 끊김으로 본다.
+        // 호출 지점마다 따로 처리하지 않아 새 경로가 생겨도 빠지지 않는다.
+        api = cfg.health ? (...args) => call(...args).catch((error) => { noteUnavailable(error); throw error; }) : call;
+        const current = authEpoch;
         try {
           const data = await api(`${base}?availability=1`);
           if (current !== authEpoch) return;
