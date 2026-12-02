@@ -174,7 +174,7 @@
   }
   function finishPendingReply({ replyTo }) {
     if (!replyTo || replyTarget?.id !== replyTo.id || replyTarget.part !== replyTo.part) return;
-    if (!keepReplyAfterPending) replyTarget = null;
+    if (!keepReplyAfterPending || (!input.value && !attachments.length)) replyTarget = null;
     replyBox.hidden = !replyTarget;
   }
   function hasDraft() {
@@ -1980,7 +1980,11 @@
     if (files.length) { event.preventDefault(); addFiles(files); }
   });
   input.addEventListener("input", (event) => {
-    if (!input.value) restoredDecisionId = null;
+    if (!input.value) {
+      restoredDecisionId = null;
+      // Clearing the whole draft detaches text entered before the pending suggestion finishes.
+      if (!attachments.length) keepReplyAfterPending = false;
+    }
     services.voice?.typed(input, event);
   });
   input.addEventListener("compositionstart", () => { composing = true; });

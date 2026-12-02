@@ -754,6 +754,90 @@ for (const { part, outcome, manual, recommendation } of separateReplyCases) {
   });
 }
 
+const clearedReplyCases = [
+  { label: '일반 답글 삭제 뒤 빠른 답장 성공' },
+  { label: '결정 답글 삭제와 새 입력 뒤 빠른 답장 성공', decision: true, newTextWhilePending: true },
+  { label: '일반 답글 삭제 뒤 빠른 답장 거절', refused: true },
+  { label: '일반 답글 삭제와 새 입력 뒤 빠른 답장 거절', refused: true, newTextWhilePending: true },
+  { label: '글만 삭제해 첨부가 남아 있을 때 빠른 답장 성공', withFile: true },
+];
+for (const { label, decision, newTextWhilePending, refused, withFile } of clearedReplyCases) {
+  test(`빠른 답장 응답 전 초안 편집 · ${label}`, async () => {
+    const draft = '원래 쓴 답글', quickText = '빠른 답장 문구', nextDraft = '새로운 질문';
+    const sent = [], chats = [{ id: 'chat-one', text: '이전 질문', answer: '이전 답변', status: 'complete' }];
+    let nextId = 0, version = 3, finishQuick;
+    const call = async (url, options) => {
+      if (url.includes('availability')) return { enabled: true };
+      if (url === '/api/woni' && options?.method === 'POST') {
+        const request = JSON.parse(JSON.stringify(options.body));
+        sent.push(request);
+        if (sent.length === 1) {
+          version = 4;
+          throw Object.assign(Error('메시지를 받지 못했어요.'), { status: 400 });
+        }
+        if (sent.length === 2) {
+          await new Promise((resolve, reject) => {
+            finishQuick = () => refused ? reject(Object.assign(Error('빠른 답장을 받지 못했어요.'), { status: 400 })) : resolve();
+          });
+        }
+        chats.push({ id: request.requestId, text: request.text, status: 'queued' });
+      }
+      return { chats: [...chats], activity: {}, delegatedWork: { items: [
+        { id: 'decision-one', title: '일정 결정', status: 'decision', result: '어느 날 할까요?', decisionVersion: version },
+      ] } };
+    };
+    const { nodes, app, storage } = fixture(call, new Map(), undefined, {
+      crypto: { randomUUID: () => `request-${++nextId}-fixture` },
+      quickReplies: () => [quickText],
+    });
+    const input = nodes['woni-input'], messages = nodes['woni-messages'];
+    const type = value => { input.value = value; input.listeners.input({}); };
+    const submit = () => nodes['woni-form'].listeners.submit({ preventDefault() {} });
+    const openDecision = async () => {
+      nodes['woni-work-tab'].click(); await settle();
+      const card = () => byClass(nodes['woni-work'], 'woni-delegated-card')[0];
+      if (card().children[0]['aria-expanded'] === 'false') card().children[0].click();
+      buttonOf(card(), '직접 답장 쓰기').click();
+    };
+    await app.check(call, { upload: async () => ({ id: rejectedFile.id }) });
+    nodes['woni-open'].click(); await settle();
+    if (decision) await openDecision();
+    else buttonOf(byClass(messages, 'assistant')[0], '답글').click();
+    type(draft);
+    if (withFile) {
+      nodes['woni-files'].files = [{ name: rejectedFile.name, size: 1 }];
+      nodes['woni-files'].listeners.change(); await settle();
+    }
+    await submit(); await settle();
+    assert.equal(input.value, draft);
+    if (decision) {
+      assert.equal(sent[0].replyTo.decisionVersion, 3);
+      await openDecision();
+      assert.equal(nodes['woni-reply'].hidden, false);
+    }
+
+    nodes['woni-quick'].click();
+    const sendingQuick = buttonOf(nodes['woni-quick-options'], quickText).click();
+    assert.equal(typeof finishQuick, 'function');
+    type('');
+    if (newTextWhilePending) type(nextDraft);
+    assert.equal(sent.length, 2);
+    finishQuick();
+    await sendingQuick; await settle();
+    assert.equal(storage.has('sessionholic:woni:pending'), false);
+    assert.equal(sent.length, 2);
+    const autoRestoredQuick = refused && !newTextWhilePending;
+    assert.equal(input.value, autoRestoredQuick ? quickText : newTextWhilePending ? nextDraft : '');
+    if (refused && newTextWhilePending) assert.ok(buttonOf(messages, '입력창에 복원'));
+    if (!autoRestoredQuick && !withFile && !newTextWhilePending) type(nextDraft);
+    const thirdPost = { text: autoRestoredQuick ? quickText : withFile ? '첨부한 파일을 확인해 줘' : nextDraft, requestId: 'request-3-fixture' };
+    if (autoRestoredQuick || withFile) thirdPost.replyTo = { id: 'chat-one', part: 'answer' };
+    if (withFile) thirdPost.attachments = [rejectedFile.id];
+    await submit();
+    assert.deepEqual(sent[2], thirdPost);
+  });
+}
+
 test('맡긴 일은 같은 응답에 다시 그리지 않고, 잠그면 지우고 다시 열면 접힌 상태로 그린다', async () => {
   const running = { id: 'running', status: 'running', title: '이전 작업 제목', result: '이전 작업 결과', work: '이전 작업 기록' };
   const closed = { id: 'closed', status: 'complete', title: '이전 완료 작업' };
