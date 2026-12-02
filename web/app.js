@@ -1278,7 +1278,9 @@ function beginAuthEpoch() {
 const CSRF_RETRY = new Set(["/api/chat/state", "/api/chat/prompt", "/api/chat/connect", "/api/plan", "/api/launch",
   "/api/new-session", "/api/app-server", "/api/refresh", "/api/usage/refresh", "/api/hardware/refresh", "/api/cli-status/refresh",
   "/api/push/subscribe", "/api/push/unsubscribe", "/api/session/seen", "/api/session/tidy", "/api/session/remove",
-  "/api/session/opened", "/api/chat/warm", "/api/diagnostics/dictation"]);
+  "/api/session/opened", "/api/chat/warm", "/api/diagnostics/dictation",
+  // 홀릭이·뷰링이 앱 진입점: 접수는 request_id로, 중지·읽음은 그 자체로 멱등이다.
+  "/api/holicii", "/api/holicii/stop", "/api/holicii/read", "/api/beuring", "/api/beuring/stop", "/api/beuring/read"]);
 // A terminal's size and scrolling; its keys never (sendInput reads the token instead).
 const CSRF_RETRY_TERMINAL = /^\/api\/terminal\/[a-f0-9]{32}\/(resize|scroll|scroll-end)$/;
 function csrfRetryable(path) {
@@ -16182,8 +16184,11 @@ async function pollOnce(refresh = false, { capabilities = true } = {}) {
         typed: dictationTyped,
       },
     });
-    // 홀릭이 진입점(라이언 전용): 원이와 같은 때에 연결 여부를 확인한다.
-    if (firstAuthentication && !window.SessionholicWorkspace?.embedded) window.SessionholicHolicii?.check?.(api);
+    // 홀릭이·뷰링이 진입점(라이언 전용): 원이와 같은 때에 연결 여부를 확인한다.
+    if (firstAuthentication && !window.SessionholicWorkspace?.embedded) {
+      window.SessionholicHolicii?.check?.(api);
+      window.SessionholicBeuring?.check?.(api);
+    }
     savedPromptsAnnounced(snapshot.savedPrompts);
     // Keep the visible bot list current, even when it has reached the bounded
     // source window. This read is independent of chat input and never navigates.
@@ -16483,6 +16488,7 @@ function showLogin() {
   state.authenticated = false;
   window.SessionholicWoni?.lock?.();
   window.SessionholicHolicii?.lock?.();
+  window.SessionholicBeuring?.lock?.();
   state.csrf = "";
   state.capabilities = null;
   state.capabilitiesRevision = null;
@@ -16936,7 +16942,8 @@ function unsavedWork() {
   return [...state.drafts.values(), state.terminal ? $("terminal-draft").value : ""].some(Boolean) ||
     [...terminalAttachmentDrafts.values()].some((entry) => entry.attachments.length || entry.uploadQueue.length || entry.uploads) ||
     [...state.chats.values()].some((entry) => entry.text || entry.attachments.length || entry.pending || entry.uploads || entry.uploadQueue?.length) ||
-    !!window.SessionholicWoni?.hasDraft?.() || !!window.SessionholicHolicii?.hasDraft?.();
+    !!window.SessionholicWoni?.hasDraft?.() || !!window.SessionholicHolicii?.hasDraft?.() ||
+    !!window.SessionholicBeuring?.hasDraft?.();
 }
 function warnDraftUnload(event) {
   if (state.discardOnReload) return;

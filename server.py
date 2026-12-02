@@ -459,7 +459,8 @@ def scrub_payload(value):
     if isinstance(value, list):
         return [scrub_payload(item) for item in value]
     if isinstance(value, dict):
-        return {key: scrub_text(item) if key in ("text", "title", "snippet", "account", "error") and isinstance(item, str)
+        # progress: 에이전트 진행 문구(웹 검색어 원문이 들어갈 수 있다).
+        return {key: scrub_text(item) if key in ("text", "title", "snippet", "account", "error", "progress") and isinstance(item, str)
                 else scrub_payload(item) for key, item in value.items()}
     return value
 
@@ -3918,11 +3919,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_body(code, body, "application/json; charset=utf-8", {"Cache-Control": "no-store", **(extra or {})},
                        compress=True)
 
-    def send_holicii(self, operation, data=None, query=None):
-        """홀릭이 중계: 업스트림 4xx는 그 상태·코드 그대로, 연결 실패는 503(holicii_bridge). 입력 검사 실패는 바깥에서 400."""
+    def send_holicii(self, operation, data=None, query=None, agent="holicii"):
+        """홀릭이·뷰링이 중계: 업스트림 4xx는 그 상태·코드 그대로, 연결 실패는 503(holicii_bridge). 입력 검사 실패는 바깥에서 400."""
         from holicii_bridge import HoliciiError
         try:
-            result = self.server.holicii.call(operation, data, query)
+            result = getattr(self.server, agent).call(operation, data, query)
         except HoliciiError as exc:
             return self.send_json(exc.status, exc.payload)
         return self.send_json(200, scrub_payload(result))
@@ -4368,6 +4369,24 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_holicii("chats", query=query)
                 if url.path == "/api/holicii/chat":
                     return self.send_holicii("chat", query=query)
+                # 뷰링이(BEAULINK PC 앱 프로세스, 라이언 2026-12-02): 홀릭이와 같은 계약에 PC 연결 확인(health)만 더한다.
+                if url.path == "/api/beuring":
+                    if query.get("availability") == "1":
+                        # 라이언원은 이 한 번의 조회로 PC 연결(reachable)과 화면 상태(screen)까지 읽는다.
+                        # PC가 꺼져 있어도 200이다(설정은 있고 연결만 안 된 것: "PC 연결 안 됨" 배너).
+                        body = {"enabled": self.server.beuring.enabled()}
+                        if body["enabled"]:
+                            try:
+                                health = self.server.beuring.call("health", None, {})
+                                body.update(reachable=True, screen=health.get("screen", "unavailable"))
+                            except Exception:
+                                body["reachable"] = False
+                        return self.send_json(200, body)
+                    return self.send_holicii("chats", query=query, agent="beuring")
+                if url.path == "/api/beuring/chat":
+                    return self.send_holicii("chat", query=query, agent="beuring")
+                if url.path == "/api/beuring/health":
+                    return self.send_holicii("health", query=query, agent="beuring")
                 if url.path == "/api/bot-requests/conversation":
                     # A listed request's conversation, watch-only: a bounded read-only read,
                     # at most two at once. Nothing is sent to, or resumed in, the bot.
@@ -4980,6 +4999,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_holicii("read", data)
             if path == "/api/holicii/stop":
                 return self.send_holicii("stop", data)
+            if path == "/api/beuring":
+                return self.send_holicii("send", data, agent="beuring")
+            if path == "/api/beuring/read":
+                return self.send_holicii("read", data, agent="beuring")
+            if path == "/api/beuring/stop":
+                return self.send_holicii("stop", data, agent="beuring")
             if path == "/api/push/subscribe":
                 return self.send_json(200, self.server.push.subscribe(data))
             if path == "/api/push/unsubscribe":
@@ -5464,6 +5489,7 @@ def make_server(bind, port, board, token, terminals=None, workflow=None, state_d
     server.woni_upload_gate = threading.BoundedSemaphore(2)
     from holicii_bridge import HoliciiBridge
     server.holicii = HoliciiBridge(CONFIG_DIR / "holicii.json")
+    server.beuring = HoliciiBridge(CONFIG_DIR / "beuring.json", name="뷰링이", unavailable="BEURING_UNAVAILABLE", health=True)
     from chat import Chat
     server.chat = Chat(board, server.workflow, state_dir)
     server.chat.boot = (server.boot_id, server.boot_at)
