@@ -1744,6 +1744,8 @@ class Workflow:
         self.transfers = Transfers(board.hosts, state_dir)
         # What 새 세션 terminals run, read from their host at most once a minute.
         self.program_lock, self.program_busy, self.program_asked = threading.Lock(), set(), {}
+        # (host, earlier Claude conversation id) -> the background session it continues in (follow_continued).
+        self.continued = {}
         # Terminal id -> when the sweep first found its unused run resting at an empty prompt
         # (close_idle_runs); a sweep that finds it otherwise forgets it.
         self.runs_at_rest = {}
@@ -1868,6 +1870,7 @@ class Workflow:
         A browser cannot promote an arbitrary ID/cwd into a runnable source. The saved
         reference supplies the selector, and its owning host verifies it before a plan.
         """
+        ref = self.continued_ref(ref)
         try:
             source = self.board.source(ref)
             if isinstance(ref, dict) and ref.get("sessionId") and source.get("sessionId") != ref["sessionId"]:
@@ -2020,6 +2023,7 @@ class Workflow:
                 terminals = self.terminals.list()
             except (RuntimeError, OSError, ValueError):
                 return
+        self.follow_continued(terminals)
         now = time.time()
         live, due = {}, {}
         for terminal in terminals:
@@ -2054,6 +2058,65 @@ class Workflow:
             except RuntimeError:
                 with self.program_lock:
                     self.program_busy.discard(name)
+
+    def follow_continued(self, terminals):
+        """Keep a board terminal on its Claude conversation after Claude Code sent the session to
+        the background (the conversation gets a new id; the old one is listed no more). The
+        terminal is re-linked only to the one listed background row, in the same folder, that
+        the host's records say continues it (collector.claude_continued_from)."""
+        relink = getattr(self.terminals, "relink_continued", None)
+        if relink is None:
+            return
+        continued = {}
+        for terminal in terminals:
+            info = {**(terminal.get("metadata") or {}), **terminal}
+            native = info.get("nativeSource")
+            if (isinstance(info.get("continuedFrom"), str) and isinstance(native, dict)
+                    and native.get("agent") == "claude" and native.get("kind") == "background"):
+                # A closed terminal still names where the conversation went.
+                continued[(native.get("host"), info["continuedFrom"])] = native
+                continue
+            if (not info.get("alive") or info.get("closed") or info.get("linkConfidence") == "estimated"
+                    or not isinstance(native, dict) or native.get("agent") != "claude"
+                    or native.get("kind") != "interactive"):
+                continue
+            earlier = native.get("sessionId") or native.get("id")
+            status = self.board.state.get(native.get("host")) or {}
+            data = status.get("data") or {}
+            # A failed collection keeps old rows for display. They prove nothing about now.
+            if (not earlier or not status.get("ok")
+                    or ((data.get("sourceStatus") or {}).get("claude") or {}).get("ok") is False):
+                continue
+            rows = [row for row in data.get("claude") or [] if isinstance(row, dict)]
+            if any(row.get("sessionId") == earlier for row in rows):
+                continue
+            found = [row for row in rows if row.get("continuedFrom") == earlier and row.get("kind") == "background"
+                     and row.get("cwd") == native.get("cwd")
+                     and isinstance(row.get("sessionId"), str) and SESSION_ID.fullmatch(row["sessionId"])
+                     and isinstance(row.get("id"), str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{3,127}", row["id"])]
+            if len(found) != 1:
+                continue
+            successor = {"host": native["host"], "agent": "claude", "id": found[0]["id"], "home": native.get("home"),
+                         "cwd": native["cwd"], "kind": "background", "sessionId": found[0]["sessionId"]}
+            try:
+                if relink(info["id"], native, successor):
+                    continued[(native["host"], earlier)] = successor
+            except (RuntimeError, OSError, ValueError, KeyError):
+                continue
+        self.continued = continued
+
+    def continued_ref(self, ref):
+        """A reference to a Claude session that was sent to the background names the session
+        its conversation continues in (follow_continued): an open screen, a saved title and a
+        link keep working on the same conversation."""
+        if not isinstance(ref, dict) or ref.get("agent") != "claude":
+            return ref
+        continued = getattr(self, "continued", None) or {}
+        native = next((continued[key] for key in ((ref.get("host"), ref.get("sessionId")), (ref.get("host"), ref.get("id")))
+                       if key[1] and key in continued), None)
+        if native is None:
+            return ref
+        return {key: native[key] for key in ("host", "agent", "id", "home", "cwd", "kind", "sessionId") if native.get(key)}
 
     def _describe_host(self, host, rows, wanted=None):
         try:

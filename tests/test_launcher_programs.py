@@ -395,6 +395,54 @@ class WorkflowTest(unittest.TestCase):
                     else:
                         terminals.link_native.assert_not_called()
 
+    def test_a_terminal_follows_its_claude_session_to_the_one_listed_background_successor(self):
+        import server
+        from unittest.mock import Mock
+
+        old, new = "11111111-abcd-1234-abcd-123456789abc", "22222222-abcd-1234-abcd-123456789abc"
+        native = {"host": "laptop", "agent": "claude", "id": old, "home": None, "cwd": "/work/project",
+                  "kind": "interactive", "sessionId": old}
+        successor = {**native, "id": new[:8], "kind": "background", "sessionId": new}
+        row = {"id": new[:8], "sessionId": new, "kind": "background", "cwd": "/work/project", "continuedFrom": old}
+        record = {"id": FIRST, "alive": True, "closed": False, "mode": "new-session", "linkConfidence": "exact",
+                  "nativeSource": native}
+        ref = {"host": "laptop", "agent": "claude", "id": old, "kind": "interactive", "sessionId": old}
+        board = Mock(hosts=[{"name": "laptop", "local": True}])
+        with tempfile.TemporaryDirectory() as directory:
+            for name, listed, fresh, terminal, linked in (
+                ("continued", [row], True, record, True),
+                ("still listed", [row, {"sessionId": old, "kind": "interactive", "cwd": "/work/project"}], True, record, False),
+                ("not named by the host", [{**row, "continuedFrom": None}], True, record, False),
+                ("another folder", [{**row, "cwd": "/work/other"}], True, record, False),
+                ("two successors", [row, {**row, "id": "33333333", "sessionId": "33333333-abcd-1234-abcd-123456789abc"}], True, record, False),
+                ("an interactive successor", [{**row, "kind": "interactive"}], True, record, False),
+                ("failed collection", [row], False, record, False),
+                ("estimated link", [row], True, {**record, "linkConfidence": "estimated"}, False),
+                ("closed terminal", [row], True, {**record, "alive": False, "closed": True}, False),
+            ):
+                with self.subTest(name=name):
+                    terminals = Mock()
+                    terminals.relink_continued.return_value = True
+                    flow = server.Workflow(board, terminals, directory)
+                    board.state = {"laptop": {"ok": True, "data": {"claude": listed, "sourceStatus": {"claude": {"ok": fresh}}}}}
+                    flow.follow_continued([terminal])
+                    if linked:
+                        terminals.relink_continued.assert_called_once_with(FIRST, native, successor)
+                        self.assertEqual(flow.continued_ref(ref), {k: v for k, v in successor.items() if v})
+                        self.assertEqual(flow.continued_ref({**ref, "host": "other"})["id"], old)
+                        self.assertEqual(flow.continued_ref({**ref, "agent": "codex"})["id"], old)
+                    else:
+                        terminals.relink_continued.assert_not_called()
+                        self.assertEqual(flow.continued_ref(ref), ref)
+            # After a restart, and after the terminal closed, its record still names the move.
+            terminals = Mock()
+            flow = server.Workflow(board, terminals, directory)
+            flow.follow_continued([{**record, "alive": False, "closed": True, "nativeSource": successor, "continuedFrom": old}])
+            terminals.relink_continued.assert_not_called()
+            self.assertEqual(flow.continued_ref(ref)["sessionId"], new)
+            board.source.side_effect = lambda value: {**value, "listed": True}
+            self.assertEqual(flow.resolve_source(ref)["sessionId"], new)
+
     def test_pc_claude_over_ssh_links_by_the_conversation_zz_named(self):
         import collector
         import server

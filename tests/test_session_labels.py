@@ -184,6 +184,22 @@ class SessionLabelsTest(unittest.TestCase):
         self.assertEqual(reference(source), {'host': 'example', 'agent': 'claude', 'home': '.claude', 'id': source['sessionId']})
 
 
+    def test_a_session_sent_to_the_background_keeps_its_name_until_it_gets_its_own(self):
+        old, new = str(uuid.uuid4()), str(uuid.uuid4())
+        earlier = {'host': 'example-mini', 'agent': 'claude', 'id': old, 'sessionId': old, 'kind': 'interactive',
+                   'title': 'Earlier', 'cwd': '/example/workspace'}
+        later = {'host': 'example-mini', 'agent': 'claude', 'id': new[:8], 'sessionId': new, 'kind': 'background',
+                 'title': 'Later', 'cwd': '/example/workspace', 'continuedFrom': old}
+        self.labels.set(earlier, 'Kept name')
+        row = self.labels.decorate(self.snapshot(later))['hosts'][0]['data']['claude'][0]
+        self.assertEqual((row['titleAlias'], row['displayTitle'], row['originalTitle']), ('Kept name', 'Kept name', 'Later'))
+        unrelated = self.labels.decorate(self.snapshot({**later, 'continuedFrom': str(uuid.uuid4())}))['hosts'][0]['data']['claude'][0]
+        self.assertIsNone(unrelated['titleAlias'])
+        self.labels.set(later, 'Own name')
+        row = self.labels.decorate(self.snapshot(later))['hosts'][0]['data']['claude'][0]
+        self.assertEqual(row['displayTitle'], 'Own name')
+
+
 class SessionSeenTest(unittest.TestCase):
     """When each session was last looked at: shared, never moving back, never lighting up
     what existed before the board kept it."""

@@ -1243,6 +1243,33 @@ class TmuxFixtureTest(unittest.TestCase):
                 self.fail("a connection a browser just read was released")
         self.assertTrue(next(row for row in self.manager.list() if row["id"] == old["id"])["alive"])
 
+    def test_a_terminal_follows_its_claude_session_sent_to_the_background(self):
+        created = self.create()
+        old, new = "11111111-abcd-1234-abcd-123456789abc", "22222222-abcd-1234-abcd-123456789abc"
+        native = {"host": "local", "agent": "claude", "id": old, "home": None, "cwd": "/tmp/work",
+                  "kind": "interactive", "sessionId": old}
+        successor = {**native, "id": new[:8], "kind": "background", "sessionId": new}
+        self.assertTrue(self.manager.link_native(created["id"], native))
+        changes = []
+        self.manager.add_listener(lambda: changes.append(1))
+        for name, read, target in (
+                ("another binding was read", {**native, "cwd": "/tmp/other"}, successor),
+                ("another host", native, {**successor, "host": "remote"}),
+                ("another folder", native, {**successor, "cwd": "/tmp/other"}),
+                ("not a background session", native, {**successor, "kind": "interactive"}),
+                ("no conversation", native, {k: v for k, v in successor.items() if k != "sessionId"})):
+            with self.subTest(name=name):
+                self.assertFalse(self.manager.relink_continued(created["id"], read, target))
+        self.assertEqual(changes, [])
+        self.assertTrue(self.manager.relink_continued(created["id"], native, successor))
+        self.assertFalse(self.manager.relink_continued(created["id"], native, successor))
+        self.assertEqual(changes, [1])
+        self.manager.close()
+        replacement = terminal.TerminalManager(state_dir=self.directory.name, socket_name=self.socket)
+        self.managers.append(replacement)
+        listed = next(row for row in replacement.list() if row["id"] == created["id"])
+        self.assertEqual((listed["nativeSource"], listed["continuedFrom"]), (successor, old))
+
     def test_a_terminal_records_its_native_session_once_and_keeps_it(self):
         created = self.create()
         changes = []

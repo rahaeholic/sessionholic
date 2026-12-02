@@ -204,6 +204,41 @@ class SessionOriginTest(unittest.TestCase):
                         self.assertEqual(collector.session_category(row), category)
                         self.assertEqual(row.get('entrypoint'), entrypoint)
 
+    def test_a_background_session_names_the_session_it_continues_only_when_both_transcripts_agree(self):
+        old, new, other = ('11111111-abcd-1234-abcd-123456789abc', '22222222-abcd-1234-abcd-123456789abc',
+                           '33333333-abcd-1234-abcd-123456789abc')
+        with tempfile.TemporaryDirectory() as directory:
+            paths = {sid: Path(directory) / (sid + '.jsonl') for sid in (old, new)}
+
+            def write(derived, continued):
+                paths[new].write_text(json.dumps({'type': 'derived-from', 'sessions': derived}) + '\n'
+                                      + json.dumps({'type': 'user', 'sessionId': new, 'message': {'content': '합성 요청'}}) + '\n')
+                paths[old].write_text(json.dumps({'type': 'user', 'sessionId': old, 'message': {'content': '합성 요청'}}) + '\n'
+                                      + ''.join(json.dumps(entry) + '\n' for entry in continued))
+
+            def row(kind='background'):
+                return collector.claude_row({'id': new[:8], 'sessionId': new, 'kind': kind}, dict(paths), [])
+
+            fork = [{'type': 'claude_code_session', 'id': old, 'via': 'compact'},
+                    {'type': 'claude_code_session', 'id': old, 'via': 'fork'}]
+            moved = [{'type': 'continued-in', 'sessionId': old, 'continuedInSessionId': new}]
+            write(fork, moved)
+            self.assertEqual(row().get('continuedFrom'), old)
+            self.assertNotIn('continuedFrom', row('interactive'))
+            for name, derived, continued in (
+                    ('the earlier one does not say so', fork, []),
+                    ('the earlier one continued elsewhere', fork, [{**moved[0], 'continuedInSessionId': other}]),
+                    ('only compacted, never forked', fork[:1], moved),
+                    ('derived from itself', [{'id': new, 'via': 'fork'}], moved),
+                    ('no derived-from record', [], moved)):
+                with self.subTest(name=name):
+                    write(derived, continued)
+                    self.assertNotIn('continuedFrom', row())
+            write(fork, moved)
+            paths[old].unlink()
+            self.assertNotIn('continuedFrom', collector.claude_row(
+                {'id': new[:8], 'sessionId': new, 'kind': 'background'}, {new: paths[new]}, []))
+
     def test_claude_launch_metadata_has_the_same_bounded_identity_checks_on_both_platforms(self):
         import windows_collector
         sid = '12345678-abcd-1234-abcd-123456789abc'
