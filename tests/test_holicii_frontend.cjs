@@ -186,10 +186,10 @@ test('대화의 상태 줄은 진행 문구·대기·결과 불명·시작 실�
   await app.check(call); nodes['holicii-open'].click(); await flush();
   nodes['holicii-side'].children.find((node) => node.dataset.side === OLD_CHAT).click(); await flush();
   const shown = texts(nodes['holicii-messages']);
-  for (const line of ['결과를 확인하지 못했어요. 다시 실행하지 않았어요.', '시작하지 못했어요(NATIVE_HERMES_NOT_STARTED)', '작업하고 있어요', '쿠팡 가격을 보는 중', '순서를 기다리고 있어요'])
+  for (const line of ['결과를 확인하지 못했어요. 자동으로 다시 실행하지 않았으니, 반영 여부를 확인한 뒤 필요하면 다시 보내 주세요.', '시작하지 못했어요(NATIVE_HERMES_NOT_STARTED)', '작업하고 있어요', '쿠팡 가격을 보는 중', '순서를 기다리고 있어요'])
     assert.ok(shown.includes(line), line);
   assert.equal(nodes['holicii-chips'].hidden, true);
-  assert.equal(nodes['holicii-input'].placeholder, '이 업무에 추가 지시');
+  assert.equal(nodes['holicii-input'].placeholder, '홀릭이에게 이 업무 추가 지시');
   nodes['holicii-input'].value = '이어서 해 줘';
   nodes['holicii-form'].requestSubmit(); await flush();
   assert.deepEqual(log.find((item) => item.method === 'POST').body, { request_id: REQUEST, text: '이어서 해 줘', chat_id: OLD_CHAT });
@@ -714,7 +714,8 @@ test('실행 중 표시는 startedAt 기준 경과 시간을 1초마다 글자�
   assert.equal(texts(row.children[1]).join(''), '작업 중 · 3분 12초 · 쿠팡 가격을 보는 중');
   assert.deepEqual(waiting().sort(), [1000, 4000], '서버 조회 4초는 그대로, 화면 갱신만 1초');
   const before = nodes['holicii-messages'].children;
-  const node = row.children[1].children[1];
+  const find = (item) => item?.className === 'holicii-elapsed' ? item : (item?.children || []).map(find).find(Boolean);
+  const node = find(row.children[1]);
   node.started = Date.now() - 253000;  // 시간이 흐른 것으로 두고 같은 노드의 글자가 바뀌는지 본다
   fire(1000);
   assert.equal(node.textContent, '4분 13초');

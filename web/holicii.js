@@ -158,21 +158,27 @@
       open.setAttribute("aria-label", count ? `${name} 열기, 확인 필요 ${count}` : `${name} 열기`);
     }
     function chatMeta(chat) {
-      const state = chat.attention === "unknown" ? "결과 확인 필요" : chat.attention === "blocked" ? "시작하지 못함"
+      const state = chat.attention === "unknown" ? "결과 확인 필요" : chat.attention === "blocked" ? "멈춤 · 확인 필요"
         : chat.attention === "unread" ? "새 답" : chat.state === "running" ? (chat.progress || "작업 중")
         : chat.state === "queued" ? "순서 대기" : "완료";
       const time = timeLabel(chat.updatedAt);
       return time ? `${state} · ${time}` : state;
     }
-    function sideItem(key, label, meta, fn) {
+    // 목록 점의 색: 확인 필요(결과 불명·멈춤) · 새 답 · 진행 중 · 완료. 글자(chatMeta)가 같은 뜻을 말한다(색만으로 구분하지 않는다).
+    function toneOf(chat) {
+      return ["unknown", "blocked"].includes(chat.attention) ? "alert" : chat.attention === "unread" ? "unread"
+        : ["running", "queued"].includes(chat.state) ? "running" : "done";
+    }
+    function sideItem(key, label, meta, fn, tone = "") {
       const node = action("", fn, "woni-side-item holicii-item"); node.dataset.side = key;
+      if (tone) node.dataset.tone = tone;
       node.append(el("span", "woni-side-label", label));
       if (meta) node.append(el("span", "holicii-item-meta", meta));
       return node;
     }
     function renderSide() {
       const rows = chats || [];
-      const key = JSON.stringify([currentId, listError, chats === null, rows.map((chat) => [chat.id, chat.title, chatMeta(chat), sectionOf(chat)])]);
+      const key = JSON.stringify([currentId, listError, chats === null, rows.map((chat) => [chat.id, chat.title, chatMeta(chat), sectionOf(chat), toneOf(chat)])]);
       if (key === sideKey) return;
       sideKey = key;
       const fresh = action("새 업무", () => select(null), "holicii-new");
@@ -184,7 +190,7 @@
         if (!shown.length) continue;
         nodes.push(el("p", "woni-side-heading", name === "recent" ? label : `${label} · ${shown.length}`));
         for (const chat of shown) {
-          const item = sideItem(chat.id, chat.title || "제목 없는 업무", chatMeta(chat), () => select(chat.id));
+          const item = sideItem(chat.id, chat.title || "제목 없는 업무", chatMeta(chat), () => select(chat.id), toneOf(chat));
           if (chat.id === currentId) item.setAttribute("aria-current", "page");
           nodes.push(item);
         }
@@ -308,11 +314,19 @@
       if (message.state === "running" && at(message.startedAt)) {
         const clock = el("span", "holicii-elapsed", elapsed(at(message.startedAt)));
         clock.started = at(message.startedAt); elapsedNodes.push(clock);
-        const parts = [el("span", "", "작업 중 · "), clock];
-        if (message.progress) parts.push(el("span", "", ` · ${message.progress}`));
+        const head = el("span", "holicii-work-head");
+        const label = el("span", "", "작업 중 · "); label.append(clock);
+        head.append(el("span", "holicii-pulse"), label);
+        const parts = [head];
+        // 진행 문구는 둘째 줄에 보이지만, 읽을 때는 한 줄로 이어지게 구분자를 화면 밖에 둔다.
+        if (message.progress) parts.push(el("span", "sr-only", " · "), el("span", "holicii-work-progress", message.progress));
         return bubble("assistant", parts, { state: "working" });
       }
-      if (message.state === "running") return bubble("assistant", message.progress || "작업하고 있어요", { state: "working" });
+      if (message.state === "running") {
+        const head = el("span", "holicii-work-head");
+        head.append(el("span", "holicii-pulse"), el("span", "", message.progress || "작업하고 있어요"));
+        return bubble("assistant", [head], { state: "working" });
+      }
       // 대기 사유(예: 공용 한도 대기)를 서버가 보내면 그 문구를 쓴다.
       if (message.state === "queued") return bubble("assistant", message.progress || "순서를 기다리고 있어요", { state: "waiting" });
       if (message.state === "unknown" && message.error === "RYAN_APP_STOPPED")
@@ -336,7 +350,7 @@
         }
         return row;
       }
-      if (message.state === "unknown") return bubble("assistant", "결과를 확인하지 못했어요. 다시 실행하지 않았어요.", { state: "failed" });
+      if (message.state === "unknown") return bubble("assistant", "결과를 확인하지 못했어요. 자동으로 다시 실행하지 않았으니, 반영 여부를 확인한 뒤 필요하면 다시 보내 주세요.", { state: "failed" });
       if (message.state === "blocked") return bubble("assistant", `시작하지 못했어요(${message.error || "코드 없음"})`, { state: "failed" });
       return bubble("assistant", "작업을 마쳤어요.", { state: "waiting" });
     }
@@ -368,7 +382,9 @@
       }
       if (currentId === null && !pending) {
         const welcome = el("div", "woni-welcome");
-        welcome.append(el("strong", "", "어떤 업무를 맡길까요?"), el("p", "", `이 창에서 시작한 ${name} 대화만 여기에 보여요.`));
+        const face = el("span", "holicii-face holicii-welcome-face", name[0]); face.setAttribute("aria-hidden", "true");
+        welcome.append(face, el("strong", "", `${name}에게 어떤 업무를 맡길까요?`), el("p", "holicii-welcome-scope", cfg.intro),
+          el("p", "", `이 창에서 시작한 ${name} 대화만 여기에 보여요.`));
         nodes.push(welcome);
       } else if (currentId && detail?.id !== currentId) {
         nodes.push(el("p", "woni-side-note", detailError || "대화를 불러오고 있어요."));
@@ -396,12 +412,13 @@
       }
       if (sendButton) sendButton.disabled = !!(cfg.health && connection !== "online");
       const summary = (chats || []).find((chat) => chat.id === currentId);
-      const name = currentId === null ? "새 업무" : summary?.title || detail?.title || "대화";
-      if (subject.textContent !== name) subject.textContent = name;
+      const title = currentId === null ? "새 업무" : summary?.title || detail?.title || "대화";
+      if (subject.textContent !== title) subject.textContent = title;
       const line = notice || (currentId && detailError) || "";
       if (status.textContent !== line) status.textContent = line;
       chipBox.hidden = currentId !== null;
-      input.placeholder = currentId === null ? "새 업무를 적어 주세요" : "이 업무에 추가 지시";
+      // 두 에이전트 모두 라이언 권한이라, 어느 쪽에 보내는지 입력창에서도 바로 보이게 한다.
+      input.placeholder = currentId === null ? `${name}에게 새 업무를 적어 주세요` : `${name}에게 이 업무 추가 지시`;
       renderMessages();
     }
 
@@ -647,10 +664,12 @@
 
   mountAgent({ key: "holicii", name: "홀릭이", base: "/api/holicii", global: "SessionholicHolicii",
     unavailable: "HOLICII_UNAVAILABLE", unavailableText: "홀릭이에 연결하지 못했어요.",
+    intro: "썸머홀릭 국내 운영 · 외부채널·행사·가격·재고 · 라이언 권한으로 실행해요.",
     chips: [["외부채널 MD", "외부채널 MD 업무: "], ["이번 주 행사", "이번 주 행사 일정과 진행 상황을 정리해 줘."],
       ["가격·재고 확인", "가격·재고 확인: "]] });
   mountAgent({ key: "beuring", name: "뷰링이", base: "/api/beuring", global: "SessionholicBeuring", health: true,
     unavailable: "BEURING_UNAVAILABLE", unavailableText: "뷰링이 PC에 연결하지 못했어요.",
+    intro: "BEAULINK PC · 글로벌·끌리메 아마존·이카운트 · 라이언 권한으로 실행해요.",
     chips: [["아마존 광고 점검", "아마존 광고 성과를 점검해 줘: "], ["브랜드 매출", "이번 주 브랜드별 매출을 정리해 줘."],
       ["이카운트 조회", "이카운트 조회: "]] });
 })();
