@@ -498,7 +498,9 @@ test('맡긴 일은 앱처럼 결과 한 줄만 보이고, 작업 기록은 한 
   assert.equal(JSON.stringify(sent[0].replyTo), JSON.stringify({ id: 'w-dec', part: 'question', decisionVersion: 3 }));
 });
 
-async function verifyDecisionReplyRecovery({ nextText = false, sentFile, nextFile, checkUnlinked = false, checkRecommendation = false, checkQuick = false } = {}) {
+async function verifyDecisionReplyRecovery({
+  nextText = false, sentFile, nextFile, checkUnlinked = false, checkRecommendation = false, checkQuick = false, editRestoredDraft,
+} = {}) {
   const message = '결정 내용이 바뀌었어요. 맡긴 일에서 다시 열어 주세요';
   const rejected = '일정은 월요일로 잡아 줘';
   const edited = '일정은 화요일로 잡아 줘';
@@ -607,14 +609,51 @@ async function verifyDecisionReplyRecovery({ nextText = false, sentFile, nextFil
     assert.equal(nodes['woni-reply'].hidden, replyWasHidden);
     assert.deepEqual(composerFiles(), sentFile ? [sentFile.name] : []);
   };
-  if (checkQuick) await verifyQuickBlocked();
-  if (checkUnlinked) {
+  const verifyUnlinkedBlocked = async () => {
+    const draft = nodes['woni-input'].value, files = composerFiles();
     await submit();
     assert.deepEqual(sent.slice(next), [], '복원된 결정 답장이 일반 메시지로 전송되면 안 된다');
     assert.match(nodes['woni-status'].textContent, /최신 결정 카드/);
-    assert.equal(nodes['woni-input'].value, rejected);
-    assert.deepEqual(composerFiles(), sentFile ? [sentFile.name] : []);
+    assert.equal(nodes['woni-input'].value, draft);
+    assert.deepEqual(composerFiles(), files);
+  };
+  if (editRestoredDraft) {
+    const setDraft = text => {
+      nodes['woni-input'].value = text;
+      nodes['woni-input'].listeners.input({});
+    };
+    const removeFile = () => buttonOf(nodes['woni-attachments'], '×').click();
+    if (editRestoredDraft === 'clear-file-first') {
+      removeFile();
+      await verifyUnlinkedBlocked();
+    }
+    setDraft('');
+    if (editRestoredDraft !== 'clear-file-first') {
+      // Exercise each blocked entry point first on one of the two recovery paths.
+      if (hasNextDraft) await verifyQuickBlocked();
+      await verifyUnlinkedBlocked();
+      if (!hasNextDraft) await verifyQuickBlocked();
+    }
+    if (editRestoredDraft === 'keep-file') {
+      nodes['woni-work-tab'].click(); await settle();
+      openReply();
+      assert.equal(nodes['woni-input'].value, '');
+      assert.equal(nodes['woni-reply'].hidden, false);
+      await submit();
+      assert.deepEqual(sent[next], { text: '첨부한 파일을 확인해 줘', requestId: `request-${next + 1}-fixture`, ...fileIds(sentFile),
+        replyTo: { id: 'w-dec', part: 'question', decisionVersion: 4 } });
+    } else {
+      if (editRestoredDraft === 'clear-text-first') removeFile();
+      assert.deepEqual(composerFiles(), []);
+      setDraft('별개의 질문');
+      await submit();
+      assert.deepEqual(sent[next], { text: '별개의 질문', requestId: `request-${next + 1}-fixture` });
+    }
+    assert.equal(sent.length, next + 1);
+    return;
   }
+  if (checkQuick) await verifyQuickBlocked();
+  if (checkUnlinked) await verifyUnlinkedBlocked();
   if (checkRecommendation) {
     nodes['woni-work-tab'].click(); await new Promise(setImmediate);
     openReply(undefined, '추천 일정');
@@ -659,6 +698,14 @@ test('자동 복원된 결정 답장은 최신 카드에 연결하기 전에는 
 test('말풍선에서 복원된 결정 답장은 최신 카드에 연결하기 전에는 보내지 않는다', () => verifyDecisionReplyRecovery({ nextText: true, sentFile: rejectedFile, checkUnlinked: true }));
 test('다른 추천 답은 복원된 결정 답장의 글과 첨부를 보존한다', () => verifyDecisionReplyRecovery({ sentFile: rejectedFile, checkRecommendation: true }));
 test('작성 중인 결정 답장은 카드 재연결 전후에 빠른 답장을 막는다', () => verifyDecisionReplyRecovery({ sentFile: rejectedFile, checkQuick: true }));
+test('자동 복원된 결정 답장의 첨부만 남으면 최신 카드에 다시 연결해야 보낼 수 있다', () =>
+  verifyDecisionReplyRecovery({ sentFile: rejectedFile, editRestoredDraft: 'keep-file' }));
+test('말풍선에서 복원된 결정 답장의 첨부만 남으면 최신 카드에 다시 연결해야 보낼 수 있다', () =>
+  verifyDecisionReplyRecovery({ nextText: true, sentFile: rejectedFile, editRestoredDraft: 'keep-file' }));
+test('복원된 결정 답장을 본문부터 비우고 마지막 첨부를 지우면 새 질문을 보낼 수 있다', () =>
+  verifyDecisionReplyRecovery({ sentFile: rejectedFile, editRestoredDraft: 'clear-text-first' }));
+test('복원된 결정 답장을 첨부부터 지우고 마지막 본문을 비우면 새 질문을 보낼 수 있다', () =>
+  verifyDecisionReplyRecovery({ sentFile: rejectedFile, editRestoredDraft: 'clear-file-first' }));
 
 for (const part of ['answer', 'question']) {
   test(`복원된 일반 답글은 원래 답글 대상(${part})으로 보낸다`, async () => {

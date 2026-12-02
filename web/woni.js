@@ -187,6 +187,9 @@
       showChatReply(reply.id, reply.part, chat);
     }
   }
+  function clearRestoredDecisionIfEmpty() {
+    if (!input.value && !attachments.length) restoredDecisionId = null;
+  }
   function el(tag, className, text) {
     const node = document.createElement(tag);
     if (className) node.className = className;
@@ -541,7 +544,11 @@
       const remove = el("button", "woni-file-remove", "×");
       remove.type = "button"; remove.disabled = !editable || item.state === "uploading";
       remove.setAttribute("aria-label", `${item.name} 첨부 제거`);
-      remove.addEventListener("click", () => { attachments = attachments.filter((one) => one !== item); renderAttachments(); });
+      remove.addEventListener("click", () => {
+        attachments = attachments.filter((one) => one !== item);
+        clearRestoredDecisionIfEmpty();
+        renderAttachments();
+      });
       chip.append(remove); return chip;
     });
     filesBox.replaceChildren(...nodes);
@@ -1979,7 +1986,7 @@
     if (files.length) { event.preventDefault(); addFiles(files); }
   });
   input.addEventListener("input", (event) => {
-    if (!input.value) restoredDecisionId = null;
+    clearRestoredDecisionIfEmpty();
     services.voice?.typed(input, event);
   });
   input.addEventListener("compositionstart", () => { composing = true; });
