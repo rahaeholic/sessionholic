@@ -85,7 +85,7 @@ test("identical repeated syllables are retained and many queued commits remain i
 
 // Run the actual terminal key, input and clipboard listeners. The fixture only
 // stands in for the textarea, event propagation and renderer geometry.
-function directFixture(patched = true, screenReaderMode = false) {
+function directFixture(patched = true, screenReaderMode = false, keyHandler) {
   const timers = new Map(), chunks = [], traces = [];
   let next = 0;
   const clock = { setTimeout(fn) { timers.set(++next, fn); return next; }, clearTimeout(id) { timers.delete(id); } };
@@ -131,7 +131,8 @@ function directFixture(patched = true, screenReaderMode = false) {
     { buffer: { isCursorInViewport: true, x: 3, y: 2 }, cols: 80 }, core.optionsService, core.coreService, render);
   core._initGlobal();
   term.onData((data) => chunks.push(data));
-  if (patched) {
+  if (keyHandler) keyHandler(term, clock);
+  else if (patched) {
     assert.equal(ime.install(term, clock, (trace) => traces.push(trace)), true);
     term.attachCustomKeyEventHandler((event) => ime.keyEvent(term, event, () => true));
   }
@@ -387,117 +388,247 @@ for (const [preview, committed, appended] of [
   });
 }
 
-test("native pending commit ends at the next direct insertion with its own keydown", () => {
-  for (const tail of [["ㅏ", "ㄴ"], ["ㅏㄴ"]]) {
-    const f = directFixture();
-    f.trigger("compositionstart");
-    f.edit("insertCompositionText", "앞", 0, 0, { isComposing: true });
-    f.trigger("compositionupdate", { data: "앞" });
-    f.trigger("compositionend");
-    ipadStroke(f, "ㅎ", "ㅎ", false, 71);
-    f.tick();
-    for (const data of tail) f.edit("insertText", data);
-    f.key("Enter", 13);
-    assert.deepEqual(f.chunks, ["앞", "한", "\r"]);
-  }
-});
-
-test("a late native final insertion stays in the FIFO before an identical direct key", () => {
+test("direct input starts a fresh syllable after the native timer completes", () => {
   const f = directFixture();
   f.trigger("compositionstart");
   f.trigger("compositionupdate", { data: "ㄱ" });
   f.trigger("compositionend");
   f.trigger("keydown", { key: "Process", keyCode: 229 });
-  f.edit("insertText", "ㄱ"); // Supplies the pending native update.
+  f.edit("insertText", "ㄱ");
   f.trigger("keyup", { key: "Process", keyCode: 229 });
   f.tick();
-  f.edit("insertText", "ㄱ"); // A separate direct key at the new caret.
+  f.edit("insertText", "ㄱ");
   f.edit("insertText", "ㅏ");
   f.key("Enter", 13);
   f.tick();
   assert.deepEqual(f.chunks, ["ㄱ", "가", "\r"]);
 });
 
-test("native final data and preview each take precedence over a matching jamo keydown", () => {
-  for (const [preview, end, inserted] of [["ㅋ", "ㄱ", "ㄱ"], ["ㄱ", "ㅋ", "ㄱ"]]) {
-    const f = directFixture();
-    f.trigger("compositionstart");
-    f.trigger("compositionupdate", { data: preview });
-    f.trigger("compositionend", { data: end });
-    ipadStroke(f, inserted, inserted, false, 82);
-    assert.deepEqual(f.chunks, [inserted]);
-    assert.equal(f.classes.has("active"), false);
-    assert.deepEqual(f.traces, []);
+// Exact web/terminal-ime.js from b83bbbb2dfab39606a9c2ea9b23cc7e6cc1cb96c.
+// Keep this in the test so shallow checkouts and source archives can replay it.
+const mainImeSource = String.raw`"use strict";
+
+// xterm 6.0.0 compatibility: preserve queued composition commits under load.
+// Based on the FIFO/range approach discussed in xtermjs/xterm.js #6089/#6090.
+// xterm.js is Copyright (c) 2014-2026 The xterm.js authors, MIT licensed;
+// its bundled license remains in vendor/xterm-LICENSE. Native IME events and
+// candidate rendering stay with xterm; finalization and native composing-key
+// handling are protected without inferring characters from physical key codes.
+(function (root) {
+  const installed = new WeakMap();
+  function install(term, clock = { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (id) => clearTimeout(id) }) {
+    if (installed.has(term)) return true;
+    const helper = term?._core?._compositionHelper, field = term?.textarea;
+    if (!helper || helper._textarea !== field || typeof helper._isSendingComposition !== "boolean" ||
+        typeof helper.compositionstart !== "function" || typeof helper.keydown !== "function" || typeof helper._finalizeComposition !== "function" ||
+        !helper._compositionPosition || typeof helper._coreService?.triggerDataEvent !== "function") return false;
+    const start = helper.compositionstart, keydown = helper.keydown, pending = [];
+    let sentUpTo = 0, disposed = false;
+    const markPending = () => { helper._isSendingComposition = pending.length > 0; };
+    function emit(from, end) {
+      if (disposed) return;
+      const value = field.value, lo = Math.min(value.length, Math.max(0, from, sentUpTo));
+      const hi = Math.min(value.length, Math.max(lo, end));
+      const text = value.slice(lo, hi);
+      sentUpTo = Math.max(sentUpTo, hi);
+      if (text) helper._coreService.triggerDataEvent(text, true);
+    }
+    function send(commit) {
+      const index = pending.indexOf(commit);
+      if (index < 0 || disposed) return;
+      pending.splice(index, 1); clock.clearTimeout(commit.timer); markPending();
+      // Once another composition begins, its start is this commit's end. Do
+      // not read through into that newer preedit while draining synchronously.
+      const end = commit.end ?? field.value.length;
+      emit(commit.start + commit.alreadySent, end);
+    }
+    const flush = () => { for (const commit of [...pending]) send(commit); };
+    helper.keydown = function (event) {
+      // Native IME state is authoritative even when a browser supplies a real
+      // letter keyCode rather than 229 for a vowel inside the same syllable.
+      if (disposed || event.isComposing) return false;
+      return keydown.call(this, event);
+    };
+    helper.compositionstart = function (...args) {
+      if (disposed) return;
+      start.apply(this, args);
+      const position = this._compositionPosition;
+      if (pending.length) pending[pending.length - 1].end = position.start;
+      sentUpTo = Math.min(sentUpTo, position.start);
+      position.end = position.start;
+    };
+    helper._finalizeComposition = function (wait) {
+      if (disposed) return;
+      this._compositionView.classList.remove("active"); this._isComposing = false;
+      const position = this._compositionPosition;
+      if (!wait) {
+        // Enter/control keys must follow every already committed syllable.
+        // selectionEnd is current even if compositionupdate's timer is late.
+        const end = Math.max(position.end, field.selectionEnd ?? field.value.length);
+        flush(); emit(position.start, end); markPending();
+        return;
+      }
+      const commit = { start: position.start, end: null, alreadySent: (this._dataAlreadySent || "").length, timer: null };
+      pending.push(commit); markPending();
+      commit.timer = clock.setTimeout(() => send(commit), 0);
+    };
+    const dispose = () => {
+      disposed = true;
+      for (const commit of pending.splice(0)) clock.clearTimeout(commit.timer);
+      markPending();
+    };
+    // Reset changes only the displayed terminal, not the native session. Flush
+    // committed input first, keeping an active IME and its textarea intact.
+    if (typeof term.reset === "function") {
+      const reset = term.reset;
+      term.reset = function (...args) { flush(); return reset.apply(this, args); };
+    }
+    if (typeof term.dispose === "function") {
+      const originalDispose = term.dispose;
+      term.dispose = function (...args) { dispose(); return originalDispose.apply(this, args); };
+    }
+    installed.set(term, { flush, dispose });
+    return true;
   }
-});
+  const api = {
+    install,
+    flush: (term) => installed.get(term)?.flush(),
+    composing: (term) => term?._core?._compositionHelper?.isComposing === true,
+  };
+  if (typeof module !== "undefined" && module.exports) module.exports = api;
+  else if (root) root.SessionholicTerminalIme = api;
+})(typeof window !== "undefined" ? window : null);
+`;
+const appSource = fs.readFileSync(path.join(__dirname, "../web/app.js"), "utf8");
+const terminalModCheck = appSource.match(/^function anyTerminalMod\(\) \{[\s\S]*?^}/m)?.[0];
+const terminalKeyEvent = appSource.match(/^function xtermKeyEvent\(event\) \{[\s\S]*?^}/m)?.[0];
+const appKeyConnection = appSource.match(/^ +sender\.attachCustomKeyEventHandler\?\.\([\s\S]*?\);/m)?.[0];
+assert.ok(terminalModCheck && terminalKeyEvent && appKeyConnection, "review the fixture if the terminal key hookup changes");
+const connectAppKey = new vm.Script([terminalModCheck, terminalKeyEvent, appKeyConnection].join("\n"));
 
-for (const screenReader of [false, true]) {
-  test("direct keyup preserves a jamo without a DOM edit during native commit, screenReader=" + screenReader, () => {
-    for (const [keypress, timer] of [[false, "after"], [true, "after"], [true, "during"], [true, "last"]]) {
-      const f = directFixture(true, screenReader);
-      f.trigger("compositionstart");
-      f.edit("insertCompositionText", "앞", 0, 0, { isComposing: true });
-      f.trigger("compositionupdate", { data: "앞" });
-      f.trigger("compositionend", { data: "앞" });
-      const key = { key: "ㅎ", keyCode: 71 };
-      f.trigger("keydown", key);
-      if (timer === "during") f.tick();
-      if (keypress) f.trigger("keypress", { ...key, charCode: "ㅎ".charCodeAt(0) });
-      f.trigger("keyup", key);
-      assert.deepEqual(f.chunks, ["앞"]);
-      assert.equal(f.view.textContent, "ㅎ");
-      assert.equal(f.classes.has("active"), true);
-      if (timer === "after") f.tick();
-      f.key("ㅏ", 75);
-      f.key("ㄴ", 83);
-      f.tick();
-      f.key("Enter", 13);
-      assert.deepEqual(f.chunks, ["앞", "한", "\r"]);
-    }
-  });
-
-  test("a separate matching key after a late native insertion starts direct input, screenReader=" + screenReader, () => {
-    for (const nativeText of ["ㄱ", "그"]) {
-      const f = directFixture(true, screenReader);
-      f.trigger("compositionstart");
-      f.trigger("compositionupdate", { data: "ㄱ" });
-      f.trigger("compositionend", { data: nativeText });
-      f.trigger("keydown", { key: "Process", keyCode: 229 });
-      f.edit("insertText", nativeText);
-      f.trigger("keyup", { key: "Process", keyCode: 229 });
-      ipadStroke(f, "ㄱ", "ㄱ", false, 82);
-      assert.deepEqual(f.chunks, [nativeText]);
-      assert.equal(f.view.textContent, "ㄱ");
-      f.edit("insertText", "ㅏ");
-      f.key("Enter", 13);
-      assert.deepEqual(f.chunks, [nativeText, "가", "\r"]);
-    }
-  });
+function appKeyHandler(adapter) {
+  return (term, clock) => {
+    assert.equal(adapter.install(term, clock), true);
+    connectAppKey.runInNewContext({ window: { SessionholicTerminalIme: adapter }, state: {}, sender: term });
+  };
 }
 
-test("Safari replacements after the native fallback preserve the following syllable", () => {
-  for (const tickBeforeKey of [false, true]) {
-    const f = directFixture();
-    f.trigger("compositionstart");
-    f.edit("insertCompositionText", "앞", 0, 0, { isComposing: true });
-    f.trigger("compositionupdate", { data: "앞" });
-    f.trigger("compositionend", { data: "앞" });
-    f.edit("insertText", "ㅎ");
-    if (tickBeforeKey) {
-      f.tick();
-      f.key("ㅎ", 229);
-    } else {
-      f.trigger("keydown", { key: "ㅎ", keyCode: 229 });
-      f.trigger("keyup", { key: "ㅎ", keyCode: 229 });
-    }
-    f.tick();
-    safariStroke(f, "하", true);
-    safariStroke(f, "한", true);
-    assert.equal(f.view.textContent, "한");
-    f.key("Enter", 13);
-    assert.equal(f.chunks.join(""), "ㅎ앞ㅎ한\r");
+function endNative(f, committed = "앞", preview = committed, late = false) {
+  f.trigger("compositionstart");
+  if (!late) f.edit("insertCompositionText", preview, 0, 0, { isComposing: true });
+  f.trigger("compositionupdate", { data: preview });
+  f.trigger("compositionend", { data: committed });
+  assert.equal(f.term._core._compositionHelper._isSendingComposition, true);
+}
+
+const scenarios = [];
+const hieut = { key: "ㅎ", keyCode: 71 };
+const ah = { key: "ㅏ", keyCode: 75 };
+const processKey = { key: "Process", keyCode: 229 };
+const press = (f, key) => f.trigger("keypress", { ...key, charCode: key.key.charCodeAt(0) });
+// Dispatch the reported mixed sequences even if xterm cancels a key's default action.
+for (const timerBeforePress of [false, true]) {
+  for (const [action, finish] of Object.entries({
+    Enter: (f) => f.key("Enter", 13),
+    Space: (f) => f.key(" ", 32),
+    blur: (f) => f.trigger("blur"),
+    paste: (f) => f.trigger("paste", { clipboardData: { getData: () => "붙여넣기" } }, f.root),
+    reset: (f) => f.term.reset(),
+    Backspace: (f) => f.key("Backspace", 8),
+  })) {
+    scenarios.push(["jamo keypress " + (timerBeforePress ? "after" : "before") + " timer, then " + action, (f) => {
+      endNative(f);
+      f.trigger("keydown", hieut);
+      if (timerBeforePress) f.tick();
+      press(f, hieut);
+      finish(f);
+      f.trigger("keyup", hieut);
+    }]);
   }
+}
+for (const nativeText of ["ㄱ", "그"]) {
+  scenarios.push(["late native " + nativeText + " followed by an independent key and vowel", (f) => {
+    endNative(f, nativeText, "ㄱ", true);
+    f.trigger("keydown", processKey);
+    f.edit("insertText", nativeText);
+    f.trigger("keyup", processKey);
+    const key = { key: "ㄱ", keyCode: 82 };
+    f.trigger("keydown", key);
+    press(f, key);
+    f.edit("insertText", key.key);
+    f.trigger("keyup", key);
+    f.tick();
+    f.key("ㅏ", 75);
+    f.key("Enter", 13);
+  }]);
+}
+for (const data of [".", " ", "a", "日本"]) {
+  scenarios.push(["unkeyed jamo followed by 229 edit " + JSON.stringify(data), (f) => {
+    endNative(f);
+    f.edit("insertText", "ㅎ");
+    f.trigger("keydown", processKey);
+    f.edit("insertText", data);
+    f.trigger("keyup", processKey);
+    f.key("Enter", 13);
+  }]);
+}
+for (const [preview, committed] of [["ㅋ", "ㄱ"], ["ㄱ", "ㅋ"]]) {
+  scenarios.push(["jamo matching the native " + (preview === "ㄱ" ? "preview" : "committed text"), (f) => {
+    endNative(f, committed, preview, true);
+    const key = { key: "ㄱ", keyCode: 82 };
+    f.trigger("keydown", key);
+    press(f, key);
+    f.edit("insertText", key.key);
+    f.trigger("keyup", key);
+  }]);
+}
+function safariAfterNative(f, timerBeforeKey) {
+  endNative(f);
+  f.edit("insertText", "ㅎ");
+  if (timerBeforeKey) f.tick();
+  f.trigger("keydown", { key: "ㅎ", keyCode: 229 });
+  f.trigger("keyup", { key: "ㅎ", keyCode: 229 });
+  f.tick();
+  safariStroke(f, "하", true);
+  safariStroke(f, "한", true);
+  f.key("Enter", 13);
+}
+scenarios.push(["Safari replacements following a 229 key received during the native commit",
+  (f) => safariAfterNative(f, false)]);
+test("a Safari key received after the native timer still starts a direct syllable", () => {
+  const f = directFixture();
+  safariAfterNative(f, true);
+  assert.equal(f.chunks.join(""), "ㅎ앞ㅎ한\r");
 });
+scenarios.push(["overlapping jamo keydowns followed by a final consonant", (f) => {
+  endNative(f);
+  f.trigger("keydown", hieut);
+  f.trigger("keydown", ah);
+  press(f, hieut);
+  f.trigger("keyup", hieut);
+  press(f, ah);
+  assert.equal(f.classes.has("active"), false);
+  f.trigger("keyup", ah);
+  f.key("ㄴ", 83);
+  f.key("Enter", 13);
+}]);
+
+const mainModule = { exports: {} };
+vm.runInNewContext(mainImeSource, { module: mainModule });
+const mainKeyHandler = appKeyHandler(mainModule.exports), currentKeyHandler = appKeyHandler(ime);
+for (const screenReader of [false, true]) {
+  for (const [label, replay] of scenarios) {
+    test("matches main for " + label + ", screenReader=" + screenReader, () => {
+      const output = (handler) => {
+        const f = directFixture(true, screenReader, handler);
+        replay(f);
+        f.tick();
+        return f.chunks.join("");
+      };
+      assert.equal(output(currentKeyHandler), output(mainKeyHandler));
+    });
+  }
+}
 
 test("screen reader mode keeps direct input and cursor preview", () => {
   for (const enabled of [false, true]) {

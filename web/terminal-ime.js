@@ -53,7 +53,7 @@
     return split[initial]?.[0] || "";
   }
 
-  function installDirect(term, helper, field, clock, flushNative, routeNativeInsertion, report) {
+  function installDirect(term, helper, field, clock, report) {
     const core = term._core, view = helper._compositionView, pasteTarget = term.element;
     if (typeof core._inputEvent !== "function" || typeof helper._handleAnyTextareaChanges !== "function" ||
         typeof helper.updateCompositionElements !== "function" || typeof field.addEventListener !== "function" ||
@@ -63,10 +63,10 @@
     const send = (text) => { if (text && !disposed) helper._coreService.triggerDataEvent(text, true); };
     let pending = "", keyJamo = "", browserSyllable = false, replacing = false;
     let range = null, backspaceEdit = false, disposed = false, revision = 0;
-    let editedBeforeKey = false, directKeyDuringCommit = null, safariReplacementStart = null;
+    let editedBeforeKey = false;
     let trace = report && [], usedFallback = false;
-    const watches = new Set();
-    const native = (event) => event.isComposing || helper.isComposing;
+    const watches = new Set(), nativeKeys = new Set();
+    const native = (event) => event.isComposing || helper.isComposing || helper._isSendingComposition;
     const enabled = () => !field.readOnly;
     const inProgress = () => !!(pending || keyJamo);
     function reportTrace() {
@@ -128,7 +128,7 @@
       }
       range = null;
       browserSyllable = replacing = backspaceEdit = editedBeforeKey = false;
-      directKeyDuringCommit = safariReplacementStart = null;
+      nativeKeys.clear();
       reportTrace();
     }
     function erase(updateField) {
@@ -160,25 +160,8 @@
     };
     core._inputEvent = function (event) {
       if (disposed) return false;
-      const directKey = directKeyDuringCommit?.key;
-      const replacementStart = safariReplacementStart;
-      directKeyDuringCommit = safariReplacementStart = null;
-      if (!enabled() || native(event)) return inputEvent.call(this, event);
+      if (!enabled() || native(event) || nativeKeys.size) return inputEvent.call(this, event);
       const data = event.data || "", type = event.inputType;
-      const offset = field.selectionEnd - data.length;
-      const safariReplacement = type === "insertReplacementText" && offset === replacementStart && hangul.test(data);
-      if (helper._isSendingComposition) {
-        // Keep xterm's native edits in the FIFO unless a distinct key and its
-        // DOM insertion both establish that direct Hangul input has started.
-        const route = type === "insertText" && data
-          ? routeNativeInsertion(offset, data, jamo.test(data) && data === directKey) : "native";
-        if (route !== "direct") {
-          // The first unkeyed edit follows the native fallback. If Safari
-          // subsequently replaces that same jamo, keep the resulting syllable.
-          if ((route === "unkeyed" && jamo.test(data)) || safariReplacement) safariReplacementStart = offset;
-          return inputEvent.call(this, event);
-        }
-      }
       if (type === "deleteContentBackward" && inProgress()) {
         revision++;
         record("input", event);
@@ -192,7 +175,7 @@
       const replacement = replacing || type === "insertReplacementText";
       const bareRun = type === "insertText" && !replacement && data.length > 1 && inProgress() && !/[가-힣]/.test(data);
       const koreanEdit = (type === "insertText" && (data.length === 1 || replacing || bareRun) ||
-        type === "insertReplacementText" && (inProgress() || safariReplacement)) && hangul.test(data);
+        type === "insertReplacementText" && inProgress()) && hangul.test(data);
       if (koreanEdit) {
         usedFallback = true;
         editedBeforeKey = true;
@@ -243,37 +226,16 @@
     function keyEvent(event, next) {
       if (disposed) return false;
       const type = event.type;
-      if (type === "keydown") {
-        directKeyDuringCommit = null;
-        if (event.keyCode !== 229) safariReplacementStart = null;
-      }
-      if (!enabled() || native(event)) return next(event);
+      const passThrough = native(event) || nativeKeys.size > 0;
+      // A keydown can synchronously finish the native commit inside xterm.
+      // Leave jamo strokes on that path through keyup, including overlapping keys.
+      const keyId = event.code || event.keyCode || event.key;
+      if (passThrough && type === "keydown" && jamo.test(event.key || "")) nativeKeys.add(keyId);
+      if (type === "keyup") nativeKeys.delete(keyId);
+      if (!enabled() || passThrough) return next(event);
       const key = type === "keypress" && event.charCode ? String.fromCharCode(event.charCode) : event.key || "";
       const chord = event.ctrlKey || event.metaKey || event.altKey;
       const backspace = key === "Backspace" || event.keyCode === 8;
-      const waitingKey = directKeyDuringCommit;
-      if ((type === "keypress" && key === waitingKey?.key) ||
-          (type !== "keyup" && event.keyCode === 229 && safariReplacementStart !== null && !backspace)) {
-        next(event);
-        return false;
-      }
-      if (type === "keyup" && waitingKey &&
-          (key === waitingKey.key || waitingKey.code && event.keyCode === waitingKey.code)) {
-        directKeyDuringCommit = null;
-        // A released direct key can arrive without a DOM edit. The native
-        // portion still owns the current textarea; commit it before the jamo.
-        flushNative();
-        revision++;
-        beginKey(waitingKey.key);
-      }
-      if (helper._isSendingComposition) {
-        if (next(event) === false) return false;
-        if (type === "keydown" && !chord && event.keyCode !== 229 && jamo.test(key)) {
-          directKeyDuringCommit = { key, code: event.keyCode };
-          return false;
-        }
-        return true;
-      }
       const modifier = /^(Shift|Control|Alt|Meta|CapsLock|AltGraph)$/.test(key);
       const unknown = event.keyCode === 0 && (!key || key === "Unidentified" || key === "Process");
       if (type === "keyup") {
@@ -320,6 +282,7 @@
     }
     const blur = () => flush(true, "blur");
     const paste = (event) => {
+      if (native(event) || nativeKeys.size) return;
       flush(true, "paste");
       // xterm handles clipboardData itself but does not cancel the DOM paste.
       if (enabled() && !term.options.screenReaderMode && event.clipboardData) event.preventDefault();
@@ -356,10 +319,7 @@
         typeof helper.compositionstart !== "function" || typeof helper.keydown !== "function" || typeof helper._finalizeComposition !== "function" ||
         !helper._compositionPosition || typeof helper._coreService?.triggerDataEvent !== "function") return false;
     const start = helper.compositionstart, keydown = helper.keydown, pending = [];
-    let sentUpTo = 0, disposed = false, compositionEndData = "";
-    // The vendor's compositionend listener calls the helper without the event.
-    const noteCompositionEnd = (event) => { compositionEndData = event.data || ""; };
-    field.addEventListener?.("compositionend", noteCompositionEnd, true);
+    let sentUpTo = 0, disposed = false;
     const markPending = () => { helper._isSendingComposition = pending.length > 0; };
     function emit(from, end) {
       if (disposed) return;
@@ -379,23 +339,7 @@
       emit(commit.start + commit.alreadySent, end);
     }
     const flush = () => { for (const commit of [...pending]) send(commit); };
-    function routeInsertion(offset, data, hasKey) {
-      const last = pending[pending.length - 1];
-      if (!Number.isInteger(offset) || offset < last.start) return "native";
-      const matches = data === last.endData || data === last.preview || data === last.nativeTail;
-      if (offset < last.caret || (offset === last.caret && matches && !last.editComplete)) {
-        if (matches) {
-          last.caret = Math.max(last.caret, offset + data.length);
-          last.editComplete = true;
-        }
-        return "native";
-      }
-      if (!hasKey) return matches ? "native" : "unkeyed";
-      last.end = offset;
-      flush();
-      return "direct";
-    }
-    const direct = installDirect(term, helper, field, clock, flush, routeInsertion, report);
+    const direct = installDirect(term, helper, field, clock, report);
     const flushInput = () => { flush(); direct?.flush(); };
     helper.keydown = function (event) {
       // Native IME state is authoritative even when a browser supplies a real
@@ -405,7 +349,6 @@
     };
     helper.compositionstart = function (...args) {
       if (disposed) return;
-      compositionEndData = "";
       direct?.nativeStart();
       start.apply(this, args);
       const position = this._compositionPosition;
@@ -424,22 +367,12 @@
         flush(); emit(position.start, end); markPending();
         return;
       }
-      const caret = field.selectionEnd ?? field.value.length;
-      const edited = field.value.slice(position.start, caret);
-      const preview = this._compositionView.textContent || "";
-      const endData = compositionEndData;
-      compositionEndData = "";
-      const nativeText = endData || preview;
-      const nativeTail = nativeText.startsWith(edited) ? nativeText.slice(edited.length) : "";
-      const commit = { start: position.start, caret, endData, preview, nativeTail, end: null,
-        editComplete: !!nativeText && edited === nativeText,
-        alreadySent: (this._dataAlreadySent || "").length, timer: null };
+      const commit = { start: position.start, end: null, alreadySent: (this._dataAlreadySent || "").length, timer: null };
       pending.push(commit); markPending();
       commit.timer = clock.setTimeout(() => send(commit), 0);
     };
     const dispose = () => {
       disposed = true;
-      field.removeEventListener?.("compositionend", noteCompositionEnd, true);
       direct?.dispose();
       for (const commit of pending.splice(0)) clock.clearTimeout(commit.timer);
       markPending();
