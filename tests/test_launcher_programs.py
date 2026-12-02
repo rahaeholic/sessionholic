@@ -440,7 +440,15 @@ class WorkflowTest(unittest.TestCase):
             flow.follow_continued([{**record, "alive": False, "closed": True, "nativeSource": successor, "continuedFrom": old}])
             terminals.relink_continued.assert_not_called()
             self.assertEqual(flow.continued_ref(ref)["sessionId"], new)
+            # Listed again (resumed by hand), the earlier session is itself; listed no more, it is followed.
             board.source.side_effect = lambda value: {**value, "listed": True}
+            self.assertEqual(flow.resolve_source(ref)["sessionId"], old)
+
+            def only_successor(value):
+                if value.get("sessionId") != new:
+                    raise ValueError("unlisted")
+                return {**value, "listed": True}
+            board.source.side_effect = only_successor
             self.assertEqual(flow.resolve_source(ref)["sessionId"], new)
 
     def test_pc_claude_over_ssh_links_by_the_conversation_zz_named(self):

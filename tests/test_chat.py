@@ -1323,6 +1323,24 @@ class ChatClaudeTest(unittest.TestCase):
     def control(self, command, value=None, request='control-0001'):
         return self.chat.command({'source': CLAUDE_REF, 'command': command, 'value': value, 'requestId': request})
 
+    def test_a_reference_to_a_session_sent_to_the_background_reads_and_sends_where_it_continues(self):
+        old = '1' + CLAUDE_SID[1:]
+        ref = {'host': HOST['name'], 'agent': 'claude', 'id': old, 'home': '.claude', 'sessionId': old}
+        with self.assertRaises(ValueError):
+            self.chat.state({'source': ref})
+        self.terminal(kind='background')
+        self.flow.continued = {(HOST['name'], old): {'host': HOST['name'], 'agent': 'claude', 'id': CLAUDE_REF['id'],
+                                                     'home': None, 'cwd': str(self.project), 'kind': 'background',
+                                                     'sessionId': CLAUDE_SID}}
+        self.messages = [{'role': 'assistant', 'text': '이어진 답'}]
+        view = self.chat.state({'source': ref})
+        # The screen that asked about the earlier session accepts the answer as that session's.
+        self.assertEqual(view['route'], ref)
+        self.assertEqual(view['continuedIn']['sessionId'], CLAUDE_SID)
+        self.assertEqual(view['messages'][0]['text'], '이어진 답')
+        self.assertEqual(self.chat.source(ref)[0]['sessionId'], CLAUDE_SID)
+        self.assertNotIn('continuedIn', self.chat.state({'source': CLAUDE_REF}))
+
     def test_workerless_interactive_chat_requires_an_exact_terminal(self):
         self.row.update(id='', kind='interactive', status='idle', runtimeReadToken='a' * 16 + ':1')
         stream = SimpleNamespace(name=HOST['name'], stopping=False)

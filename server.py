@@ -1870,7 +1870,6 @@ class Workflow:
         A browser cannot promote an arbitrary ID/cwd into a runnable source. The saved
         reference supplies the selector, and its owning host verifies it before a plan.
         """
-        ref = self.continued_ref(ref)
         try:
             source = self.board.source(ref)
             if isinstance(ref, dict) and ref.get("sessionId") and source.get("sessionId") != ref["sessionId"]:
@@ -1879,6 +1878,15 @@ class Workflow:
         except ValueError as original:
             if not isinstance(ref, dict):
                 raise
+            # Only a session listed no more is followed to the one its conversation continues in.
+            continued = self.continued_ref(ref)
+            if continued is not ref:
+                try:
+                    source = self.board.source(continued)
+                    if source.get("sessionId") == continued.get("sessionId"):
+                        return source
+                except ValueError:
+                    pass
             record = self.recoveries.get(ref)
             if record is None:
                 raise original

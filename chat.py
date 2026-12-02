@@ -582,7 +582,20 @@ class Chat:
         source, host = self.source(ref, sending=False)
         identity = self.identity(source)
         key = self.state_key(source)
+        follow = getattr(self.workflow, 'continued_ref', None)
+        continued = follow(ref) if callable(follow) else ref
+        # Claude Code sent the session this reference names to the background, and its
+        # conversation was read from the session it continues in (Workflow.resolve_source).
+        followed = (continued is not ref and isinstance(continued, dict) and source.get('agent') == 'claude'
+                    and source.get('sessionId') and source.get('sessionId') == continued.get('sessionId')
+                    and source.get('sessionId') != (ref.get('sessionId') or ref.get('id')))
         def client_view(view):
+            if followed:
+                # A screen checks the answer against the session it asked about: it is told
+                # that route, and where the conversation runs now.
+                asked = {**{k: ref.get(k) for k in ('host', 'agent', 'home', 'id')},
+                         **({'sessionId': ref['sessionId']} if ref.get('sessionId') else {})}
+                return {**view, 'route': asked, 'continuedIn': self.watch_identity(source)}
             # Legacy clients still receive their original route shape even when
             # the representative was resolved with an exact execution kind.
             return {**view, 'route': identity} if source.get('listedKind') and not ref.get('kind') else view
