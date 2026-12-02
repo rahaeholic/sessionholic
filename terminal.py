@@ -1215,6 +1215,31 @@ class TerminalManager:
         self._changed()
         return True
 
+    def relink_continued(self, terminal_id, native, successor):
+        """Claude Code sent this terminal's session to the background: the conversation goes on
+        under a new id, shown by this same terminal. Only the binding the caller read is
+        replaced, by the listed successor its host's own records name (Workflow.follow_continued)."""
+        with self.lock:
+            terminal = self._get(terminal_id)
+            previous = terminal.record["metadata"]
+            if (terminal.record.get("closed") or not terminal.alive or previous.get("linkConfidence") == "estimated"
+                    or not isinstance(native, dict) or previous.get("nativeSource") != native
+                    or native.get("agent") != "claude" or native.get("kind") != "interactive"
+                    or not isinstance(successor, dict) or successor.get("agent") != "claude"
+                    or successor.get("kind") != "background" or successor.get("host") != native.get("host")
+                    or successor.get("cwd") != native.get("cwd") or not successor.get("sessionId")):
+                return False
+            metadata = _metadata({**previous, "nativeSource": successor,
+                                  "continuedFrom": native.get("sessionId") or native.get("id")})
+            terminal.record["metadata"] = metadata
+            try:
+                self._save()
+            except BaseException:
+                terminal.record["metadata"] = previous
+                raise
+        self._changed()
+        return True
+
     def unlink_estimated_native(self, terminal_id, native):
         """Clear only the estimate still matching the observed native source."""
         with self.lock:

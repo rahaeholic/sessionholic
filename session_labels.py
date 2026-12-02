@@ -220,7 +220,15 @@ class SessionLabels(_KeptRead, Goals):
                         continue  # Unidentifiable rows stay visible, without an alias.
                     if key in initial:
                         row['initialTitle'] = initial[key]
-                    row.update(self._titles(row, data['labels'].get(key, {}).get('title')))
+                    title = data['labels'].get(key, {}).get('title')
+                    earlier = row.get('continuedFrom') if agent == 'claude' and not title else None
+                    if earlier:
+                        # Claude Code sent that session to the background as this one: the name
+                        # given to the conversation stays until this row gets one of its own.
+                        earlier_key = _row_key({'host': host['name'], 'agent': 'claude', 'id': earlier,
+                                                'sessionId': earlier, 'home': row.get('home')})
+                        title = data['labels'].get(earlier_key, {}).get('title') if earlier_key else None
+                    row.update(self._titles(row, title))
         return {**snapshot, 'sessionLabels': {'ok': initial_error is None, 'revision': data['revision'],
                 **(initial_error.payload if initial_error else {})}}
 
