@@ -673,6 +673,87 @@ for (const part of ['answer', 'question']) {
   });
 }
 
+const separateReplyCases = [
+  { part: 'answer', outcome: '성공' },
+  { part: 'answer', outcome: '400 거절' },
+  { part: 'question', outcome: '400 거절', manual: true },
+  { part: 'answer', outcome: '미확인 후 재시도', recommendation: true },
+];
+for (const { part, outcome, manual, recommendation } of separateReplyCases) {
+  test(`복원한 일반 답글은 별도 답장 ${outcome} 뒤에도 원래 대상(${part})을 유지한다`, async () => {
+    const draft = '복원할 답글', quickText = '별도로 보낼 답장';
+    const sent = [], chats = [{ id: 'chat-one', text: '이전 질문', answer: `이전 답변\n\n👉 ${quickText}`, status: 'complete' }];
+    let nextId = 0;
+    const call = async (url, options) => {
+      if (url.includes('availability')) return { enabled: true };
+      if (url === '/api/woni' && options?.method === 'POST') {
+        const request = JSON.parse(JSON.stringify(options.body));
+        sent.push(request);
+        if (sent.length === 1 || (sent.length === 2 && outcome === '400 거절')) {
+          throw Object.assign(Error('메시지를 받지 못했어요.'), { status: 400 });
+        }
+        if (sent.length === 2 && recommendation) throw Error('연결 끊김');
+        chats.push({ id: request.requestId, text: request.text, status: 'queued' });
+      }
+      return { chats: [...chats], activity: {} };
+    };
+    const { nodes, app, storage } = fixture(call, new Map(), undefined, {
+      crypto: { randomUUID: () => `request-${++nextId}-fixture` },
+      quickReplies: () => [quickText],
+    });
+    const input = nodes['woni-input'], messages = nodes['woni-messages'];
+    const submit = () => nodes['woni-form'].listeners.submit({ preventDefault() {} });
+    const pendingKey = 'sessionholic:woni:pending';
+    await app.check(call, { upload: async () => ({ id: rejectedFile.id }) });
+    nodes['woni-open'].click(); await settle();
+    buttonOf(byClass(messages, part === 'answer' ? 'assistant' : 'user')[0], '답글').click();
+    input.value = draft;
+    if (manual) {
+      nodes['woni-files'].files = [{ name: rejectedFile.name, size: 1 }];
+      nodes['woni-files'].listeners.change();
+      await settle();
+    }
+    const firstSend = submit();
+    if (manual) input.value = '새로 작성한 초안';
+    await firstSend; await settle();
+    if (manual) {
+      assert.equal(input.value, '새로 작성한 초안');
+      input.value = '';
+      buttonOf(messages, '입력창에 복원').click();
+    }
+    assert.equal(input.value, draft);
+    assert.equal(sent.length, 1);
+    const replyTo = { id: 'chat-one', part };
+    const files = manual ? { attachments: [rejectedFile.id] } : {};
+    assert.deepEqual(sent[0], { text: draft, requestId: 'request-1-fixture', ...files, replyTo });
+    if (manual) { input.value = ''; input.listeners.input({}); }
+    if (recommendation) {
+      await buttonOf(messages, quickText).click();
+      assert.equal(storage.has(pendingKey), true);
+      await submit();
+      assert.equal(sent.length, 2);
+      nodes['woni-close'].click(); nodes['woni-open'].click(); await settle();
+      await buttonOf(messages, '다시 보내기').click();
+    } else {
+      nodes['woni-quick'].click();
+      await buttonOf(nodes['woni-quick-options'], quickText).click();
+    }
+    await settle();
+    const quickPost = { text: quickText, requestId: 'request-2-fixture', replyTo };
+    assert.deepEqual(sent.slice(1), recommendation ? [quickPost, quickPost] : [quickPost]);
+    assert.equal(storage.has(pendingKey), false);
+    assert.equal(input.value, manual ? '' : draft);
+    assert.deepEqual(byClass(nodes['woni-attachments'], 'woni-file-name').map(node => node.textContent),
+      manual ? [rejectedFile.name] : []);
+    const replyWasVisible = !nodes['woni-reply'].hidden;
+    if (outcome === '400 거절') assert.ok(buttonOf(messages, '입력창에 복원'));
+    await submit(); await settle();
+    assert.deepEqual(sent.at(-1), { text: manual ? '첨부한 파일을 확인해 줘' : draft, requestId: 'request-3-fixture', ...files, replyTo });
+    assert.equal(replyWasVisible, true);
+    assert.equal(nodes['woni-reply'].hidden, true);
+  });
+}
+
 test('맡긴 일은 같은 응답에 다시 그리지 않고, 잠그면 지우고 다시 열면 접힌 상태로 그린다', async () => {
   const running = { id: 'running', status: 'running', title: '이전 작업 제목', result: '이전 작업 결과', work: '이전 작업 기록' };
   const closed = { id: 'closed', status: 'complete', title: '이전 완료 작업' };
