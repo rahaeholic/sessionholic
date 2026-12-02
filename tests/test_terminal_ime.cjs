@@ -431,6 +431,74 @@ test("native final data and preview each take precedence over a matching jamo ke
   }
 });
 
+for (const screenReader of [false, true]) {
+  test("direct keyup preserves a jamo without a DOM edit during native commit, screenReader=" + screenReader, () => {
+    for (const [keypress, timer] of [[false, "after"], [true, "after"], [true, "during"], [true, "last"]]) {
+      const f = directFixture(true, screenReader);
+      f.trigger("compositionstart");
+      f.edit("insertCompositionText", "앞", 0, 0, { isComposing: true });
+      f.trigger("compositionupdate", { data: "앞" });
+      f.trigger("compositionend", { data: "앞" });
+      const key = { key: "ㅎ", keyCode: 71 };
+      f.trigger("keydown", key);
+      if (timer === "during") f.tick();
+      if (keypress) f.trigger("keypress", { ...key, charCode: "ㅎ".charCodeAt(0) });
+      f.trigger("keyup", key);
+      assert.deepEqual(f.chunks, ["앞"]);
+      assert.equal(f.view.textContent, "ㅎ");
+      assert.equal(f.classes.has("active"), true);
+      if (timer === "after") f.tick();
+      f.key("ㅏ", 75);
+      f.key("ㄴ", 83);
+      f.tick();
+      f.key("Enter", 13);
+      assert.deepEqual(f.chunks, ["앞", "한", "\r"]);
+    }
+  });
+
+  test("a separate matching key after a late native insertion starts direct input, screenReader=" + screenReader, () => {
+    for (const nativeText of ["ㄱ", "그"]) {
+      const f = directFixture(true, screenReader);
+      f.trigger("compositionstart");
+      f.trigger("compositionupdate", { data: "ㄱ" });
+      f.trigger("compositionend", { data: nativeText });
+      f.trigger("keydown", { key: "Process", keyCode: 229 });
+      f.edit("insertText", nativeText);
+      f.trigger("keyup", { key: "Process", keyCode: 229 });
+      ipadStroke(f, "ㄱ", "ㄱ", false, 82);
+      assert.deepEqual(f.chunks, [nativeText]);
+      assert.equal(f.view.textContent, "ㄱ");
+      f.edit("insertText", "ㅏ");
+      f.key("Enter", 13);
+      assert.deepEqual(f.chunks, [nativeText, "가", "\r"]);
+    }
+  });
+}
+
+test("Safari replacements after the native fallback preserve the following syllable", () => {
+  for (const tickBeforeKey of [false, true]) {
+    const f = directFixture();
+    f.trigger("compositionstart");
+    f.edit("insertCompositionText", "앞", 0, 0, { isComposing: true });
+    f.trigger("compositionupdate", { data: "앞" });
+    f.trigger("compositionend", { data: "앞" });
+    f.edit("insertText", "ㅎ");
+    if (tickBeforeKey) {
+      f.tick();
+      f.key("ㅎ", 229);
+    } else {
+      f.trigger("keydown", { key: "ㅎ", keyCode: 229 });
+      f.trigger("keyup", { key: "ㅎ", keyCode: 229 });
+    }
+    f.tick();
+    safariStroke(f, "하", true);
+    safariStroke(f, "한", true);
+    assert.equal(f.view.textContent, "한");
+    f.key("Enter", 13);
+    assert.equal(f.chunks.join(""), "ㅎ앞ㅎ한\r");
+  }
+});
+
 test("screen reader mode keeps direct input and cursor preview", () => {
   for (const enabled of [false, true]) {
     const f = directFixture(true, enabled);
