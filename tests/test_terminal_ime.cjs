@@ -367,14 +367,34 @@ test("native IME commits literal jamo as a unit and stays separate from fallback
   }
 });
 
-test("native pending commit ends at the next direct insertion", () => {
+for (const [preview, committed, appended] of [
+  ["한", "한", "."], ["한", "한", " "],
+  ["ㅋ", "ㅋㅋ", ""], ["ㄱ", "ㄱㅅ", ""], ["にほん", "日本", ""], ["니", "닌", ""],
+]) {
+  test("native FIFO sends " + JSON.stringify(committed + appended) + " before Enter", () => {
+    const f = directFixture();
+    f.trigger("compositionstart");
+    if (appended) f.edit("insertCompositionText", preview, 0, 0, { isComposing: true });
+    f.trigger("compositionupdate", { data: preview });
+    f.trigger("compositionend", { data: committed });
+    f.trigger("keydown", { key: "Process", keyCode: 229, isComposing: false });
+    f.edit("insertText", appended || committed);
+    f.trigger("keyup", { key: "Process", keyCode: 229, isComposing: false });
+    f.tick();
+    assert.equal(f.chunks.join(""), committed + appended);
+    f.key("Enter", 13);
+    assert.equal(f.chunks.join(""), committed + appended + "\r");
+  });
+}
+
+test("native pending commit ends at the next direct insertion with its own keydown", () => {
   for (const tail of [["ㅏ", "ㄴ"], ["ㅏㄴ"]]) {
     const f = directFixture();
     f.trigger("compositionstart");
     f.edit("insertCompositionText", "앞", 0, 0, { isComposing: true });
     f.trigger("compositionupdate", { data: "앞" });
     f.trigger("compositionend");
-    f.edit("insertText", "ㅎ");
+    ipadStroke(f, "ㅎ", "ㅎ", false, 71);
     f.tick();
     for (const data of tail) f.edit("insertText", data);
     f.key("Enter", 13);
@@ -387,12 +407,28 @@ test("a late native final insertion stays in the FIFO before an identical direct
   f.trigger("compositionstart");
   f.trigger("compositionupdate", { data: "ㄱ" });
   f.trigger("compositionend");
+  f.trigger("keydown", { key: "Process", keyCode: 229 });
   f.edit("insertText", "ㄱ"); // Supplies the pending native update.
+  f.trigger("keyup", { key: "Process", keyCode: 229 });
+  f.tick();
   f.edit("insertText", "ㄱ"); // A separate direct key at the new caret.
   f.edit("insertText", "ㅏ");
   f.key("Enter", 13);
   f.tick();
   assert.deepEqual(f.chunks, ["ㄱ", "가", "\r"]);
+});
+
+test("native final data and preview each take precedence over a matching jamo keydown", () => {
+  for (const [preview, end, inserted] of [["ㅋ", "ㄱ", "ㄱ"], ["ㄱ", "ㅋ", "ㄱ"]]) {
+    const f = directFixture();
+    f.trigger("compositionstart");
+    f.trigger("compositionupdate", { data: preview });
+    f.trigger("compositionend", { data: end });
+    ipadStroke(f, inserted, inserted, false, 82);
+    assert.deepEqual(f.chunks, [inserted]);
+    assert.equal(f.classes.has("active"), false);
+    assert.deepEqual(f.traces, []);
+  }
 });
 
 test("screen reader mode keeps direct input and cursor preview", () => {
