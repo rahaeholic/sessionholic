@@ -13,7 +13,7 @@
   let replyTarget = null, filter = null, view = "chat", latestData = null, workData = null, workError = "";
   let mobileNavigation, activityBar;
   let archiveStale = false, archiveRevision = null;
-  let pendingState = "uncertain", keepReplyAfterPending = false;
+  let pendingState = "uncertain";
   let sendRejection = "", restoredDecisionId = null;
   const rejectedDrafts = new Map();
   let enabled = false, focusId = null;
@@ -153,10 +153,13 @@
   }
   // target: the Woni answer being replied to. A suggestion tapped while replying to that answer goes as a reply to it.
   async function sendSuggestion(text, target = null) {
+    if (restoredDecisionId || (replyTarget && (input.value || attachments.length))) {
+      status.textContent = "작성 중인 답장을 먼저 보내거나 지워 주세요.";
+      return;
+    }
     if (pending || sending || uploading) { status.textContent = "이전 메시지의 전송 여부를 먼저 확인해 주세요."; return; }
     const reply = target ? { id: target.id, part: target.part } : null;
-    const keepDraftReply = !!input.value || attachments.length > 0;
-    savePending({ text, requestId: crypto.randomUUID(), ...(reply ? { replyTo: reply } : {}) }, keepDraftReply);
+    savePending({ text, requestId: crypto.randomUUID(), ...(reply ? { replyTo: reply } : {}) });
     // The reply bar closes only when it was on this answer; a bar on another message stays for the composer.
     if (reply && replyTarget?.id === reply.id && replyTarget.part === reply.part) replyBox.hidden = true;
     leaveStream();
@@ -167,15 +170,9 @@
   function savedPending() {
     try { return JSON.parse(sessionStorage.getItem(pendingKey) || "null"); } catch (_) { return null; }
   }
-  function savePending(value, keepDraftReply = false) {
+  function savePending(value) {
     pending = value;
-    keepReplyAfterPending = keepDraftReply;
     try { if (value) sessionStorage.setItem(pendingKey, JSON.stringify(value)); else sessionStorage.removeItem(pendingKey); } catch (_) {}
-  }
-  function finishPendingReply({ replyTo }) {
-    if (!replyTo || replyTarget?.id !== replyTo.id || replyTarget.part !== replyTo.part) return;
-    if (!keepReplyAfterPending || (!input.value && !attachments.length)) replyTarget = null;
-    replyBox.hidden = !replyTarget;
   }
   function hasDraft() {
     return !!input.value || !!attachments.length || uploading || !!pending || !!replyTarget || rejectedDrafts.size > 0;
@@ -1705,7 +1702,9 @@
     if (pending && chats.some((chat) => chat.id === pending.requestId)) {
       const ids = new Set(pending.attachments || []);
       attachments = attachments.filter((item) => !ids.has(item.id));
-      finishPendingReply(pending);
+      if (pending.replyTo && replyTarget && pending.replyTo.id === replyTarget.id && pending.replyTo.part === replyTarget.part) {
+        replyTarget = null; replyBox.hidden = true;
+      }
       savePending(null); renderAttachments();
     }
     const allChats = mergedChats(chats), visibleChats = filter ? allChats.filter((chat) => chat.stream === filter.id) : allChats;
@@ -1980,11 +1979,7 @@
     if (files.length) { event.preventDefault(); addFiles(files); }
   });
   input.addEventListener("input", (event) => {
-    if (!input.value) {
-      restoredDecisionId = null;
-      // Clearing the whole draft detaches text entered before the pending suggestion finishes.
-      if (!attachments.length) keepReplyAfterPending = false;
-    }
+    if (!input.value) restoredDecisionId = null;
     services.voice?.typed(input, event);
   });
   input.addEventListener("compositionstart", () => { composing = true; });
@@ -2024,12 +2019,14 @@
       if (!refused) {
         pendingState = "uncertain";
       } else {
-        finishPendingReply(request);
         savePending(null);
         sendRejection = message;
         const sentIds = new Set(request.attachments || []);
         const rejectedFiles = attachments.filter((item) => sentIds.has(item.id));
         const nextFiles = attachments.filter((item) => !sentIds.has(item.id));
+        if (replyTarget && request.replyTo?.id === replyTarget.id && request.replyTo.part === replyTarget.part) {
+          replyTarget = null; replyBox.hidden = true;
+        }
         if (input.value || nextFiles.length || uploading || replyTarget) {
           attachments = nextFiles;
           rejectedDrafts.set(request.requestId, { request, files: rejectedFiles });
@@ -2095,8 +2092,7 @@
       input.value = ""; attachments = []; replyTarget = null; replyBox.hidden = true; replyPicks.replaceChildren(); replyPicks.hidden = true;
       delete replyPicks.dataset.revision; messages.chatRevision = null;
       filter = null; latestData = null; workData = null; resetHistory();
-      pending = null; pendingState = "uncertain"; keepReplyAfterPending = false;
-      sendRejection = ""; restoredDecisionId = null; rejectedDrafts.clear();
+      pending = null; pendingState = "uncertain"; sendRejection = ""; restoredDecisionId = null; rejectedDrafts.clear();
       sending = false; seen = null; unread.clear(); badge();
       readThrough = null; serverRead = 0; readPosting = 0; streamRead = Object.create(null); streamMarks = false; streamPosting = Object.create(null);
       archiveStale = false; renderArchiveFollowup();
