@@ -8820,3 +8820,53 @@ body.terminal-docked .detail-head > .chat-model-controls { grid-column: 1 / -1; 
   :has(> #beuring-open:not([hidden])) > .holicii-launch { min-width: 44px; padding: 0 8px; }
   :has(> #beuring-open:not([hidden])) > .holicii-launch > span:nth-child(2) { display: none; }
 }
+
+/* 홀릭이·뷰링이 창 다듬기(라이언 2026-12-02 "UI/UX와 화면 디자인 개선"). 두 창 안에서만 적용한다. */
+/* 에이전트 색 띠: 머리글 위 3px로 어느 에이전트 창인지 늘 보이게 한다(둘 다 라이언 권한이라 잘못 보내지 않게). */
+:is(#holicii-dialog, #beuring-dialog) .woni-head { border-top: 3px solid var(--holic-fill); }
+/* 보내기 버튼과 입력창 포커스도 에이전트 색(일반 파랑 대신). 겹테두리 대신 한 겹의 색 테두리와 옅은 띠. */
+:is(#holicii-dialog, #beuring-dialog) .woni-actions .primary { background: var(--holic-fill); color: var(--on-accent); }
+:is(#holicii-dialog, #beuring-dialog) .woni-actions .primary:focus-visible { outline: 2px solid var(--holic); outline-offset: 2px; }
+:is(#holicii-dialog, #beuring-dialog) .woni-composer:focus-within { border-color: var(--holic); box-shadow: 0 0 0 3px var(--holic-tint); }
+/* 힌트를 숨기는 폰 폭에서도 보내기 버튼은 오른쪽에 둔다. */
+:is(#holicii-dialog, #beuring-dialog) .woni-actions .primary { margin-left: auto; }
+
+/* 목록: 상태 점(글자와 같은 뜻). 진행 중은 천천히 깜박인다. */
+:is(#holicii-dialog, #beuring-dialog) .holicii-item[data-tone] { position: relative; padding-left: 30px; }
+:is(#holicii-dialog, #beuring-dialog) .holicii-item[data-tone]::before { content: ""; position: absolute; left: 13px; top: 17px; width: 8px; height: 8px; border-radius: 50%; background: var(--label-3); opacity: 0.55; }
+:is(#holicii-dialog, #beuring-dialog) .holicii-item[data-tone="alert"]::before { background: var(--orange-dot); opacity: 1; }
+:is(#holicii-dialog, #beuring-dialog) .holicii-item[data-tone="unread"]::before { background: var(--holic-fill); opacity: 1; }
+:is(#holicii-dialog, #beuring-dialog) .holicii-item[data-tone="running"]::before { background: var(--green-dot); opacity: 1; animation: holicii-pulse 1.6s ease-in-out infinite; }
+:is(#holicii-dialog, #beuring-dialog) .holicii-item[data-tone="alert"] .holicii-item-meta { color: var(--orange); }
+:is(#holicii-dialog, #beuring-dialog) .holicii-item[data-tone="unread"] .woni-side-label { font-weight: 700; }
+
+/* 진행 중 카드: 흐린 글씨 대신 또렷한 글씨 + 깜박이는 점 + 진행 문구 둘째 줄. 중지 버튼은 카드 아래 같은 줄. */
+:is(#holicii-dialog, #beuring-dialog) .woni-message[data-state="working"] .woni-message-body { display: flex; flex-direction: column; gap: 4px; color: var(--label); background: var(--holic-tint); animation: none; }
+.holicii-work-head { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; }
+.holicii-work-progress { color: var(--label-2); font-size: var(--fs-sub); }
+.holicii-pulse { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--green-dot); animation: holicii-pulse 1.6s ease-in-out infinite; }
+@keyframes holicii-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+
+/* 결과 불명·중지 뒤 확인: 회색 말풍선 속 빨간 글씨 대신 주황 테두리 안내 카드. 기다림·보류는 옅은 회색 그대로. */
+:is(#holicii-dialog, #beuring-dialog) .woni-message[data-state="failed"] .woni-message-body { border: 1px solid var(--orange-dot); background: var(--orange-tint); color: var(--label); }
+:is(#holicii-dialog, #beuring-dialog) .woni-message[data-state="waiting"] .woni-message-body { background: transparent; border: 1px dashed var(--sep); }
+
+/* 빈 화면: 에이전트 얼굴·하는 일·권한을 한눈에. */
+:is(#holicii-dialog, #beuring-dialog) .woni-welcome { gap: 8px; }
+.holicii-welcome-face.holicii-face { width: 56px; height: 56px; margin-bottom: 6px; font-size: 1.375rem; }
+:is(#holicii-dialog, #beuring-dialog) .woni-welcome .holicii-welcome-scope { max-width: 40ch; padding: 6px 12px; border-radius: 999px; background: var(--holic-tint); color: var(--label); font-weight: 600; }
+
+/* 답 안의 표: 머리 줄을 에이전트 옅은 색으로. */
+:is(#holicii-dialog, #beuring-dialog) .woni-message-body th { background: var(--holic-tint); }
+
+/* 폰 폭: 답(표·긴 글)이 넓게 보이도록 답 말풍선은 한 줄을 다 쓰고 답한 시각은 그 아래 오른쪽에 둔다. */
+@media (max-width: 600px) {
+  :is(#holicii-dialog, #beuring-dialog) .woni-message.assistant { max-width: 100%; }
+  :is(#holicii-dialog, #beuring-dialog) .woni-message.assistant > .woni-message-body,
+  :is(#holicii-dialog, #beuring-dialog) .woni-message.assistant > .woni-message-body:has(+ .woni-answer-time) { display: block; max-width: 100%; }
+  :is(#holicii-dialog, #beuring-dialog) .woni-message.assistant > .woni-answer-time { display: block; margin: 4px 4px 0 0; text-align: right; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :is(#holicii-dialog, #beuring-dialog) .holicii-item[data-tone="running"]::before, .holicii-pulse { animation: none; }
+}
