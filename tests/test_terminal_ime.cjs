@@ -85,7 +85,7 @@ test("identical repeated syllables are retained and many queued commits remain i
 
 // Run the actual terminal key, input and clipboard listeners. The fixture only
 // stands in for the textarea, event propagation and renderer geometry.
-function directFixture(patched = true) {
+function directFixture(patched = true, screenReaderMode = false) {
   const timers = new Map(), chunks = [], traces = [];
   let next = 0;
   const clock = { setTimeout(fn) { timers.set(++next, fn); return next; }, clearTimeout(id) { timers.delete(id); } };
@@ -94,7 +94,7 @@ function directFixture(patched = true) {
     TextDecoder, TextEncoder, queueMicrotask };
   vm.runInNewContext(bundle.replace(entry, "var s={};s.CompositionHelper=i(3618).CompositionHelper;return(()=>{var e=s;"), box);
   const { Terminal, CompositionHelper } = box.module.exports;
-  const term = new Terminal(), core = term._core;
+  const term = new Terminal({ screenReaderMode }), core = term._core;
   // Node's EventTarget runs target listeners in registration order. A DOM
   // target calls its capture listeners first, including xterm's paste path.
   function target() {
@@ -175,6 +175,7 @@ const raw = (f, text, source = "input") => {
     if (source === "input") f.edit("insertText", char);
     else if (source === "keydown") f.key(char, 65);
     else {
+      f.trigger("keydown", { key: "Unidentified", keyCode: 0, getModifierState: () => false });
       f.trigger("keypress", { key: "Unidentified", charCode: char.charCodeAt(0), getModifierState: () => false });
       f.trigger("keyup", { key: char, keyCode: 0, getModifierState: () => false });
     }
@@ -191,18 +192,21 @@ test("bare jamo compose from insertText, keydown and keypress without changing s
     for (const source of ["input", "keydown", "keypress"]) {
       const f = directFixture();
       raw(f, input, source);
-      f.trigger("blur");
-      assert.equal(f.chunks.join(""), expected, source + " " + expected);
+      f.key("Enter", 13);
+      assert.equal(f.chunks.join(""), expected + "\r", source + " " + expected);
     }
   }
 });
 
 function safariStroke(f, data, replace = false, keyOrder = "after") {
-  if (keyOrder === "before") f.trigger("keydown", { key: "Process", keyCode: 229 });
+  if (keyOrder === "before") f.trigger("keydown", { key: data, keyCode: 229 });
   const end = f.field.selectionEnd;
   f.edit(replace ? "insertReplacementText" : "insertText", data, replace ? end - 1 : end, end);
-  if (keyOrder === "after") f.key("Process", 229);
-  if (keyOrder === "before") f.trigger("keyup", { key: "Process", keyCode: 229 });
+  if (keyOrder === "after") {
+    f.trigger("keydown", { key: data, keyCode: 229 });
+    f.trigger("keyup", { key: data, keyCode: 229 });
+  }
+  if (keyOrder === "before") f.trigger("keyup", { key: data, keyCode: 229 });
   f.tick();
 }
 function ipadStroke(f, key, data, replace = false, keyCode = 0) {
@@ -243,15 +247,15 @@ test("WebKit rewrites stay local, show at the cursor and commit in terminal inpu
     assert.equal(f.view.style.top, "32px");
     strokes(f, mode, [geul]);
     assert.deepEqual(f.chunks, ["한"]);
-    f.key(" ", 32);
-    assert.equal(f.chunks.join(""), "한글 ");
+    f.key("Enter", 13);
+    assert.equal(f.chunks.join(""), "한글\r");
     assert.equal(f.classes.has("active"), false);
     strokes(f, mode, greeting);
     f.trigger("blur");
-    assert.equal(f.chunks.join(""), "한글 안녕하세요");
+    assert.equal(f.chunks.join(""), "한글\r안녕하세요");
     strokes(f, mode, [han]);
     f.key("Enter", 13);
-    assert.equal(f.chunks.join(""), "한글 안녕하세요한\r");
+    assert.equal(f.chunks.join(""), "한글\r안녕하세요한\r");
   }
 });
 
@@ -363,6 +367,47 @@ test("native IME commits literal jamo as a unit and stays separate from fallback
   }
 });
 
+test("native pending commit ends at the next direct insertion", () => {
+  for (const tail of [["ㅏ", "ㄴ"], ["ㅏㄴ"]]) {
+    const f = directFixture();
+    f.trigger("compositionstart");
+    f.edit("insertCompositionText", "앞", 0, 0, { isComposing: true });
+    f.trigger("compositionupdate", { data: "앞" });
+    f.trigger("compositionend");
+    f.edit("insertText", "ㅎ");
+    f.tick();
+    for (const data of tail) f.edit("insertText", data);
+    f.key("Enter", 13);
+    assert.deepEqual(f.chunks, ["앞", "한", "\r"]);
+  }
+});
+
+test("a late native final insertion stays in the FIFO before an identical direct key", () => {
+  const f = directFixture();
+  f.trigger("compositionstart");
+  f.trigger("compositionupdate", { data: "ㄱ" });
+  f.trigger("compositionend");
+  f.edit("insertText", "ㄱ"); // Supplies the pending native update.
+  f.edit("insertText", "ㄱ"); // A separate direct key at the new caret.
+  f.edit("insertText", "ㅏ");
+  f.key("Enter", 13);
+  f.tick();
+  assert.deepEqual(f.chunks, ["ㄱ", "가", "\r"]);
+});
+
+test("screen reader mode keeps direct input and cursor preview", () => {
+  for (const enabled of [false, true]) {
+    const f = directFixture(true, enabled);
+    strokes(f, "iPad", [han, geul]);
+    assert.equal(f.view.textContent, "글");
+    assert.equal(f.view.style.left, "24px");
+    assert.equal(f.view.style.top, "32px");
+    assert.equal(f.classes.has("active"), true);
+    f.key("Enter", 13);
+    assert.deepEqual(f.chunks, ["한", "글", "\r"]);
+  }
+});
+
 test("disposing a terminal discards local preedit and pending 229 callbacks", () => {
   const old = directFixture(), current = directFixture();
   old.trigger("keydown", { key: "Process", keyCode: 229 });
@@ -377,15 +422,23 @@ test("disposing a terminal discards local preedit and pending 229 callbacks", ()
 
 test("diagnostics report once per terminal with event classifications and no input text", () => {
   const f = directFixture();
-  strokes(f, "iPad", [han]);
+  const letters = [...han, ...geul];
+  [71, 75, 83, 82, 77, 70].forEach((code, i) => ipadStroke(f, ...letters[i], i % 3 > 0, code));
   f.key("Enter", 13);
   strokes(f, "Safari", [geul]);
   f.trigger("blur");
   assert.equal(f.traces.length, 1);
   assert.deepEqual(f.traces[0].slice(0, 3), [
-    { e: "keydown", inputType: "", keyCode: 65, isComposing: false, kind: "jamo" },
+    { e: "keydown", inputType: "", keyCode: null, isComposing: false, kind: "jamo" },
     { e: "keypress", inputType: "", keyCode: null, isComposing: false, kind: "jamo" },
     { e: "input", inputType: "insertText", keyCode: null, isComposing: false, kind: "jamo" },
   ]);
+  assert.ok(f.traces[0].every(({ keyCode }) => keyCode === null));
   assert.ok(!/[ㄱ-ㅎㅏ-ㅣ가-힣]/.test(JSON.stringify(f.traces)));
+
+  const sentinels = directFixture();
+  ipadStroke(sentinels, "ㅎ", "ㅎ");
+  safariStroke(sentinels, "하", true);
+  sentinels.key("Enter", 13);
+  assert.deepEqual([...new Set(sentinels.traces[0].map(({ keyCode }) => keyCode))], [0, null, 229]);
 });

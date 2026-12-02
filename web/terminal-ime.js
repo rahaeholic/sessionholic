@@ -53,7 +53,7 @@
     return split[initial]?.[0] || "";
   }
 
-  function installDirect(term, helper, field, clock, flushNative, report) {
+  function installDirect(term, helper, field, clock, flushNative, flushNativeBefore, report) {
     const core = term._core, view = helper._compositionView, pasteTarget = term.element;
     if (typeof core._inputEvent !== "function" || typeof helper._handleAnyTextareaChanges !== "function" ||
         typeof helper.updateCompositionElements !== "function" || typeof field.addEventListener !== "function" ||
@@ -63,10 +63,11 @@
     const send = (text) => { if (text && !disposed) helper._coreService.triggerDataEvent(text, true); };
     let pending = "", keyJamo = "", browserSyllable = false, replacing = false;
     let range = null, backspaceEdit = false, disposed = false, revision = 0;
+    let editedBeforeKey = false;
     let trace = report && [], usedFallback = false;
     const watches = new Set();
     const native = (event) => event.isComposing || helper.isComposing;
-    const enabled = () => !field.readOnly && !term.options?.screenReaderMode;
+    const enabled = () => !field.readOnly;
     const inProgress = () => !!(pending || keyJamo);
     function reportTrace() {
       if (!usedFallback || !trace?.length) return;
@@ -78,9 +79,9 @@
       if (!trace) return;
       const inputType = ["insertText", "insertReplacementText", "deleteContentBackward", "insertFromPaste"].includes(event.inputType)
         ? event.inputType : event.inputType ? "other" : "";
-      // A keypress can expose the Unicode character itself as keyCode.
-      const keyCode = type === "keypress" || (text && !hangul.test(text)) ? null : event.keyCode;
-      trace.push({ e: type, inputType, keyCode: Number.isInteger(keyCode) && keyCode >= 0 && keyCode <= 255 ? keyCode : null,
+      // Keep only IME sentinel codes. Glyph and physical key codes can both reveal text.
+      const keyCode = event.keyCode === 0 || event.keyCode === 229 ? event.keyCode : null;
+      trace.push({ e: type, inputType, keyCode,
         isComposing: !!event.isComposing, kind: jamo.test(text) ? "jamo" : hangul.test(text) ? "hangul" : text ? "other" : "none" });
       if (trace.length >= 24) reportTrace();
     }
@@ -121,7 +122,7 @@
         send(text);
       }
       range = null;
-      browserSyllable = replacing = backspaceEdit = false;
+      browserSyllable = replacing = backspaceEdit = editedBeforeKey = false;
       reportTrace();
     }
     function erase(updateField) {
@@ -153,8 +154,14 @@
     };
     core._inputEvent = function (event) {
       if (disposed) return false;
-      if (!enabled() || native(event) || helper._isSendingComposition) return inputEvent.call(this, event);
+      if (!enabled() || native(event)) return inputEvent.call(this, event);
       const data = event.data || "", type = event.inputType;
+      if (helper._isSendingComposition) {
+        if (type !== "insertText" || !data) return inputEvent.call(this, event);
+        // The editor has already applied this insertion. Stop the native FIFO
+        // just before the first direct character so neither path sends it early.
+        if (!flushNativeBefore(field.selectionEnd - data.length, data)) return false;
+      }
       if (type === "deleteContentBackward" && inProgress()) {
         revision++;
         record("input", event);
@@ -166,17 +173,19 @@
         return false;
       }
       const replacement = replacing || type === "insertReplacementText";
-      const koreanEdit = (type === "insertText" && (data.length === 1 || replacing) ||
+      const bareRun = type === "insertText" && !replacement && data.length > 1 && inProgress() && !/[가-힣]/.test(data);
+      const koreanEdit = (type === "insertText" && (data.length === 1 || replacing || bareRun) ||
         type === "insertReplacementText" && inProgress()) && hangul.test(data);
       if (koreanEdit) {
         usedFallback = true;
+        editedBeforeKey = true;
         revision++;
         record("input", event, data);
         const previous = pending;
         const key = keyJamo;
         keyJamo = "";
         let commit = "";
-        if (replacement || !jamo.test(data) || browserSyllable) {
+        if (!bareRun && (replacement || !jamo.test(data) || browserSyllable)) {
           if (!replacement) commit = previous;
           else if (replacing && key && data.length === 1) {
             // Some WebKit sequences insert only the syllable after the moved
@@ -187,7 +196,14 @@
           commit += data.slice(0, -1);
           pending = data.slice(-1);
           browserSyllable = replacement || syllable.test(data);
-        } else [commit, pending] = appendJamo(previous, data);
+        } else {
+          browserSyllable = false;
+          for (const char of data) {
+            const [prefix, next] = appendJamo(pending, char);
+            commit += prefix;
+            pending = next;
+          }
+        }
         replacing = false;
         backspaceEdit = replacement && !!previous && pending !== previous && pending === removeJamo(previous);
         const end = field.selectionEnd;
@@ -215,18 +231,26 @@
       const modifier = /^(Shift|Control|Alt|Meta|CapsLock|AltGraph)$/.test(key);
       const chord = event.ctrlKey || event.metaKey || event.altKey;
       const backspace = key === "Backspace" || event.keyCode === 8;
+      const unknown = event.keyCode === 0 && (!key || key === "Unidentified" || key === "Process");
       if (type === "keyup") {
         if (inProgress()) record(type, event, key);
         settleKey();
-        backspaceEdit = false;
+        backspaceEdit = editedBeforeKey = false;
         return next(event);
       }
-      if (type === "keydown" && !modifier && (chord || event.keyCode !== 229 && !jamo.test(key) && !backspace)) {
+      if (type === "keydown" && event.keyCode !== 229) editedBeforeKey = false;
+      if (type === "keydown" && !modifier && (chord || event.keyCode !== 229 && !unknown && !jamo.test(key) && !backspace)) {
         if (inProgress() || trace?.length) record(type, event, key.length === 1 ? key : "");
         flush();
       }
       if (next(event) === false) return false;
       if (modifier || chord) return true;
+      // Safari also echoes the editor's own data as a key after the input.
+      if (event.keyCode === 229 && editedBeforeKey && !backspace) {
+        record(type, event, key);
+        backspaceEdit = false;
+        return false;
+      }
       if (event.keyCode === 229 && !backspace && !jamo.test(key)) {
         if (inProgress()) record(type, event);
         backspaceEdit = false;
@@ -259,7 +283,7 @@
     const paste = (event) => {
       flush(true, "paste");
       // xterm handles clipboardData itself but does not cancel the DOM paste.
-      if (enabled() && event.clipboardData) event.preventDefault();
+      if (enabled() && !term.options.screenReaderMode && event.clipboardData) event.preventDefault();
     };
     field.addEventListener("blur", blur, true);
     pasteTarget.addEventListener("paste", paste, true);
@@ -313,7 +337,16 @@
       emit(commit.start + commit.alreadySent, end);
     }
     const flush = () => { for (const commit of [...pending]) send(commit); };
-    const direct = installDirect(term, helper, field, clock, flush, report);
+    function flushBefore(offset, data) {
+      const last = pending[pending.length - 1];
+      // A terminal input at or beyond the completed caret starts a new edit.
+      // Keep edits over the old preedit and a native update still reaching the DOM.
+      if (!Number.isInteger(offset) || offset < last.caret || offset === last.caret && data === last.nativeTail) return false;
+      last.end = offset;
+      flush();
+      return true;
+    }
+    const direct = installDirect(term, helper, field, clock, flush, flushBefore, report);
     const flushInput = () => { flush(); direct?.flush(); };
     helper.keydown = function (event) {
       // Native IME state is authoritative even when a browser supplies a real
@@ -341,7 +374,12 @@
         flush(); emit(position.start, end); markPending();
         return;
       }
-      const commit = { start: position.start, end: null, alreadySent: (this._dataAlreadySent || "").length, timer: null };
+      const caret = field.selectionEnd ?? field.value.length;
+      const edited = field.value.slice(position.start, caret);
+      const preview = this._compositionView.textContent || "";
+      const nativeTail = preview.startsWith(edited) ? preview.slice(edited.length) : "";
+      const commit = { start: position.start, caret, nativeTail, end: null,
+        alreadySent: (this._dataAlreadySent || "").length, timer: null };
       pending.push(commit); markPending();
       commit.timer = clock.setTimeout(() => send(commit), 0);
     };
