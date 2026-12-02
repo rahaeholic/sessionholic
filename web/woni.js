@@ -176,7 +176,12 @@
   function restoreRejectedDraft(request, files) {
     input.value = request.text;
     attachments = files;
-    restoredDecisionId = request.replyTo?.decisionVersion ? request.replyTo.id : null;
+    const reply = request.replyTo;
+    restoredDecisionId = reply?.decisionVersion ? reply.id : null;
+    if (reply && !restoredDecisionId) {
+      const chat = loadedChats().find((item) => item.id === reply.id);
+      showChatReply(reply.id, reply.part, chat);
+    }
   }
   function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -394,15 +399,18 @@
     if (value === "find") { renderFind(); loadStreams(); }
     renderSide();
   }
-  function setReply(chat, part) {
-    if (pending) { status.textContent = "이전 메시지의 전송 여부를 먼저 확인해 주세요."; return; }
+  function showChatReply(id, part, chat) {
     // The reply bar quotes the answer as shown: the 👉 and 🔊 lines are left out (the 👉 ones come back as buttons below it).
     const answer = part === "answer";
-    replyTarget = { id: chat.id, part, excerpt: (answer ? visibleAnswer(chat.answer) || chat.answer : chat.text) || "",
-      suggestions: answer ? suggestedReplies(chat.answer) : [] };
+    const excerpt = chat ? (answer ? visibleAnswer(chat.answer) || chat.answer : chat.text) || "" : "이전 메시지";
+    replyTarget = { id, part, excerpt, suggestions: answer ? suggestedReplies(chat?.answer) : [] };
     replyBox.hidden = false;
     $("woni-reply-label").textContent = `${answer ? "원이 답변" : "라이언 메시지"}에 답글 · ${replyTarget.excerpt}`;
     renderReplyPicks();
+  }
+  function setReply(chat, part) {
+    if (pending) { status.textContent = "이전 메시지의 전송 여부를 먼저 확인해 주세요."; return; }
+    showChatReply(chat.id, part, chat);
     setView("chat"); input.focus?.();
   }
   // Ryan 2026-11-10: "이전 답변에 답글 남길 때도 추천답변 뜨게 해줘" (same as Ryan One app 1.38.1).
@@ -614,7 +622,8 @@
   }
   function replyToDelegated(row, draft) {
     const reuseDraft = restoredDecisionId === row.id;
-    if (uploading || pending || replyTarget || (!reuseDraft && (input.value.trim() || attachments.length))) {
+    const conflictsWithDraft = reuseDraft ? draft && draft !== input.value : input.value.trim() || attachments.length;
+    if (uploading || pending || replyTarget || conflictsWithDraft) {
       notify("작성 중인 대화를 먼저 정리해 주세요.");
       return;
     }
@@ -2011,13 +2020,13 @@
         const sentIds = new Set(request.attachments || []);
         const rejectedFiles = attachments.filter((item) => sentIds.has(item.id));
         const nextFiles = attachments.filter((item) => !sentIds.has(item.id));
-        if (input.value || nextFiles.length || uploading) {
-          attachments = nextFiles;
-          rejectedDrafts.set(request.requestId, { request, files: rejectedFiles });
-        } else restoreRejectedDraft(request, rejectedFiles);
         if (replyTarget && request.replyTo?.id === replyTarget.id && request.replyTo.part === replyTarget.part) {
           replyTarget = null; replyBox.hidden = true;
         }
+        if (input.value || nextFiles.length || uploading || replyTarget) {
+          attachments = nextFiles;
+          rejectedDrafts.set(request.requestId, { request, files: rejectedFiles });
+        } else restoreRejectedDraft(request, rejectedFiles);
       }
     } finally {
       if (current === authEpoch) {
@@ -2033,6 +2042,10 @@
     if (attachments.some((item) => item.state !== "ready")) { status.textContent = "첨부를 다시 올리거나 제거해 주세요."; return; }
     const text = input.value.trim() ? input.value : attachments.length ? "첨부한 파일을 확인해 줘" : "";
     if (!text) return;
+    if (restoredDecisionId && (replyTarget?.id !== restoredDecisionId || !replyTarget.decisionVersion)) {
+      status.textContent = "맡긴 일의 최신 결정 카드에서 답장을 눌러 다시 연결해 주세요.";
+      return;
+    }
     const ids = attachments.map((item) => item.id);
     const reply = replyTarget ? { id: replyTarget.id, part: replyTarget.part,
       ...(replyTarget.decisionVersion ? { decisionVersion: replyTarget.decisionVersion } : {}) } : null;
