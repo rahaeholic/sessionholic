@@ -64,11 +64,16 @@
     let pending = "", keyJamo = "", browserSyllable = false, replacing = false;
     let range = null, backspaceEdit = false, disposed = false, revision = 0;
     let editedBeforeKey = false;
+    let nativeInput = "", overlapTimer = null;
     let trace = report && [], usedFallback = false;
     const watches = new Set(), nativeKeys = new Set();
     const native = (event) => event.isComposing || helper.isComposing || helper._isSendingComposition;
     const enabled = () => !field.readOnly;
     const inProgress = () => !!(pending || keyJamo);
+    function endOverlap() {
+      if (overlapTimer !== null) clock.clearTimeout(overlapTimer);
+      overlapTimer = null;
+    }
     function reportTrace() {
       if (!usedFallback || !trace?.length) return;
       const events = trace;
@@ -128,6 +133,8 @@
       }
       range = null;
       browserSyllable = replacing = backspaceEdit = editedBeforeKey = false;
+      endOverlap();
+      nativeInput = "";
       nativeKeys.clear();
       reportTrace();
     }
@@ -160,8 +167,12 @@
     };
     core._inputEvent = function (event) {
       if (disposed) return false;
-      if (!enabled() || native(event) || nativeKeys.size) return inputEvent.call(this, event);
       const data = event.data || "", type = event.inputType;
+      if (!enabled() || native(event)) return inputEvent.call(this, event);
+      endOverlap();
+      const followsNativeKey = nativeInput && type === "insertText" && data === nativeInput;
+      nativeInput = "";
+      if (followsNativeKey) return inputEvent.call(this, event);
       if (type === "deleteContentBackward" && inProgress()) {
         revision++;
         record("input", event);
@@ -226,15 +237,32 @@
     function keyEvent(event, next) {
       if (disposed) return false;
       const type = event.type;
-      const passThrough = native(event) || nativeKeys.size > 0;
-      // A keydown can synchronously finish the native commit inside xterm.
-      // Leave jamo strokes on that path through keyup, including overlapping keys.
-      const keyId = event.code || event.keyCode || event.key;
-      if (passThrough && type === "keydown" && jamo.test(event.key || "")) nativeKeys.add(keyId);
-      if (type === "keyup") nativeKeys.delete(keyId);
-      if (!enabled() || passThrough) return next(event);
       const key = type === "keypress" && event.charCode ? String.fromCharCode(event.charCode) : event.key || "";
       const chord = event.ctrlKey || event.metaKey || event.altKey;
+      const nativeEvent = native(event);
+      if (type === "keydown") {
+        nativeInput = "";
+        // A physical jamo can finish the native commit synchronously. Keep
+        // that stroke and overlapping downs before its follow-up on xterm.
+        // A 229 key leaves the commit to xterm's timer and owns no later edit.
+        if (enabled() && !chord && !event.isComposing && event.keyCode !== 229 && jamo.test(key) &&
+            (nativeEvent || overlapTimer !== null)) {
+          nativeKeys.add(key);
+          nativeInput = key;
+          if (overlapTimer === null) overlapTimer = clock.setTimeout(() => { overlapTimer = null; }, 0);
+          return next(event);
+        }
+        endOverlap();
+        nativeKeys.clear();
+      } else if (nativeKeys.has(key)) {
+        endOverlap();
+        if (type === "keyup") {
+          nativeKeys.delete(key);
+          if (nativeInput === key) nativeInput = "";
+        }
+        return next(event);
+      }
+      if (!enabled() || nativeEvent) return next(event);
       const backspace = key === "Backspace" || event.keyCode === 8;
       const modifier = /^(Shift|Control|Alt|Meta|CapsLock|AltGraph)$/.test(key);
       const unknown = event.keyCode === 0 && (!key || key === "Unidentified" || key === "Process");
@@ -282,7 +310,13 @@
     }
     const blur = () => flush(true, "blur");
     const paste = (event) => {
-      if (native(event) || nativeKeys.size) return;
+      if (native(event)) return;
+      // xterm owns clipboard events during an unfinished native key stroke.
+      if (nativeInput) {
+        endOverlap();
+        nativeInput = "";
+        return;
+      }
       flush(true, "paste");
       // xterm handles clipboardData itself but does not cancel the DOM paste.
       if (enabled() && !term.options.screenReaderMode && event.clipboardData) event.preventDefault();
@@ -299,6 +333,7 @@
       },
       dispose() {
         disposed = true;
+        endOverlap();
         for (const timer of watches) clock.clearTimeout(timer);
         watches.clear();
         field.removeEventListener("blur", blur, true);

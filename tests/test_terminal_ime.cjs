@@ -617,6 +617,61 @@ const mainModule = { exports: {} };
 vm.runInNewContext(mainImeSource, { module: mainModule });
 const mainKeyHandler = appKeyHandler(mainModule.exports), currentKeyHandler = appKeyHandler(ime);
 for (const screenReader of [false, true]) {
+  for (const heldCode of [229, 71]) {
+    for (const directMode of ["Safari", "iPad", "unkeyed"]) {
+      test("held native key " + heldCode + " releases ownership for " + directMode + ", screenReader=" + screenReader, () => {
+        const f = directFixture(true, screenReader, currentKeyHandler);
+        endNative(f);
+        const held = { ...hieut, keyCode: heldCode, code: "KeyG" };
+        f.trigger("keydown", held);
+        f.tick();
+        const helper = f.term._core._compositionHelper;
+        assert.equal(helper.isComposing || helper._isSendingComposition, false);
+        const nativePrefix = heldCode === 71 ? "앞ㅎ" : "앞";
+        assert.equal(f.chunks.join(""), nativePrefix);
+        if (directMode === "Safari") {
+          const initial = { key: "ㄱ", keyCode: 229, code: "KeyR" };
+          f.trigger("keydown", initial);
+          f.edit("insertText", "ㄱ");
+          f.trigger("keyup", initial);
+          f.tick();
+          const vowel = { key: "ㅏ", keyCode: 229, code: "KeyK" };
+          f.trigger("keydown", vowel);
+          f.edit("insertReplacementText", "가", f.field.selectionEnd - 1, f.field.selectionEnd);
+          f.trigger("keyup", vowel);
+          f.tick();
+        } else if (directMode === "iPad") {
+          ipadStroke(f, "ㄱ", "ㄱ", false, 82);
+          ipadStroke(f, "ㅏ", "가", true, 75);
+        } else {
+          f.edit("insertText", "ㄱ");
+          f.edit("insertText", "ㅏ");
+        }
+        assert.equal(f.view.textContent, "가");
+        assert.equal(f.classes.has("active"), true);
+        f.trigger("keyup", held);
+        f.key("Enter", 13);
+        assert.equal(f.chunks.join(""), nativePrefix + "가\r");
+      });
+    }
+  }
+  for (const code of ["", "KeyG"]) {
+    test("native 229 down and 71 up leave fresh Safari edits available, code=" + code + ", screenReader=" + screenReader, () => {
+      const f = directFixture(true, screenReader, currentKeyHandler);
+      endNative(f);
+      f.trigger("keydown", { ...hieut, keyCode: 229, code });
+      f.edit("insertText", "ㅎ");
+      f.tick();
+      f.trigger("keyup", { ...hieut, code });
+      f.key(" ", 32);
+      assert.equal(f.chunks.join(""), "앞ㅎ ");
+      strokes(f, "Safari", [han]);
+      assert.equal(f.view.textContent, "한");
+      assert.equal(f.classes.has("active"), true);
+      f.key("Enter", 13);
+      assert.equal(f.chunks.join(""), "앞ㅎ 한\r");
+    });
+  }
   for (const [label, replay] of scenarios) {
     test("matches main for " + label + ", screenReader=" + screenReader, () => {
       const output = (handler) => {
