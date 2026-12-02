@@ -4985,6 +4985,26 @@ test('touch devices keep the xterm keyboard closed unless direct terminal input 
   assert.equal(field.attributes.inputmode, undefined);
 });
 
+test('terminal key buttons commit xterm preedit before sending a control key', async () => {
+  const calls = [];
+  const c = client(async (url, opts) => {
+    calls.push(JSON.parse(opts.body).text);
+    return { ok: true, status: 200, json: async () => ({ ok: true }) };
+  });
+  c.state.connected = c.state.terminalVisible = true;
+  c.state.terminal = { id: 'term-keys' };
+  c.state.term = {};
+  c.context.window.SessionholicTerminalIme = {
+    flush(term) {
+      assert.equal(term, c.state.term);
+      c.sendInput('한', { directKeys: true });
+    },
+  };
+  c.pressTerminalKey('enter');
+  await c.state.inputQueue;
+  assert.deepEqual(calls, ['한', '\r']);
+});
+
 test('a swipe made on one terminal never scrolls or marks the next one', async () => {
   const calls = [];
   const timers = [];

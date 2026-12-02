@@ -1419,7 +1419,7 @@ async function api(path, { method = "GET", body, signal: callerSignal, authEpoch
     if (data.recovery && typeof data.recovery === "object" && !Array.isArray(data.recovery)) err.recovery = data.recovery;
     throw err;
   }
-  if (method !== "GET" && !/\/(?:input|resize|scroll|dictation-trace|seen|opened)$/.test(path))
+  if (method !== "GET" && path !== "/api/diagnostics/dictation" && !/\/(?:input|resize|scroll|seen|opened)$/.test(path))
     window.SessionholicWorkspace?.mutated();
   return data;
 }
@@ -14305,16 +14305,17 @@ async function openTerminal(terminal, { recordHistory = true, inline = null, pas
     state.term.loadAddon(state.fit);
     state.term.open($("terminal-viewport"));
     configureTerminalKeyboard();
+    const sender = state.term, terminalId = state.terminal.id;
     // An app that asked for the mouse gets the wheel from xterm itself (tmux
     // forwards it); otherwise the wheel scrolls tmux history instead of
     // reaching the CLI as arrow keys.
-    state.term.attachCustomKeyEventHandler?.(xtermKeyEvent);
+    sender.attachCustomKeyEventHandler?.((event) =>
+      window.SessionholicTerminalIme?.keyEvent?.(sender, event, xtermKeyEvent) ?? xtermKeyEvent(event));
     state.term.attachCustomWheelEventHandler?.((event) => {
       if ((state.term?.modes?.mouseTrackingMode || "none") !== "none") return true;
       queueTerminalScroll(event.deltaY / terminalLineHeight());
       return false;
     });
-    const sender = state.term, terminalId = state.terminal.id;
     state.term.onData((text) => {
       if (!state.connected || state.term !== sender || state.terminal?.id !== terminalId) return;
       state.terminalScrollLines = 0;
@@ -14584,7 +14585,9 @@ function configureTerminalKeyboard() {
   // which reaches the CLI as repeated text. Touch devices type in the input bar.
   const field = state.term?.textarea;
   if (!field?.setAttribute) return;
-  window.SessionholicTerminalIme?.install(state.term);
+  window.SessionholicTerminalIme?.install(state.term, undefined, (events) => {
+    sendDictationTrace({ trace: { env: { field: "terminalIme" }, events } }, "");
+  });
   if (directTerminalInput()) field.removeAttribute("inputmode");
   else field.setAttribute("inputmode", "none");
 }
@@ -14974,6 +14977,8 @@ async function sendTerminalCommand(text) {
 // A key on the bar: its own bytes, or combined with the held modifiers (then released).
 function pressTerminalKey(name) {
   if (state.composing || state.draftPaste) return;
+  // Pointer presses on the key bar retain xterm focus, so no blur commits its input.
+  window.SessionholicTerminalIme?.flush(state.term);
   if (TERMINAL_BAR_COMMANDS[name]) {
     // A held modifier means nothing to a command; it does not wait for a later key either.
     clearTerminalMods();
