@@ -498,7 +498,9 @@ test('맡긴 일은 앱처럼 결과 한 줄만 보이고, 작업 기록은 한 
   assert.equal(JSON.stringify(sent[0].replyTo), JSON.stringify({ id: 'w-dec', part: 'question', decisionVersion: 3 }));
 });
 
-async function verifyDecisionReplyRecovery({ nextText = false, sentFile, nextFile } = {}) {
+async function verifyDecisionReplyRecovery({
+  nextText = false, sentFile, nextFile, checkUnlinked = false, checkRecommendation = false, checkQuick = false, editRestoredDraft,
+} = {}) {
   const message = '결정 내용이 바뀌었어요. 맡긴 일에서 다시 열어 주세요';
   const rejected = '일정은 월요일로 잡아 줘';
   const edited = '일정은 화요일로 잡아 줘';
@@ -523,7 +525,10 @@ async function verifyDecisionReplyRecovery({ nextText = false, sentFile, nextFil
     return { chats: [...chats], activity: {}, delegatedWork: { unreadDecisions: 2,
       items: [decision, { ...decision, id: 'w-other', title: '별개 결정' }] } };
   };
-  const { nodes, app, storage, tick } = fixture(call, new Map(), undefined, { crypto: { randomUUID: () => `request-${++nextId}-fixture` } });
+  const quickText = '저장한 빠른 답장';
+  const { nodes, app, storage, tick } = fixture(call, new Map(), undefined, {
+    crypto: { randomUUID: () => `request-${++nextId}-fixture` }, quickReplies: () => [quickText],
+  });
   await app.check(call, { upload: file => {
     if (file.name === nextFile?.name) return new Promise(resolve => { finishUpload = () => resolve({ id: file.id }); });
     return Promise.resolve({ id: file.id });
@@ -537,14 +542,13 @@ async function verifyDecisionReplyRecovery({ nextText = false, sentFile, nextFil
   const fileIds = file => file ? { attachments: [file.id] } : {};
   const card = title => nodes['woni-work'].children.find(node => node.className === 'woni-delegated')
     .children.find(node => node.className === 'woni-delegated-card' && node.children[0].children[1].textContent === title);
-  const openReply = (title = '일정 결정') => {
+  const openReply = (title = '일정 결정', label = '직접 답장 쓰기') => {
     if (card(title).children[0]['aria-expanded'] === 'false') card(title).children[0].click();
-    card(title).children.find(node => node.className === 'woni-delegated-body')
-      .children.find(node => node.className === 'woni-delegated-replies').children[0].click();
+    buttonOf(card(title), label).click();
   };
   const submit = () => nodes['woni-form'].listeners.submit({ preventDefault() {} });
   nodes['woni-work-tab'].click(); await new Promise(setImmediate);
-  openReply();
+  openReply(undefined, '추천 일정');
   nodes['woni-input'].value = rejected;
   if (sentFile) { addFile(sentFile); await new Promise(setImmediate); }
   version = 4;
@@ -593,6 +597,73 @@ async function verifyDecisionReplyRecovery({ nextText = false, sentFile, nextFil
   }
   assert.equal(nodes['woni-input'].value, rejected);
   assert.deepEqual(composerFiles(), sentFile ? [sentFile.name] : []);
+  const next = hasNextDraft ? 2 : 1;
+  const verifyQuickBlocked = async () => {
+    const draft = nodes['woni-input'].value;
+    const replyWasHidden = nodes['woni-reply'].hidden;
+    nodes['woni-quick'].click();
+    await buttonOf(nodes['woni-quick-options'], quickText).click();
+    assert.equal(sent.length, next);
+    assert.equal(nodes['woni-status'].textContent, '작성 중인 답장을 먼저 보내거나 지워 주세요.');
+    assert.equal(nodes['woni-input'].value, draft);
+    assert.equal(nodes['woni-reply'].hidden, replyWasHidden);
+    assert.deepEqual(composerFiles(), sentFile ? [sentFile.name] : []);
+  };
+  const verifyUnlinkedBlocked = async () => {
+    const draft = nodes['woni-input'].value, files = composerFiles();
+    await submit();
+    assert.deepEqual(sent.slice(next), [], '복원된 결정 답장이 일반 메시지로 전송되면 안 된다');
+    assert.match(nodes['woni-status'].textContent, /최신 결정 카드/);
+    assert.equal(nodes['woni-input'].value, draft);
+    assert.deepEqual(composerFiles(), files);
+  };
+  if (editRestoredDraft) {
+    const setDraft = text => {
+      nodes['woni-input'].value = text;
+      nodes['woni-input'].listeners.input({});
+    };
+    const removeFile = () => buttonOf(nodes['woni-attachments'], '×').click();
+    if (editRestoredDraft === 'clear-file-first') {
+      removeFile();
+      await verifyUnlinkedBlocked();
+    }
+    setDraft('');
+    if (editRestoredDraft !== 'clear-file-first') {
+      // Exercise each blocked entry point first on one of the two recovery paths.
+      if (hasNextDraft) await verifyQuickBlocked();
+      await verifyUnlinkedBlocked();
+      if (!hasNextDraft) await verifyQuickBlocked();
+    }
+    if (editRestoredDraft === 'keep-file') {
+      nodes['woni-work-tab'].click(); await settle();
+      openReply();
+      assert.equal(nodes['woni-input'].value, '');
+      assert.equal(nodes['woni-reply'].hidden, false);
+      await submit();
+      assert.deepEqual(sent[next], { text: '첨부한 파일을 확인해 줘', requestId: `request-${next + 1}-fixture`, ...fileIds(sentFile),
+        replyTo: { id: 'w-dec', part: 'question', decisionVersion: 4 } });
+    } else {
+      if (editRestoredDraft === 'clear-text-first') removeFile();
+      assert.deepEqual(composerFiles(), []);
+      setDraft('별개의 질문');
+      await submit();
+      assert.deepEqual(sent[next], { text: '별개의 질문', requestId: `request-${next + 1}-fixture` });
+    }
+    assert.equal(sent.length, next + 1);
+    return;
+  }
+  if (checkQuick) await verifyQuickBlocked();
+  if (checkUnlinked) await verifyUnlinkedBlocked();
+  if (checkRecommendation) {
+    nodes['woni-work-tab'].click(); await new Promise(setImmediate);
+    openReply(undefined, '추천 일정');
+    if (nodes['woni-dialog'].dataset.view === 'chat') await submit();
+    assert.deepEqual(sent.slice(next), [], '다른 추천을 눌렀을 때 예전 답장이 새 결정 버전으로 전송되면 안 된다');
+    assert.equal(nodes['woni-dialog'].dataset.view, 'work');
+    assert.match(nodes['woni-notice'].textContent, /작성 중인 대화/);
+    assert.equal(nodes['woni-input'].value, rejected);
+    assert.deepEqual(composerFiles(), sentFile ? [sentFile.name] : []);
+  }
   nodes['woni-input'].value = edited;
   nodes['woni-input'].listeners.input({});
 
@@ -604,7 +675,7 @@ async function verifyDecisionReplyRecovery({ nextText = false, sentFile, nextFil
   assert.equal(nodes['woni-dialog'].dataset.view, 'chat');
   assert.equal(nodes['woni-reply'].hidden, false);
   assert.equal(nodes['woni-input'].value, edited);
-  const next = hasNextDraft ? 2 : 1;
+  if (checkQuick) await verifyQuickBlocked();
   assert.equal(sent.length, next);
   await submit(); await new Promise(setImmediate);
   assert.deepEqual(sent[next], { text: edited, requestId: `request-${next + 1}-fixture`, ...fileIds(sentFile),
@@ -623,6 +694,98 @@ test('거절된 결정 답장의 첨부는 다음 텍스트 초안과 분리한�
 test('결정 답장 응답 대기 중에 올린 첨부만 있는 초안은 독립적으로 전송한다', () => verifyDecisionReplyRecovery({ nextFile: nextDraftFile }));
 test('거절된 결정 답장과 다음 초안에 각자 첨부가 있으면 각각 되돌린다', () => verifyDecisionReplyRecovery({ sentFile: rejectedFile, nextFile: nextDraftFile }));
 test('다음 초안이 없으면 거절된 결정 답장과 첨부를 바로 되돌린다', () => verifyDecisionReplyRecovery({ sentFile: rejectedFile }));
+test('자동 복원된 결정 답장은 최신 카드에 연결하기 전에는 보내지 않는다', () => verifyDecisionReplyRecovery({ sentFile: rejectedFile, checkUnlinked: true }));
+test('말풍선에서 복원된 결정 답장은 최신 카드에 연결하기 전에는 보내지 않는다', () => verifyDecisionReplyRecovery({ nextText: true, sentFile: rejectedFile, checkUnlinked: true }));
+test('다른 추천 답은 복원된 결정 답장의 글과 첨부를 보존한다', () => verifyDecisionReplyRecovery({ sentFile: rejectedFile, checkRecommendation: true }));
+test('작성 중인 결정 답장은 카드 재연결 전후에 빠른 답장을 막는다', () => verifyDecisionReplyRecovery({ sentFile: rejectedFile, checkQuick: true }));
+test('자동 복원된 결정 답장의 첨부만 남으면 최신 카드에 다시 연결해야 보낼 수 있다', () =>
+  verifyDecisionReplyRecovery({ sentFile: rejectedFile, editRestoredDraft: 'keep-file' }));
+test('말풍선에서 복원된 결정 답장의 첨부만 남으면 최신 카드에 다시 연결해야 보낼 수 있다', () =>
+  verifyDecisionReplyRecovery({ nextText: true, sentFile: rejectedFile, editRestoredDraft: 'keep-file' }));
+test('복원된 결정 답장을 본문부터 비우고 마지막 첨부를 지우면 새 질문을 보낼 수 있다', () =>
+  verifyDecisionReplyRecovery({ sentFile: rejectedFile, editRestoredDraft: 'clear-text-first' }));
+test('복원된 결정 답장을 첨부부터 지우고 마지막 본문을 비우면 새 질문을 보낼 수 있다', () =>
+  verifyDecisionReplyRecovery({ sentFile: rejectedFile, editRestoredDraft: 'clear-file-first' }));
+
+for (const part of ['answer', 'question']) {
+  test(`복원된 일반 답글은 원래 답글 대상(${part})으로 보낸다`, async () => {
+    const sent = [], chats = [{ id: 'chat-one', text: '이전 질문', answer: '이전 답변', status: 'complete' }];
+    const call = async (url, options) => {
+      if (url.includes('availability')) return { enabled: true };
+      if (url === '/api/woni' && options?.method === 'POST') {
+        sent.push(JSON.parse(JSON.stringify(options.body)));
+        if (sent.length === 1) throw Object.assign(Error('메시지를 받지 못했어요.'), { status: 400 });
+        return {};
+      }
+      return { chats, activity: {} };
+    };
+    const { nodes, app } = fixture(call);
+    const submit = () => nodes['woni-form'].listeners.submit({ preventDefault() {} });
+    await app.check(call); nodes['woni-open'].click(); await settle();
+    const bubble = byClass(nodes['woni-messages'], part === 'answer' ? 'assistant' : 'user')[0];
+    buttonOf(bubble, '답글').click();
+    nodes['woni-input'].value = '이전 대화에 대한 답글';
+    await submit(); await settle();
+    assert.equal(nodes['woni-input'].value, '이전 대화에 대한 답글');
+    assert.equal(sent.length, 1);
+    await submit();
+    assert.deepEqual(sent.map(({ text, replyTo }) => ({ text, replyTo })), [
+      { text: '이전 대화에 대한 답글', replyTo: { id: 'chat-one', part } },
+      { text: '이전 대화에 대한 답글', replyTo: { id: 'chat-one', part } },
+    ]);
+    assert.equal(nodes['woni-reply-label'].textContent, part === 'answer' ? '원이 답변에 답글 · 이전 답변' : '라이언 메시지에 답글 · 이전 질문');
+  });
+}
+
+for (const choice of ['저장한 문구', '이전 답변 추천', '최신 답변 추천']) {
+  test(`작성 중인 일반 답장은 즉시 전송을 막는다 · ${choice}`, async () => {
+    const draft = '복원할 일반 답글';
+    const attachmentOnly = choice === '최신 답변 추천';
+    const sent = [], chats = [
+      { id: 'older', text: '앞 질문', answer: '이전 답변\n\n👉 이전 답변 추천', status: 'complete', finishedAt: 10 },
+      { id: 'latest', text: '뒷 질문', answer: '최신 답변\n\n👉 최신 답변 추천', status: 'complete', finishedAt: 20 },
+    ];
+    const call = async (url, options) => {
+      if (url.includes('availability')) return { enabled: true };
+      if (url === '/api/woni' && options?.method === 'POST') {
+        sent.push(JSON.parse(JSON.stringify(options.body)));
+        if (sent.length === 1) throw Object.assign(Error('메시지를 받지 못했어요.'), { status: 400 });
+      }
+      return { chats, activity: {} };
+    };
+    const { nodes, app } = fixture(call, new Map(), undefined, { quickReplies: () => ['저장한 문구'] });
+    const input = nodes['woni-input'], messages = nodes['woni-messages'];
+    const submit = () => nodes['woni-form'].listeners.submit({ preventDefault() {} });
+    await app.check(call, { upload: async () => ({ id: rejectedFile.id }) });
+    nodes['woni-open'].click(); await settle();
+    buttonOf(byClass(messages, 'assistant')[0], '답글').click();
+    input.value = draft;
+    await submit(); await settle();
+    assert.equal(input.value, draft);
+    if (attachmentOnly) {
+      nodes['woni-files'].files = [{ name: rejectedFile.name, size: 1 }];
+      nodes['woni-files'].listeners.change(); await settle();
+      input.value = ''; input.listeners.input({});
+    }
+    const files = () => byClass(nodes['woni-attachments'], 'woni-file-name').map(node => node.textContent);
+    const label = nodes['woni-reply-label'].textContent;
+    if (choice === '저장한 문구') nodes['woni-quick'].click();
+    const root = choice === '저장한 문구' ? nodes['woni-quick-options'] : choice === '이전 답변 추천' ? nodes['woni-reply-suggestions'] : messages;
+    await buttonOf(root, choice).click();
+    assert.equal(sent.length, 1);
+    assert.equal(nodes['woni-status'].textContent, '작성 중인 답장을 먼저 보내거나 지워 주세요.');
+    assert.equal(input.value, attachmentOnly ? '' : draft);
+    assert.deepEqual(files(), attachmentOnly ? [rejectedFile.name] : []);
+    assert.equal(nodes['woni-reply'].hidden, false);
+    assert.equal(nodes['woni-reply-label'].textContent, label);
+    await submit();
+    assert.deepEqual(sent[1], {
+      text: attachmentOnly ? '첨부한 파일을 확인해 줘' : draft, requestId: 'request-123456',
+      ...(attachmentOnly ? { attachments: [rejectedFile.id] } : {}),
+      replyTo: { id: 'older', part: 'answer' },
+    });
+  });
+}
 
 test('맡긴 일은 같은 응답에 다시 그리지 않고, 잠그면 지우고 다시 열면 접힌 상태로 그린다', async () => {
   const running = { id: 'running', status: 'running', title: '이전 작업 제목', result: '이전 작업 결과', work: '이전 작업 기록' };
@@ -1046,7 +1209,7 @@ test('원이 답의 추천 답장(👉)을 버튼으로 보여 주고 누르면 
 });
 
 
-test('이전 원이 답에 답글을 고르면 답글 띠 아래에 그 답의 추천이 뜨고 누르면 그 답에 단 답글로 보낸다', async () => {
+test('빈 입력창에서 이전 원이 답의 답글 띠 추천을 누르면 그 답에 단 답글로 보낸다', async () => {
   // 라이언 2026-11-10: "이전 답변에 답글 남길 때도 추천답변 뜨게 해줘" (Ryan One 앱 1.38.1과 같게)
   const sent = [];
   const chats = [
@@ -1074,10 +1237,10 @@ test('이전 원이 답에 답글을 고르면 답글 띠 아래에 그 답의 �
   assert.equal(picks.hidden, false);
   assert.deepEqual(picks.children.map(button => button.textContent), ['일정 잡아 줘', '기한 알림 고쳐 줘']);
   assert.equal(picks.children[0].type, 'button');
-  nodes['woni-input'].value = '쓰던 초안';
+  assert.equal(nodes['woni-input'].value, '');
   await picks.children[0].click();
   assert.deepEqual(sent, [{ text: '일정 잡아 줘', requestId: 'request-123456', replyTo: { id: 'older', part: 'answer' } }]);
-  assert.equal(nodes['woni-input'].value, '쓰던 초안');
+  assert.equal(nodes['woni-input'].value, '');
   assert.equal(nodes['woni-reply'].hidden, true);
   assert.equal(picks.hidden, true);  // 확인 전 두 번 보내지 않게 숨긴다
   const outgoing = nodes['woni-messages'].children.find(node => node.className === 'woni-message user' && !node.dataset.chatId);
@@ -1116,6 +1279,7 @@ test('먼저 알림에도 답글 추천이 뜨고, 최근 답·라이언 메시�
   reply('latest', 'assistant');
   assert.equal(picks.hidden, true);
   const box = nodes['woni-messages'].children.find(node => node.className === 'woni-suggestions');
+  assert.equal(nodes['woni-input'].value, '');
   await box.children[1].click();
   assert.deepEqual(sent, [{ text: '장소 후보부터 봐 줘', requestId: 'request-123456', replyTo: { id: 'latest', part: 'answer' } }]);
   assert.equal(nodes['woni-reply'].hidden, true);
@@ -2127,6 +2291,23 @@ test('빠른 답장은 공유 문구를 한 번만 보내고 작성 중인 글�
   assert.deepEqual(sent, ['내가 저장한 문구']);
   assert.equal(nodes['woni-input'].value, '내가 저장한 문구');
   assert.equal(options.hidden, true);
+});
+
+test('빈 입력창에서 저장한 빠른 답장을 누르면 선택한 답글 대상으로 보낸다', async () => {
+  const text = '저장한 문구', sent = [];
+  const chats = [{ id: 'chat-one', text: '이전 질문', answer: '이전 답변', status: 'complete' }];
+  const call = async (url, options) => {
+    if (url.includes('availability')) return { enabled: true };
+    if (url === '/api/woni' && options?.method === 'POST') sent.push(JSON.parse(JSON.stringify(options.body)));
+    return { chats, activity: {} };
+  };
+  const { nodes, app } = fixture(call, new Map(), undefined, { quickReplies: () => [text] });
+  await app.check(call); nodes['woni-open'].click(); await settle();
+  buttonOf(byClass(nodes['woni-messages'], 'assistant')[0], '답글').click();
+  assert.equal(nodes['woni-input'].value, '');
+  nodes['woni-quick'].click();
+  await buttonOf(nodes['woni-quick-options'], text).click();
+  assert.deepEqual(sent, [{ text, requestId: 'request-123456', replyTo: { id: 'chat-one', part: 'answer' } }]);
 });
 
 test('할 일 수가 늦게 와도 원이의 바로가기는 배지와 함께 갱신된다', () => {
