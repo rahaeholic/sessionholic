@@ -783,3 +783,28 @@ test('대기 중 메시지에 서버가 보낸 사유(진행 문구)가 있으�
   await open();
   assert.ok(texts(nodes['holicii-messages']).includes('공용 ChatGPT 한도를 넘어 기다리는 중이에요'));
 });
+
+test('전송 여부가 불명인 대기 글은 확인을 받고 지울 수 있고, 지우면 다음 업무를 보낼 수 있다', async () => {
+  const log = []; let agree = false; const asked = [];
+  const call = server({ 'GET /api/holicii?availability=1': { enabled: true }, 'GET /api/holicii': { chats: [] },
+    'POST /api/holicii': { chatId: `rchat_${SECOND}`, requestId: SECOND, state: 'queued', duplicate: false } }, log);
+  // 새로고침 뒤: 대기 글이 sessionStorage에서 되살아난다.
+  const storage = new Map([[PENDING, JSON.stringify({ request_id: REQUEST, text: '이번 행사 들어갈 만해?' })]]);
+  const { nodes, app } = fixture(call, { storage, uuids: [SECOND], confirm: (text) => { asked.push(text); return agree; } });
+  await app.check(call); nodes['holicii-open'].click(); await flush();
+  const drop = () => buttons(nodes['holicii-messages']).find((node) => node.textContent === '지우기');
+  assert.ok(drop(), '다시 보내기 옆에 지우기가 있다');
+  drop().click(); await flush();
+  assert.match(asked[0], /이미 전달됐을 수 있/);
+  assert.equal(storage.has(PENDING), true, '확인을 받지 않으면 지우지 않는다');
+  agree = true;
+  drop().click(); await flush();
+  assert.equal(storage.has(PENDING), false);
+  assert.equal(app.hasDraft(), false);
+  assert.ok(!texts(nodes['holicii-messages']).includes('이번 행사 들어갈 만해?'));
+  assert.equal(nodes['holicii-status'].textContent, '보내던 글을 지웠어요. 이미 전달됐다면 대화 목록에 나타나요.');
+  assert.equal(log.filter((item) => item.method === 'POST').length, 0, '지우기는 아무것도 보내지 않는다');
+  nodes['holicii-input'].value = '다른 업무';
+  nodes['holicii-form'].requestSubmit(); await flush();
+  assert.deepEqual(log.filter((item) => item.method === 'POST').map((item) => item.body), [{ request_id: SECOND, text: '다른 업무' }]);
+});

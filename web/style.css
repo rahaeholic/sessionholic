@@ -8825,6 +8825,8 @@ button.agent-file:focus-visible { outline: 2px solid var(--holic); outline-offse
 .agent-file-name { min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
 .agent-file-meta { color: var(--label-2); font-size: var(--fs-cap); font-variant-numeric: tabular-nums; white-space: nowrap; }
 @media (pointer: coarse) { .agent-file { min-height: var(--tap); } }
+/* 말풍선 아래 상태 줄의 글자 버튼(다시 보내기·지우기·다시 시도)도 터치에서는 44px로 누른다. */
+@media (pointer: coarse) { :is(#holicii-dialog, #beuring-dialog) .woni-send-status button { min-height: var(--tap); min-width: var(--tap); } }
 .agent-file-dialog { width: min(760px, calc(100% - 32px)); }
 .agent-file-dialog h2 { overflow-wrap: anywhere; font-size: var(--fs-head); }
 .agent-file-body { min-width: 0; padding-bottom: max(20px, env(safe-area-inset-bottom)); overflow-wrap: anywhere; line-height: 1.6; }

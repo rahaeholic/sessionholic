@@ -559,3 +559,76 @@ test('홀릭이 창: 거절된 할 일 체크는 원래대로 되돌리고, 진�
   const sent = w.log.slice(before).filter((item) => item.method === 'POST');
   assert.deepEqual(sent, [{ path: '/api/holicii/stop', method: 'POST', body: { request_id: ACTION } }]);
 });
+
+// ── 버튼이 안 눌리거나 잘못 눌리는 결함(2026-12-04 점검) ──
+const SECOND_ACTION = '22222222-3333-4444-8555-666666666666';
+const TASKS = { ...EXAMPLES.list_tasks_draft_receipt[1], items: [{ id: 't1', title: '자료 보내기', done: false }, { id: 't2', title: '견적 확인', done: false }] };
+const readChat = (blocks) => { const chat = chatWith(blocks); chat.readThrough = REPLY_AT; return chat; };
+const readList = { chats: [{ ...listed.chats[0], readThrough: REPLY_AT, attention: null }] };
+async function openChat(w, agent = 'holicii') {
+  await w.app.check(w.call); w.open.fire('click'); await flush();
+  w.nodes[`${agent}-side`].children.find((node) => node.dataset.side === CHAT).click(); await flush();
+}
+
+for (const echo of ['바뀐 블록', '바뀌지 않은 블록']) {
+  test(`홀릭이 창: 할 일 A를 체크한 직후 B를 체크하면 B가 새 요청 ID로 나간다(서버가 ${echo}을 돌려준 경우)`, async () => {
+    let shown = TASKS;
+    const w = agentWindow({ 'GET /api/holicii?availability=1': { enabled: true }, 'GET /api/holicii': readList,
+      // 대화 상세는 아직 조작 전 상태다(응답 직후).
+      [`GET /api/holicii/chat?id=${CHAT}&blocks=1`]: () => readChat([TASKS]),
+      'POST /api/holicii/action': (options) => {
+        if (echo === '바뀐 블록') shown = { ...shown, items: shown.items.map((item) => (item.id === options.body.values.item ? { ...item, done: true } : item)) };
+        return { chatId: CHAT, requestId: null, state: null, duplicate: false, ok: true, block: shown };
+      } });
+    await openChat(w);
+    const checks = () => byTag(w.messages, 'input').filter((node) => node.type === 'checkbox');
+    const first = checks()[0]; first.checked = true; first.fire('change'); await flush();
+    const second = checks()[1];
+    assert.equal(second.disabled, false, '앞 조작이 끝나면 다시 누를 수 있다');
+    second.checked = true; second.fire('change'); await flush();
+    const posts = w.log.filter((item) => item.method === 'POST').map((item) => item.body);
+    assert.deepEqual(posts, [
+      { request_id: ACTION, chat_id: CHAT, block_id: 'tk1', action: 'toggle', values: { item: 't1', done: true } },
+      { request_id: SECOND_ACTION, chat_id: CHAT, block_id: 'tk1', action: 'toggle', values: { item: 't2', done: true } }]);
+  });
+}
+
+test('홀릭이 창: 블록 하나가 바뀌면 그 블록만 다시 그려 열어 둔 탭과 작성 중인 폼이 남는다', async () => {
+  const form = EXAMPLES.form[0];
+  const tabs = (tasks) => ({ id: 'tabs', type: 'tabs', v: 1, fallback: 'f',
+    tabs: [{ id: 'a', label: '가', blocks: [EXAMPLES.table_chart_metric[0]] }, { id: 'b', label: '나', blocks: [tasks] }] });
+  let current = TASKS;
+  const w = agentWindow({ 'GET /api/holicii?availability=1': { enabled: true }, 'GET /api/holicii': readList,
+    [`GET /api/holicii/chat?id=${CHAT}&blocks=1`]: () => readChat([tabs(current), form]),
+    'POST /api/holicii/action': () => {
+      current = { ...TASKS, items: [{ ...TASKS.items[0], done: true }, TASKS.items[1]] };
+      return { chatId: CHAT, requestId: null, state: null, duplicate: false, ok: true, block: current };
+    } });
+  await openChat(w);
+  const tab = () => byTag(w.messages, 'button').filter((node) => node.attrs.role === 'tab');
+  const second = tab()[1]; second.click();
+  const qty = byTag(w.messages, 'input').find((node) => node.type === 'number'); qty.enter('700');
+  const check = byTag(w.messages, 'input').find((node) => node.type === 'checkbox');
+  check.checked = true; check.fire('change'); await flush();
+  assert.ok(w.log.filter((item) => item.path.includes('/chat?')).length >= 2, '조작 뒤 바뀐 대화를 다시 읽었다');
+  assert.equal(second.isConnected, true, '탭 블록을 새로 만들지 않는다');
+  assert.equal(tab()[1].attrs['aria-selected'], 'true', '둘째 탭에 그대로 있다');
+  assert.equal(qty.isConnected, true, '다른 블록(폼)은 그대로 둔다');
+  assert.equal(qty.value, '700');
+  const checks = byTag(w.messages, 'input').filter((node) => node.type === 'checkbox');
+  assert.deepEqual(checks.map((node) => node.checked), [true, false], '바뀐 할 일 블록은 새 상태로 그린다');
+  // 블록의 자리가 달라지면(추가·삭제) 전체를 다시 그린다.
+  current = { ...current, id: 'tk9' };
+  w.timers.at(-1)[0](); await flush();
+  assert.equal(second.isConnected, false);
+});
+
+test('승인: 버튼 없는 대기(판정 확인 중)는 빈 줄 대신 "결과를 확인하는 중"을 보여 준다', () => {
+  const { box } = draw([{ ...EXAMPLES.approval[0], actions: [] }, { ...EXAMPLES.approval[0], id: 'ap2', actions: undefined }, EXAMPLES.approval[0]]);
+  for (const node of box.children.slice(0, 2)) {
+    assert.equal(byClass(node, 'ab-state')[0].textContent, '결과를 확인하는 중');
+    assert.equal(byTag(node, 'button').length, 0);
+  }
+  assert.equal(byClass(box.children[2], 'ab-state').length, 0);
+  assert.ok(button(box.children[2], '승인'));
+});

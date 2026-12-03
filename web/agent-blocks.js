@@ -143,7 +143,9 @@
       const result = str(block.result), tail = (text) => (result ? `${text} · ${result}` : text);
       const status = block.status;
       if (status === "pending") {
-        parts.push(actionRow(view, block.actions));
+        // 버튼이 없는 대기(누른 뒤 판정을 확인하는 동안)는 빈 줄 대신 지금 상태를 말한다.
+        if (list(block.actions).some((action) => action && typeof action.id === "string")) parts.push(actionRow(view, block.actions));
+        else parts.push(stateLine("off", "결과를 확인하는 중"));
         const until = block.expires_at ? dateText(block.expires_at) : "";
         if (until && until !== block.expires_at) parts.push(el("p", "ab-fine", `${until}까지 승인하지 않으면 만료됩니다.`));
       } else if (status === "approved" || status === "running") parts.push(stateLine("run", tail("승인됨 · 실행 중")));

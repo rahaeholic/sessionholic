@@ -246,11 +246,18 @@
       const cacheKey = `${currentId}:${message.requestId}`, json = JSON.stringify(message.blocks);
       let entry = blockNodes.get(cacheKey);
       if (!entry || entry.json !== json) {
-        const onAction = (event) => blockAction(message.requestId, event);
-        const top = message.blocks.filter((block) => block?.type === "approval"), rest = message.blocks.filter((block) => block?.type !== "approval");
-        entry = { json, top: top.length ? AgentBlocks.render(top, { onAction }) : null, rest: rest.length ? AgentBlocks.render(rest, { onAction }) : null };
-        if (entry.top) entry.top.className += " is-top";
-        blockNodes.set(cacheKey, entry);
+        // 블록의 자리와 종류가 그대로면 바뀐 블록만 다시 그린다(다른 블록의 열어 둔 탭·작성 중인 폼·고른 값이 남는다).
+        const changed = entry ? changedBlocks(entry.blocks, message.blocks) : null;
+        if (changed && changed.every((block) => [entry.top, entry.rest].some((box) => box && AgentBlocks.update(box, block)))) {
+          entry.json = json; entry.blocks = message.blocks;
+        } else {
+          const onAction = (event) => blockAction(message.requestId, event);
+          const top = message.blocks.filter((block) => block?.type === "approval"), rest = message.blocks.filter((block) => block?.type !== "approval");
+          entry = { json, blocks: message.blocks, top: top.length ? AgentBlocks.render(top, { onAction }) : null,
+            rest: rest.length ? AgentBlocks.render(rest, { onAction }) : null };
+          if (entry.top) entry.top.className += " is-top";
+          blockNodes.set(cacheKey, entry);
+        }
         // 다시 그린 블록에 진행 중인 조작 상태를 되살린다: 서버가 돌려준 블록이 있으면 그것으로, 보내는 중·불명이면 잠근다.
         for (const [key, act] of actions) {
           if (!key.startsWith(`${message.requestId}:`)) continue;
@@ -308,7 +315,7 @@
       viewer = { box, title, body, key: null };
       box.addEventListener("close", () => {
         const key = viewer.key;
-        viewToken++; viewer.key = null; body.replaceChildren();
+        viewToken++; viewer.key = null; viewer.loading = false; body.replaceChildren();
         if (dialog.open) fileButtons.get(key)?.focus?.({ preventScroll: true });
       });
       dialog.append(box);
@@ -366,25 +373,55 @@
     async function openFile(requestId, file) {
       const chat = currentId;
       if (!api || !chat) return;
-      const view = fileViewer(), token = ++viewToken, current = authEpoch;
-      view.key = `${requestId}:${file.id}`; view.title.textContent = file.name || "이름 없는 파일";
+      const view = fileViewer(), key = `${requestId}:${file.id}`;
+      if (view.box.open && view.key === key && view.loading) return;  // 같은 파일을 받는 중에 또 누른 것(연타)은 다시 부르지 않는다
+      const token = ++viewToken, current = authEpoch;
+      view.key = key; view.loading = true; view.title.textContent = file.name || "이름 없는 파일";
       const loading = el("p", "agent-file-note", "불러오고 있어요…"); loading.setAttribute("role", "status");
       view.body.replaceChildren(loading);
       if (!view.box.open) view.box.showModal();
-      const stale = () => current !== authEpoch || token !== viewToken;
+      const stale = () => current !== authEpoch || token !== viewToken || currentId !== chat;
       try {
         const data = await api(`${base}/file?id=${encodeURIComponent(chat)}&request=${encodeURIComponent(requestId)}&file=${encodeURIComponent(file.id)}`);
         if (stale()) return;
         if (typeof data?.text !== "string") throw new Error("파일 내용을 받지 못했어요.");
+        view.loading = false;
         view.body.replaceChildren(...fileBody({ ...data, kind: typeof data.kind === "string" ? data.kind : file.kind }));
       } catch (error) {
         if (stale()) return;
+        view.loading = false;
         const line = el("p", "agent-file-note is-failed", `파일을 열지 못했어요. ${describe(error)}`); line.setAttribute("role", "alert");
         const nodes = [line];
         // 확정 거절(없는 파일·글이 아닌 파일)은 다시 시도해도 같다. 그 밖(연결 실패 등)에만 다시 시도를 둔다.
         if (!refused(error)) nodes.push(action("다시 시도", () => openFile(requestId, file), "agent-file-retry"));
         view.body.replaceChildren(...nodes);
       }
+    }
+    // 같은 자리·같은 id·같은 종류로 놓인 두 블록 목록에서 내용이 바뀐 블록만 고른다. 자리가 달라졌으면 null(전체를 다시 그린다).
+    // 탭 블록은 탭 틀(이름·순서)이 그대로면 안에서 바뀐 블록만 고른다: 탭 블록을 통째로 다시 그리면 첫 탭으로 돌아가기 때문이다.
+    function changedBlocks(before, after) {
+      if (!Array.isArray(before) || !Array.isArray(after) || before.length !== after.length) return null;
+      const out = [], seen = new Set();
+      for (let index = 0; index < after.length; index++) {
+        const old = before[index], now = after[index];
+        if (typeof now?.id !== "string" || seen.has(now.id) || old?.id !== now.id || old.type !== now.type) return null;
+        seen.add(now.id);
+        if (JSON.stringify(old) === JSON.stringify(now)) continue;
+        const inner = now.type === "tabs" ? changedTabs(old, now) : null;
+        if (inner) out.push(...inner); else out.push(now);
+      }
+      return out;
+    }
+    function changedTabs(old, now) {
+      const shell = (block) => JSON.stringify({ ...block, tabs: Array.isArray(block.tabs) ? block.tabs.map((tab) => ({ ...tab, blocks: null })) : block.tabs });
+      if (!Array.isArray(old.tabs) || !Array.isArray(now.tabs) || shell(old) !== shell(now)) return null;
+      const out = [];
+      for (let index = 0; index < now.tabs.length; index++) {
+        const inner = changedBlocks(old.tabs[index]?.blocks, now.tabs[index]?.blocks);
+        if (!inner) return null;
+        out.push(...inner);
+      }
+      return out;
     }
     function findBlock(blocks, id) {
       for (const block of blocks || []) {
@@ -418,7 +455,10 @@
         if (target) stopMessage(target.requestId, true); else { notice = stopResult.not_running; render(); }
         return;
       }
-      const act = actions.get(key) || { pressed: JSON.stringify(findBlock(message.blocks, event.blockId)),
+      // 새로 누른 조작은 새 요청 ID·본문으로 보낸다. 결과 불명(uncertain)인 기록만 같은 ID·본문으로 다시 보낸다.
+      // 끝난(done) 기록을 다시 쓰면 같은 블록의 다음 누름(할 일 A 뒤 B)이 앞 조작으로 나간다.
+      const prior = actions.get(key);
+      const act = prior?.phase === "uncertain" ? prior : { pressed: JSON.stringify(findBlock(message.blocks, event.blockId)),
         body: { request_id: crypto.randomUUID(), chat_id: chat, block_id: event.blockId, action: event.action,
           ...(event.values && Object.keys(event.values).length ? { values: event.values } : {}) } };
       const current = authEpoch, tell = (text) => { if (currentId === chat) notice = text; };
@@ -590,6 +630,13 @@
       if (message.state === "blocked") return bubble("assistant", `시작하지 못했어요(${message.error || "코드 없음"})`, { state: "failed" });
       return bubble("assistant", "작업을 마쳤어요.", { state: "waiting" });
     }
+    // 전송 여부가 불명인 대기 글을 지운다(다시 보내지 않고 다음 업무를 보낼 수 있게). 이미 전달됐을 수 있음을 먼저 알린다.
+    function dropPending() {
+      if (!pending || sending || pendingState !== "uncertain") return;
+      if (!globalThis.confirm?.("이 글을 지울까요? 이미 전달됐을 수 있고, 지워도 전달된 업무는 취소되지 않아요.")) return;
+      savePending(null);
+      notice = "보내던 글을 지웠어요. 이미 전달됐다면 대화 목록에 나타나요."; render(); refresh();
+    }
     function pendingShown() {
       if (!pending) return false;
       return pending.chat_id ? pending.chat_id === currentId : currentId === null || currentId === `rchat_${pending.request_id}`;
@@ -641,7 +688,7 @@
         const outgoing = bubble("user", pending.text);
         const line = el("div", "woni-send-status", pendingState === "sending" ? "전송 중…" : pendingState === "checking" ? "전달됨 · 확인 중…" : uncertainText);
         line.setAttribute("role", "status");
-        if (pendingState === "uncertain" && !sending) line.append(action("다시 보내기", sendPending));
+        if (pendingState === "uncertain" && !sending) line.append(action("다시 보내기", sendPending), action("지우기", dropPending));
         outgoing.append(line); nodes.push(outgoing);
       }
       messages.replaceChildren(...nodes);

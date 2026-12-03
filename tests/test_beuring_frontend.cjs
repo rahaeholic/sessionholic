@@ -434,3 +434,19 @@ test('마크다운 파일만 답 본문과 같은 렌더러로 그린다', async
   assert.equal(rendered.length, answers + 1, 'CSV는 마크다운 렌더러를 타지 않는다');
   assert.equal(body.children[0].className, 'message-table-wrap');
 });
+
+test('같은 칩을 연달아 눌러도 한 번만 부르고, 대화를 옮긴 뒤 늦게 온 본문은 그리지 않는다', async () => {
+  const log = []; let release = null;
+  const call = server(fileRoutes({ [`GET ${fileUrl(FILE)}`]: () => new Promise((resolve) => { release = resolve; }) }), log);
+  const { nodes } = await openFileChat(call);
+  const chip = chipsOf(nodes['beuring-messages'])[0];
+  chip.click(); chip.click(); await flush(); chip.click(); await flush();
+  assert.equal(log.filter((item) => item.path.includes('/file')).length, 1);
+  const viewer = viewerOf(nodes), body = viewer.children[2];
+  // 받는 중에 다른 화면(새 업무)으로 옮겼다: 보기 창을 닫고, 늦게 온 본문은 버린다.
+  nodes['beuring-side'].children.find((node) => node.dataset.side === 'new').click(); await flush();
+  assert.equal(viewer.open, false);
+  release({ id: FILE, name: 'report.md', kind: 'markdown', size: 1, text: '늦은 본문', truncated: false }); await flush();
+  assert.equal(viewer.open, false);
+  assert.equal(body.children.length, 0);
+});
