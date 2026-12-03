@@ -1,0 +1,12 @@
+[
+ {
+  "id": "m1",
+  "type": "media",
+  "v": 1,
+  "kind": "image",
+  "url": "https://example.com/sunscreen-banner.png",
+  "alt": "선크림 배너 시안",
+  "caption": "배너 시안 A",
+  "fallback": "배너 시안 A: https://example.com/sunscreen-banner.png"
+ }
+]

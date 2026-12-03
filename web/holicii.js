@@ -3,7 +3,8 @@
 // 이 창에서 시작한 대화만 보이며 원이 기록과 섞지 않는다. 회사 대화 본문은 화면 메모리에만 두고, 전송 대기 중인
 // 한 건만 sessionStorage(에이전트별 키)에 남긴다(전송 여부가 불명일 때 같은 request_id로 다시 확인하기 위해).
 // 상태(초안·대기분·중지·다시 보내기·읽음)는 에이전트마다 따로 둔다. 다시 보내기 파생 ID 규칙은 두 에이전트가 같다.
-// 1단계: 접수·이어 지시·상태·목록·읽음·중지. 승인 카드와 승인 버튼은 2단계에서 붙인다.
+// 1단계: 접수·이어 지시·상태·목록·읽음·중지. 2단계(2026-12-03): 답에 실린 공통 블록(blocks, web/agent-blocks.js)을
+// 그리고 블록 조작을 ${base}/action으로 돌려준다. 블록이 없는 답과 agent-blocks.js가 없는 화면은 1단계와 똑같이 동작한다.
 (() => {
   const $ = (id) => document.getElementById(id);
   function mountAgent(cfg) {
@@ -48,6 +49,12 @@
     // resendIds: 보류 메시지 request_id → 다시 보내기 request_id(원본에서 정해지는 값의 계산 결과만 기억한다).
     // 다시 보냈는지는 이 기억이 아니라 서버 대화 목록·전송 대기분으로 판단한다(새로고침·다른 기기에서도 같다).
     const stops = new Map(), resendIds = new Map();
+    // 공통 블록: blockNodes는 답(request_id)별로 그려 둔 블록 노드(폴링으로 다시 그려도 입력하던 값·펼친 상세가 남게 재사용한다).
+    // actions는 블록("답 request_id:블록 id")별 조작 상태: "sending" 보내는 중 · "uncertain" 결과 불명(같은 request_id·같은 본문으로만
+    // 다시 보낸다) · "done" 서버가 돌려준 블록으로 바꿈(대화 상세가 따라올 때까지 그 블록을 유지한다).
+    const canBlocks = typeof AgentBlocks !== "undefined";
+    const blockNodes = new Map(), actions = new Map();
+    const actionUncertain = "눌렀는지 확인하지 못했어요.";
     let ticker = 0, elapsedNodes = [];
     // PC 연결 확인(cfg.health, 뷰링이): 연결이 확인되기 전과 끊긴 동안은 보내기·다시 보내기를 모두 막고(대기열 없음),
     // 화면 잠김은 안내만 한다(대화는 된다). connection: "checking"(확인 전) · "online" · "offline".
@@ -203,9 +210,12 @@
       if (focusKey) nodes.find((node) => node.dataset?.side === focusKey)?.focus?.({ preventScroll: true });
     }
 
-    function bubble(role, body, { time = null, state = null, markdown = false } = {}) {
+    // before·after: 말풍선 글 위와 아래(시각 뒤)에 붙일 노드(공통 블록). 블록만 있고 글이 빈 답은 빈 말풍선을 숨긴다.
+    function bubble(role, body, { time = null, state = null, markdown = false, before = null, after = null } = {}) {
       const article = el("article", `woni-message ${role}`), content = el("div", "woni-message-body");
       article.append(el("span", "sr-only", role === "user" ? "라이언" : name));
+      if (before) article.append(before);
+      if ((before || after) && body === "") content.hidden = true;
       if (Array.isArray(body)) content.append(...body);
       else if (markdown && typeof MessageFormat !== "undefined") MessageFormat.render(content, body);
       else content.textContent = body;
@@ -223,7 +233,114 @@
           article.append(stamp);
         }
       }
+      if (after) article.append(after);
       return article;
+    }
+    // 공통 블록이 실린 답: 글은 body(없으면 reply)로, 승인 블록은 글 위에, 나머지는 글 아래에 그린다.
+    function blockRow(message) {
+      const cacheKey = `${currentId}:${message.requestId}`, json = JSON.stringify(message.blocks);
+      let entry = blockNodes.get(cacheKey);
+      if (!entry || entry.json !== json) {
+        const onAction = (event) => blockAction(message.requestId, event);
+        const top = message.blocks.filter((block) => block?.type === "approval"), rest = message.blocks.filter((block) => block?.type !== "approval");
+        entry = { json, top: top.length ? AgentBlocks.render(top, { onAction }) : null, rest: rest.length ? AgentBlocks.render(rest, { onAction }) : null };
+        if (entry.top) entry.top.className += " is-top";
+        blockNodes.set(cacheKey, entry);
+        // 다시 그린 블록에 진행 중인 조작 상태를 되살린다: 서버가 돌려준 블록이 있으면 그것으로, 보내는 중·불명이면 잠근다.
+        for (const [key, act] of actions) {
+          if (!key.startsWith(`${message.requestId}:`)) continue;
+          const id = act.body.block_id, now = JSON.stringify(findBlock(message.blocks, id));
+          if (act.phase === "done" && now !== act.pressed) { actions.delete(key); continue; }  // 대화 상세가 따라왔다
+          for (const box of [entry.top, entry.rest]) {
+            if (!box) continue;
+            if (act.phase === "done") AgentBlocks.update(box, act.block); else AgentBlocks.lock(box, id);
+          }
+        }
+      }
+      const row = bubble("assistant", typeof message.body === "string" ? message.body : message.reply,
+        { time: message.replyAt, markdown: true, before: entry.top, after: entry.rest });
+      for (const [key, act] of actions) {
+        if (!key.startsWith(`${message.requestId}:`) || act.phase === "done") continue;
+        const line = el("div", "woni-send-status agent-action-line", act.phase === "sending" ? "보내는 중…" : actionUncertain);
+        line.setAttribute("role", "status");
+        if (act.phase === "uncertain") line.append(action("다시 시도", () => blockAction(message.requestId, null, key)));
+        row.append(line);
+      }
+      return row;
+    }
+    function findBlock(blocks, id) {
+      for (const block of blocks || []) {
+        if (block?.id === id) return block;
+        for (const tab of Array.isArray(block?.tabs) ? block.tabs : []) { const found = findBlock(tab?.blocks, id); if (found) return found; }
+      }
+      return null;
+    }
+    function blockBoxes(requestId) {
+      const entry = blockNodes.get(`${currentId}:${requestId}`);
+      return entry ? [entry.top, entry.rest].filter(Boolean) : [];
+    }
+    // 블록 조작을 보낸다. 요청 ID는 누를 때 한 번만 만들고, 결과가 불명이면 같은 ID·같은 본문으로만 다시 보낸다(retryKey).
+    // 보내기 전에 그 답까지 읽음으로 표시돼 있어야 한다(읽지 않은 답의 버튼은 서버가 받지 않는다): 아니면 읽음을 먼저 보내고 기다린다.
+    async function blockAction(requestId, event, retryKey = null) {
+      const chat = currentId, key = retryKey || `${requestId}:${event.blockId}`;
+      const message = detail?.id === chat ? detail.messages.find((item) => item.requestId === requestId) : null;
+      const blockId = key.slice(requestId.length + 1);
+      // 보내지 못했거나 거절됐을 때: 잠금을 풀되 입력하던 값은 남긴다. 할 일 체크는 서버 상태와 어긋나지 않게 원래대로 다시 그린다.
+      const release = () => {
+        const original = findBlock(message?.blocks, blockId);
+        for (const box of blockBoxes(requestId)) { if (original?.type === "tasks") AgentBlocks.update(box, original); else AgentBlocks.unlock(box, blockId); }
+      };
+      if (retryKey && actions.get(key)?.phase !== "uncertain") return;
+      if (!api || !chat || !message || actions.get(key)?.phase === "sending") { if (!actions.has(key)) release(); return; }
+      if (blockedOffline()) { if (!actions.has(key)) release(); return; }
+      // 진행 블록의 중지는 블록 조작으로 보내지 않는다(규격 v1: 각 화면의 기존 중지 경로). 이 창의 중지 버튼과 같은 길로 잇는다.
+      if (event && event.action === "stop" && findBlock(message.blocks, event.blockId)?.type === "progress") {
+        release();
+        const target = stopTarget();
+        if (target) stopMessage(target.requestId, true); else { notice = stopResult.not_running; render(); }
+        return;
+      }
+      const act = actions.get(key) || { pressed: JSON.stringify(findBlock(message.blocks, event.blockId)),
+        body: { request_id: crypto.randomUUID(), chat_id: chat, block_id: event.blockId, action: event.action,
+          ...(event.values && Object.keys(event.values).length ? { values: event.values } : {}) } };
+      const current = authEpoch, tell = (text) => { if (currentId === chat) notice = text; };
+      act.phase = "sending"; actions.set(key, act); notice = ""; render();
+      try {
+        if (at(message.replyAt) > Math.max(at(detail?.id === chat ? detail.readThrough : ""), 0)) {
+          let read = null;
+          try { read = await api(`${base}/read`, { method: "POST", body: { chat_id: chat, through: message.replyAt } }); }
+          catch (error) {
+            // 읽음을 보내지 못했으면 조작은 아직 나가지 않았다: 버튼을 되살리고 알린다.
+            if (current !== authEpoch) return;
+            actions.delete(key); release(); tell(`처리하지 못했어요. ${describe(error)}`);
+            return;
+          }
+          if (current !== authEpoch) return;
+          if (typeof read?.readThrough === "string") {
+            readSent.set(chat, Math.max(readSent.get(chat) || 0, at(read.readThrough)));
+            for (const item of chats || []) if (item.id === chat) {
+              item.readThrough = read.readThrough;
+              if (item.attention === "unread" && at(item.lastReplyAt) <= at(read.readThrough)) item.attention = null;
+            }
+            if (detail?.id === chat) detail.readThrough = read.readThrough;
+          }
+        }
+        const result = await api(`${base}/action`, { method: "POST", body: act.body });
+        if (current !== authEpoch) return;
+        if (typeof result?.ok !== "boolean") { act.phase = "uncertain"; return; }  // 본문 유실 등: 확정이 아니다
+        if (result.block && typeof result.block === "object") {
+          act.phase = "done"; act.block = result.block;
+          for (const box of blockBoxes(requestId)) AgentBlocks.update(box, result.block);
+        } else { actions.delete(key); release(); }
+        if (!result.ok) tell("처리되지 않았어요. 카드의 상태를 확인해 주세요.");
+      } catch (error) {
+        if (current !== authEpoch) return;
+        // 확정 거절(404·409 등)은 알리고 버튼을 되살린다(대화를 다시 읽어 카드의 지금 상태로 맞춘다). 그 밖은 결과 불명.
+        if (refused(error)) { actions.delete(key); release(); tell(`처리하지 못했어요. ${describe(error)}`); }
+        else { act.phase = "uncertain"; noteUnavailable(error); }
+      } finally {
+        if (current === authEpoch) { badge(); if (dialog.open) render(); refresh(); }
+      }
     }
     // 경과 시간: 서버 시각과 어긋나 음수가 되면 0으로 자른다.
     function elapsed(started) {
@@ -310,6 +427,7 @@
     }
     // 답이 없는 메시지의 상태 한 줄. 진행률은 만들지 않고 홀릭이가 보낸 진행 문구만 그대로 쓴다.
     function stateRow(message) {
+      if (typeof message.reply === "string" && canBlocks && Array.isArray(message.blocks) && message.blocks.length) return blockRow(message);
       if (typeof message.reply === "string") return bubble("assistant", message.reply, { time: message.replyAt, markdown: true });
       if (message.state === "running" && at(message.startedAt)) {
         const clock = el("span", "holicii-elapsed", elapsed(at(message.startedAt)));
@@ -359,11 +477,21 @@
       return pending.chat_id ? pending.chat_id === currentId : currentId === null || currentId === `rchat_${pending.request_id}`;
     }
     // 보이는 내용이 같으면 다시 그리지 않는다: 4초 폴링이 텍스트 선택·포커스를 풀거나 상태 줄을 다시 읽히지 않게.
-    let messagesKey = "", shownReply = null;
+    let messagesKey = "", shownReply = null, shownActions = "[]";
     function renderMessages() {
       const key = JSON.stringify([currentId, currentId && detail?.id === currentId ? detail.messages : null, detailError,
-        pendingShown() && [pending, pendingState, sending], timeLabel(new Date().toISOString()), [...stops], [...resendIds]]);
+        pendingShown() && [pending, pendingState, sending], timeLabel(new Date().toISOString()), [...stops], [...resendIds],
+        [...actions].map(([id, act]) => [id, act.phase])]);
       if (key === messagesKey && messages.dataset.loaded) { tick(); return; }
+      // 블록의 글 입력 칸에 쓰는 동안에는 다시 그리지 않는다(한글 조합이 끊기지 않게). 손을 떼면 다음 확인 때 그린다.
+      // 체크·슬라이더·고르기·날짜 칸은 다시 그려도 되고(노드를 재사용하고 초점을 돌려준다), 조작 상태가 바뀌었으면 언제나 그린다.
+      const active = document.activeElement;
+      const inBlock = !!active && active !== messages && messages.contains?.(active);
+      const typing = inBlock && !active.disabled && (active.tagName === "TEXTAREA" ||
+        active.tagName === "INPUT" && ["text", "search", "number"].includes(active.type));
+      const actionsKey = JSON.stringify([...actions].map(([id, act]) => [id, act.phase]));
+      if (typing && messages.dataset.loaded && actionsKey === shownActions) { tick(); return; }
+      shownActions = actionsKey;
       messagesKey = key;
       elapsedNodes = [];
       const wasAtEnd = atEnd();
@@ -397,6 +525,8 @@
         outgoing.append(line); nodes.push(outgoing);
       }
       messages.replaceChildren(...nodes);
+      // 재사용한 블록 안에 있던 초점(누른 버튼·탭)은 다시 붙인 뒤 돌려준다.
+      if (inBlock && active.isConnected && !active.disabled) active.focus?.({ preventScroll: true });
       if (wasAtEnd || !messages.dataset.loaded) messages.scrollTop = messages.scrollHeight;
       messages.dataset.loaded = "1";
       tick();
@@ -456,7 +586,8 @@
       const running = !!pending || (chats || []).some((chat) => ["running", "queued"].includes(chat.state));
       timer = setTimeout(refresh, immediate ? 0 : dialog.open ? 4000 : running ? 6000 : 30000);
     }
-    async function readChat(id) { return api(`${base}/chat?id=${encodeURIComponent(id)}`); }
+    // blocks=1: 이 화면이 공통 블록을 그릴 줄 안다고 알린다(agent-blocks.js가 있을 때만).
+    async function readChat(id) { return api(`${base}/chat?id=${encodeURIComponent(id)}${canBlocks ? "&blocks=1" : ""}`); }
     async function refresh() {
       clearTimeout(timer);
       if (!enabled || !api || document.hidden) return;
@@ -513,6 +644,7 @@
         if (input.value.trim()) drafts.set(draftKey(currentId), input.value); else drafts.delete(draftKey(currentId));
         input.value = drafts.get(draftKey(id)) || ""; drafts.delete(draftKey(id));
         currentId = id; viewEpoch++; detail = null; detailError = ""; delete messages.dataset.loaded;
+        blockNodes.clear();  // 블록 노드는 열린 대화의 것만 둔다. 조작 상태(actions)는 남긴다: 돌아왔을 때 같은 ID로만 다시 보내게.
       }
       notice = ""; closeDrawer(false);
       if (!dialog.open) return;
@@ -654,9 +786,9 @@
         if (dialog.open) dialog.close();
         chats = null; detail = null; currentId = null; listError = detailError = notice = "";
         savePending(null); pendingState = "uncertain"; sending = false; readSent.clear(); drafts.clear();
-        stops.clear(); resendIds.clear(); clearTimeout(ticker); ticker = 0; elapsedNodes = [];
+        stops.clear(); resendIds.clear(); blockNodes.clear(); actions.clear(); clearTimeout(ticker); ticker = 0; elapsedNodes = [];
         connection = "checking"; screen = "ready"; if (banner) { banner.hidden = true; banner.textContent = ""; }
-        input.value = ""; messages.replaceChildren(); delete messages.dataset.loaded; messagesKey = ""; side.replaceChildren(); sideKey = "";
+        input.value = ""; messages.replaceChildren(); delete messages.dataset.loaded; messagesKey = ""; shownActions = "[]"; side.replaceChildren(); sideKey = "";
         status.textContent = ""; subject.textContent = ""; badge();
       },
     };

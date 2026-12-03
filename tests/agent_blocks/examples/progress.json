@@ -1,0 +1,62 @@
+[
+ {
+  "id": "pg1",
+  "type": "progress",
+  "v": 1,
+  "title": "지난주 광고 성과 정리",
+  "steps": [
+   {
+    "label": "광고 데이터 조회",
+    "state": "done"
+   },
+   {
+    "label": "판매 데이터와 맞춰 보기",
+    "state": "now"
+   },
+   {
+    "label": "성과 계산",
+    "state": "todo"
+   },
+   {
+    "label": "보고서 작성",
+    "state": "todo"
+   }
+  ],
+  "status": "running",
+  "can_stop": true,
+  "fallback": "진행 중(2/4): 판매 데이터와 맞춰 보기"
+ },
+ {
+  "id": "pg2",
+  "type": "progress",
+  "v": 1,
+  "title": "선크림 500개 · 항공",
+  "steps": [
+   {
+    "label": "발주 확정",
+    "state": "done",
+    "note": "12월 1일"
+   },
+   {
+    "label": "생산 완료",
+    "state": "done",
+    "note": "12월 3일"
+   },
+   {
+    "label": "선적 중",
+    "state": "now"
+   },
+   {
+    "label": "통관",
+    "state": "todo"
+   },
+   {
+    "label": "창고 입고",
+    "state": "todo"
+   }
+  ],
+  "status": "tracking",
+  "eta": "입고 예정 12월 8일",
+  "fallback": "발주 추적: 선적 중(3/5), 입고 예정 12월 8일"
+ }
+]

@@ -1,0 +1,56 @@
+[
+ {
+  "id": "fm1",
+  "type": "form",
+  "v": 1,
+  "title": "선크림 발주 정보",
+  "fields": [
+   {
+    "id": "qty",
+    "label": "수량",
+    "kind": "number",
+    "value": 500,
+    "min": 100,
+    "max": 2000,
+    "unit": "개",
+    "required": true
+   },
+   {
+    "id": "way",
+    "label": "입고 방식",
+    "kind": "select",
+    "value": "air",
+    "options": [
+     {
+      "id": "air",
+      "label": "항공"
+     },
+     {
+      "id": "sea",
+      "label": "해상"
+     }
+    ]
+   },
+   {
+    "id": "date",
+    "label": "희망 입고일",
+    "kind": "date",
+    "value": "2026-12-08",
+    "required": true
+   },
+   {
+    "id": "budget",
+    "label": "일예산",
+    "kind": "slider",
+    "value": 5,
+    "min": 4,
+    "max": 10,
+    "step": 0.5,
+    "unit": "$"
+   }
+  ],
+  "submit_label": "보내기",
+  "status": "open",
+  "fallback": "발주서를 만들려면 수량(100~2,000개), 입고 방식(항공/해상), 희망 입고일을 알려 주세요."
+ }
+]

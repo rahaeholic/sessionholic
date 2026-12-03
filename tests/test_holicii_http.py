@@ -35,7 +35,7 @@ class HoliciiHTTPTest(unittest.TestCase):
     def test_writes_need_login_csrf_and_same_origin(self):
         body = {"request_id": "3f2c1d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f", "text": "합성 업무"}
         bridge = self.fake({"chatId": CHAT, "requestId": body["request_id"], "state": "queued", "duplicate": False})
-        for path in ("/api/holicii", "/api/holicii/read", "/api/holicii/stop"):
+        for path in ("/api/holicii", "/api/holicii/read", "/api/holicii/stop", "/api/holicii/action"):
             self.assertEqual(self.request("POST", path, body, authenticated=False)[0].status, 401)
             self.assertEqual(self.request("POST", path, body, csrf=False)[0].status, 403)
             self.assertEqual(self.request("POST", path, body, extra={"Origin": "https://example.invalid"})[0].status, 403)
@@ -51,6 +51,13 @@ class HoliciiHTTPTest(unittest.TestCase):
         bridge.call.return_value = {"requestId": stop["request_id"], "state": "stopping"}
         self.assertEqual(self.request("POST", "/api/holicii/stop", stop)[1], {"requestId": stop["request_id"], "state": "stopping"})
         bridge.call.assert_called_with("stop", stop, None)
+        # 공통 블록 조작: 같은 검사를 거쳐 브리지의 action으로 넘긴다. 블록 표시 능력(blocks=1)은 조회 쿼리로 전한다.
+        action = {"request_id": body["request_id"], "chat_id": CHAT, "block_id": "ap1", "action": "approve"}
+        bridge.call.return_value = {"chatId": CHAT, "requestId": None, "state": None, "duplicate": False, "ok": True}
+        self.assertEqual(self.request("POST", "/api/holicii/action", action)[1], bridge.call.return_value)
+        bridge.call.assert_called_with("action", action, None)
+        self.request("GET", "/api/holicii/chat?id=" + CHAT + "&blocks=1", csrf=False)
+        bridge.call.assert_called_with("chat", None, {"id": CHAT, "blocks": "1"})
 
     def test_upstream_status_is_kept_and_local_refusals_are_400(self):
         self.fake(side_effect=HoliciiError(409, "RYAN_APP_REQUEST_CONFLICT"))

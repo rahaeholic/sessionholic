@@ -15,6 +15,8 @@ const ASSETS = new Set([
   "/app.js",
   "/woni.js",
   "/holicii.js",
+  "/agent-blocks.js",
+  "/agent-blocks.css",
   "/workspace.js",
   "/terminal-ime.js",
   "/workspace.css",

@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>에이전트 공통 블록 미리보기(개발용)</title>
+<!-- 개발용 정적 미리보기: 운영 화면이 서빙하는 web/ 밖에 있다. 파일로 직접 연다.
+     ?theme=dark 또는 ?theme=light로 테마를 고정한다. 블록 조작은 서버로 가지 않고 아래 기록에만 남는다. -->
+<link rel="stylesheet" href="../../web/style.css" />
+<link rel="stylesheet" href="../../web/agent-blocks.css" />
+<style>
+  body { margin: 0; padding: 16px; background: var(--surface); color: var(--label); font-family: var(--font); font-size: var(--fs-body); }
+  main { max-width: 760px; margin: 0 auto; }
+  h1 { margin: 0 0 4px; font-size: var(--fs-head); }
+  h2 { margin: 28px 0 0; color: var(--label-2); font-size: var(--fs-sub); font-weight: 600; }
+  #log { position: sticky; bottom: 0; margin: 24px 0 0; padding: 8px 12px; border-radius: var(--radius-s); background: var(--bg); color: var(--label-2); font-family: var(--mono); font-size: var(--fs-cap); white-space: pre-wrap; }
+  #log[data-error] { color: var(--red); }
+</style>
+</head>
+<body>
+<main>
+  <h1>에이전트 공통 블록 미리보기</h1>
+  <p class="ab-fine">예제(tests/agent_blocks/examples·extra.json)를 하던일 부품으로 그린 개발용 화면입니다. 숫자와 이름은 모두 예시입니다.</p>
+  <div id="out"></div>
+  <h2>창 안 조합(운영과 같은 순서: 승인 블록 → 답 글 → 시각 → 나머지 블록)</h2>
+  <div class="woni-messages" id="composed"></div>
+  <p id="log" role="status">조작 기록: 없음</p>
+</main>
+<script src="../../web/agent-blocks.js"></script>
+<script src="preview-data.js"></script>
+<script>
+(() => {
+  const log = document.getElementById("log"), out = document.getElementById("out");
+  const fail = (text) => { log.dataset.error = "1"; log.textContent = `오류: ${text}`; };
+  window.addEventListener("error", (event) => fail(event.message || "스크립트 오류"));
+  const theme = new URLSearchParams(location.search).get("theme");
+  if (theme === "dark" || theme === "light") document.documentElement.setAttribute("data-theme", theme);
+  const groups = { ...window.AGENT_BLOCK_EXAMPLES,
+    unknown: [{ id: "x1", type: "hologram", v: 1, fallback: "모르는 종류의 블록은 이 대체 글로 보입니다." },
+      { id: "x2", type: "table", v: 2, columns: [], rows: [], fallback: "버전이 더 높은 블록도 대체 글로 보입니다." }] };
+  // ?only=approval,choice 처럼 묶음 이름을 주면 그것만 그린다(화면을 나눠 찍을 때).
+  const only = (new URLSearchParams(location.search).get("only") || "").split(",").filter(Boolean);
+  let count = 0;
+  for (const [name, blocks] of Object.entries(groups)) {
+    if (only.length && !only.includes(name)) continue;
+    const title = document.createElement("h2"); title.textContent = name;
+    const row = document.createElement("article"); row.className = "woni-message assistant";
+    const box = AgentBlocks.render(blocks, { onAction(event) {
+      log.textContent = `조작 기록: ${JSON.stringify(event)}`;
+      // 서버가 없으니 잠깐 뒤 잠금만 푼다(잠긴 모습을 볼 수 있게).
+      setTimeout(() => AgentBlocks.unlock(box, event.blockId), 1200);
+    } });
+    count += box.children.length;
+    row.append(box); out.append(title, row);
+  }
+  {
+    // 홀릭이·뷰링이 창(web/holicii.js)이 만드는 말풍선 구조를 그대로 흉내 낸다.
+    const make = (tag, name, text) => { const node = document.createElement(tag); node.className = name; if (text) node.textContent = text; return node; };
+    const mine = make("article", "woni-message user"); mine.append(make("div", "woni-message-body", "예시 캠페인 예산 1달러 올려 줘"));
+    const row = make("article", "woni-message assistant");
+    const top = AgentBlocks.render(groups.approval, {}); top.className += " is-top";
+    row.append(make("span", "sr-only", "뷰링이"), top, make("div", "woni-message-body", "변경안을 올렸습니다. 확인 후 승인해 주세요."),
+      make("time", "woni-answer-time", "오후 8:41"), AgentBlocks.render([groups.table_chart_metric[1]], {}));
+    document.getElementById("composed").append(mine, row);
+    if (only.length && !only.includes("composed")) { document.getElementById("composed").hidden = true; document.getElementById("composed").previousElementSibling.hidden = true; }
+  }
+  if (!log.dataset.error) log.textContent = `조작 기록: 없음 · 블록 ${count}개를 그렸습니다`;
+})();
+</script>
+</body>
+</html>

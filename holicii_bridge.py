@@ -16,6 +16,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
+import agent_blocks_validate
+
 
 # 홀릭이 ryan-app.mjs와 같은 형식(요청 ID는 UUID, 대화 ID는 rchat_<UUID>, 토큰은 Bearer 값 규칙).
 UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
@@ -32,6 +34,11 @@ MAX_TEXT_BYTES = 8000  # 업스트림 RYAN_APP_TEXT_TOO_LARGE 기준(앞뒤 공�
 MAX_RESPONSE = 8 * 1024 * 1024
 UNAVAILABLE = "HOLICII_UNAVAILABLE"
 SCREENS = ("ready", "locked", "unavailable")  # 뷰링이 /v1/health의 screen(화면 작업 가능 여부)
+# 에이전트 공통 블록 v1(agent-ui-blocks.schema.json): 답에 실린 blocks와 블록 조작(/v1/app/actions)의 형식.
+BLOCK_SCHEMA = agent_blocks_validate.load()
+BLOCK_ID = re.compile(r"[A-Za-z0-9_-]{1,40}\Z")
+ACTION_ID = re.compile(r"[a-z][a-z0-9_]{0,31}\Z")
+MAX_VALUES_BYTES = 20000  # 조작에 실어 보내는 값(폼 입력 등)의 JSON 크기 한도
 
 
 class HoliciiError(Exception):
@@ -68,6 +75,16 @@ def attention_of(value):
     return value if value in ATTENTION else None
 
 
+def valid_blocks(blocks):
+    """스키마를 통과한 비어 있지 않은 블록 목록인가. 검증기가 예상 밖 모양에서 멈춰도 통과시키지 않는다."""
+    if not isinstance(blocks, list) or not blocks:
+        return False
+    try:
+        return not agent_blocks_validate.validate(blocks, BLOCK_SCHEMA)
+    except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
+        return False
+
+
 def clean_summary(row):
     item = {"id": row["id"], "title": text(row.get("title"), 200), "state": state_of(row.get("state")),
             "updatedAt": iso(row.get("updatedAt")), "lastReplyAt": iso(row.get("lastReplyAt")),
@@ -96,6 +113,12 @@ def clean_message(row):
     if isinstance(row.get("reply"), str):
         item["reply"] = row["reply"][:400000]
         item["replyAt"] = iso(row.get("replyAt"))
+        # 블록(공통 블록 v1)은 검증을 통과할 때만 싣고, body(블록 대체본을 뺀 글)는 블록과 함께만 싣는다.
+        # 통과하지 못하면 둘 다 빼서 화면이 완전한 답(reply)만 보여 주게 한다.
+        if valid_blocks(row.get("blocks")):
+            item["blocks"] = row["blocks"]
+            if isinstance(row.get("body"), str):
+                item["body"] = row["body"][:400000]
     if isinstance(row.get("error"), str) and CODE.fullmatch(row["error"]):
         item["error"] = row["error"]
     return item
@@ -138,6 +161,23 @@ def clean_stopped(result, data, unavailable=UNAVAILABLE):
     return {"requestId": data["request_id"], "state": result["state"]}
 
 
+def clean_action(result, data, unavailable=UNAVAILABLE):
+    # ok가 참·거짓이 아니거나 다른 대화의 결과면 판단하지 않는다(화면은 결과 불명으로 보고 같은 request_id로만 다시 보낸다).
+    chat = result.get("chatId")
+    if not isinstance(result.get("ok"), bool) or chat is not None and chat != data["chat_id"]:
+        raise HoliciiError(503, unavailable)
+    # requestId는 보낸 request_id가 아니라 이 조작이 새로 시작한 차례다(없을 수 있다).
+    started = result.get("requestId")
+    item = {"chatId": data["chat_id"], "requestId": started if isinstance(started, str) and REQUEST_ID.fullmatch(started) else None,
+            "state": result.get("state") if result.get("state") in STATES else None,
+            "duplicate": result.get("duplicate") is True, "ok": result["ok"]}
+    # 갱신된 블록은 누른 그 블록이고 스키마를 통과할 때만 돌려준다(아니면 화면이 대화를 다시 읽어 맞춘다).
+    block = result.get("block")
+    if isinstance(block, dict) and block.get("id") == data["block_id"] and valid_blocks([block]):
+        item["block"] = block
+    return item
+
+
 def clean_health(result, unavailable=UNAVAILABLE):
     # ok가 참일 때만 연결된 것으로 본다. 모르는 screen 값은 화면 작업 불가로 읽는다.
     if result.get("ok") is not True:
@@ -178,6 +218,29 @@ def validate_stop(data):
         raise ValueError("중지 요청을 확인해 주세요.")
     if not isinstance(data["request_id"], str) or not REQUEST_ID.fullmatch(data["request_id"]):
         raise ValueError("요청 ID를 확인해 주세요.")
+    return dict(data)
+
+
+def validate_action(data):
+    if not isinstance(data, dict) or not {"request_id", "chat_id", "block_id", "action"} <= set(data) or \
+            set(data) - {"request_id", "chat_id", "block_id", "action", "values"}:
+        raise ValueError("조작 요청을 확인해 주세요.")
+    if not isinstance(data["request_id"], str) or not REQUEST_ID.fullmatch(data["request_id"]):
+        raise ValueError("요청 ID를 확인해 주세요.")
+    if not isinstance(data["chat_id"], str) or not CHAT_ID.fullmatch(data["chat_id"]):
+        raise ValueError("대화를 다시 선택해 주세요.")
+    if not isinstance(data["block_id"], str) or not BLOCK_ID.fullmatch(data["block_id"]) or \
+            not isinstance(data["action"], str) or not ACTION_ID.fullmatch(data["action"]):
+        raise ValueError("조작 요청을 확인해 주세요.")
+    if "values" in data:
+        values = data["values"]
+        try:
+            size = len(json.dumps(values, ensure_ascii=False, allow_nan=False).encode())
+        except (TypeError, ValueError, RecursionError):
+            size = None
+        if not isinstance(values, dict) or size is None or size > MAX_VALUES_BYTES:
+            raise ValueError("입력한 값을 확인해 주세요.")
+    # 받은 그대로 넘긴다(같은 요청 ID의 재전송이 업스트림에서 같은 조작으로 인정되도록).
     return dict(data)
 
 
@@ -230,15 +293,19 @@ class HoliciiBridge:
         if operation == "chats" and data is None and not query:
             method, path, body = "GET", "/v1/app/chats", None
         elif operation == "chat" and data is None:
-            if set(query) != {"id"} or not isinstance(query["id"], str) or not CHAT_ID.fullmatch(query["id"]):
+            # blocks=1: 화면이 공통 블록을 그릴 줄 안다고 알린다(규격의 능력 알림). 그대로 업스트림에 전한다.
+            if set(query) - {"blocks"} != {"id"} or not isinstance(query["id"], str) or not CHAT_ID.fullmatch(query["id"]) or \
+                    query.get("blocks", "1") != "1":
                 raise ValueError("대화를 다시 선택해 주세요.")
-            method, path, body = "GET", "/v1/app/chats/" + query["id"], None
+            method, path, body = "GET", "/v1/app/chats/" + query["id"] + ("?blocks=1" if "blocks" in query else ""), None
         elif operation == "send" and not query:
             method, path, body = "POST", "/v1/app/messages", validate_send(data)
         elif operation == "read" and not query:
             method, path, body = "POST", "/v1/app/read", validate_read(data)
         elif operation == "stop" and not query:
             method, path, body = "POST", "/v1/app/stop", validate_stop(data)
+        elif operation == "action" and not query:
+            method, path, body = "POST", "/v1/app/actions", validate_action(data)
         elif operation == "health" and self.health and data is None and not query:
             method, path, body = "GET", "/v1/health", None
         else:
@@ -256,6 +323,8 @@ class HoliciiBridge:
             return clean_sent(result, body, code)
         if operation == "stop":
             return clean_stopped(result, body, code)
+        if operation == "action":
+            return clean_action(result, body, code)
         if operation == "health":
             return clean_health(result, code)
         return clean_read(result, code)

@@ -100,6 +100,94 @@ class HoliciiBridgeTest(unittest.TestCase):
         self.upstream.route("POST", "/v1/app/read", {"readThrough": None})
         self.assertEqual(self.bridge.call("read", {"chat_id": CHAT, "through": "2026-11-30T05:01:00.000Z"}), {"readThrough": None})
 
+    def chat_with(self, **fields):
+        message = {"requestId": REQUEST, "text": "예산 올려 줘", "at": "2026-12-03T11:40:00.000Z", "state": "completed",
+                   "reply": "완전한 답(블록 대체본 포함)", "replyAt": "2026-12-03T11:41:00.000Z", **fields}
+        self.upstream.route("GET", "/v1/app/chats/" + CHAT, {"id": CHAT, "title": "t", "state": "completed", "messages": [message]})
+        self.upstream.route("GET", "/v1/app/chats/" + CHAT + "?blocks=1", {"id": CHAT, "title": "t", "state": "completed", "messages": [message]})
+        return message
+
+    def test_valid_blocks_and_body_pass_through_and_the_screen_capability_is_forwarded(self):
+        examples = sorted((Path(__file__).parent / "agent_blocks/examples").glob("*.json"))
+        extra = json.loads((Path(__file__).parent / "agent_blocks/extra.json").read_text(encoding="utf-8"))
+        groups = [json.loads(path.read_text(encoding="utf-8")) for path in examples] + list(extra.values())
+        self.assertEqual(len(examples), 8)
+        self.assertEqual({block["type"] for group in groups for block in group},
+                         {"approval", "receipt", "draft", "choice", "form", "progress", "table", "chart", "metric", "list", "tasks", "tabs", "media"})
+        for blocks in groups:
+            self.chat_with(body="블록을 뺀 글", blocks=blocks)
+            message = self.bridge.call("chat", query={"id": CHAT, "blocks": "1"})["messages"][0]
+            self.assertEqual((message["reply"], message["body"], message["blocks"]), ("완전한 답(블록 대체본 포함)", "블록을 뺀 글", blocks))
+            self.assertEqual(self.upstream.seen[-1]["path"], "/v1/app/chats/" + CHAT + "?blocks=1")
+        # 화면이 알리지 않으면 지금처럼 쿼리 없이 읽는다. 다른 값·다른 쿼리는 받지 않는다.
+        self.bridge.call("chat", query={"id": CHAT})
+        self.assertEqual(self.upstream.seen[-1]["path"], "/v1/app/chats/" + CHAT)
+        for query in ({"id": CHAT, "blocks": "0"}, {"id": CHAT, "blocks": "1", "x": "1"}, {"blocks": "1"}):
+            with self.assertRaises(ValueError):
+                self.bridge.call("chat", query=query)
+        # body가 없으면 blocks만 싣는다(화면은 reply를 쓴다).
+        self.chat_with(blocks=groups[0])
+        self.assertNotIn("body", self.bridge.call("chat", query={"id": CHAT})["messages"][0])
+
+    def test_invalid_blocks_drop_blocks_and_body_and_keep_the_reply(self):
+        good = json.loads((Path(__file__).parent / "agent_blocks/examples/approval.json").read_text(encoding="utf-8"))[0]
+        broken = [
+            [{**good, "type": "hologram"}], [{**good, "v": 2}], [{**good, "color": "red"}], [{key: good[key] for key in good if key != "fallback"}],
+            [good, dict(good)], [{**good, "status": "maybe"}], [good] * 13, [], "blocks", {"id": "b1"}, [None], [["nested"]],
+            [{"id": "t", "type": "tabs", "v": 1, "fallback": "f", "tabs": [{"id": "a", "label": "a", "blocks": [None]}, {"id": "b", "label": "b", "blocks": [good]}]}],
+        ]
+        for blocks in broken:
+            self.chat_with(body="블록을 뺀 글", blocks=blocks)
+            message = self.bridge.call("chat", query={"id": CHAT, "blocks": "1"})["messages"][0]
+            self.assertEqual(message["reply"], "완전한 답(블록 대체본 포함)")
+            self.assertNotIn("blocks", message, blocks)
+            self.assertNotIn("body", message, blocks)
+        # 블록 없이 body만 온 답, 답이 아직 없는 글의 블록도 싣지 않는다.
+        self.chat_with(body="블록을 뺀 글")
+        self.assertNotIn("body", self.bridge.call("chat", query={"id": CHAT})["messages"][0])
+        self.upstream.route("GET", "/v1/app/chats/" + CHAT, {"id": CHAT, "messages": [
+            {"requestId": REQUEST, "text": "a", "state": "running", "blocks": [good], "body": "b"}]})
+        self.assertEqual(set(self.bridge.call("chat", query={"id": CHAT})["messages"][0]), {"requestId", "text", "at", "state"})
+
+    def test_action_is_validated_relayed_and_the_answer_is_cleaned(self):
+        good = json.loads((Path(__file__).parent / "agent_blocks/examples/approval.json").read_text(encoding="utf-8"))[0]
+        body = {"request_id": REQUEST, "chat_id": CHAT, "block_id": "ap1", "action": "approve"}
+        updated = {**good, "status": "running", "actions": []}
+        self.upstream.route("POST", "/v1/app/actions", {"ok": True, "block": updated, "requestId": OTHER, "state": "queued", "ledger": "hidden"})
+        self.assertEqual(self.bridge.call("action", body),
+                         {"chatId": CHAT, "requestId": OTHER, "state": "queued", "duplicate": False, "ok": True, "block": updated})
+        self.assertEqual((self.upstream.seen[-1]["method"], self.upstream.seen[-1]["path"], self.upstream.seen[-1]["body"]), ("POST", "/v1/app/actions", body))
+        # 값은 받은 그대로 넘긴다(서버가 블록의 규칙으로 다시 검사한다).
+        form = {**body, "block_id": "fm1", "action": "submit", "values": {"qty": 500, "way": "air", "ok": True, "tags": ["a"]}}
+        self.upstream.route("POST", "/v1/app/actions", {"ok": True, "chatId": CHAT, "duplicate": True})
+        self.assertEqual(self.bridge.call("action", form), {"chatId": CHAT, "requestId": None, "state": None, "duplicate": True, "ok": True})
+        self.assertEqual(self.upstream.seen[-1]["body"], form)
+        # 돌려준 블록이 검증에 실패하거나 누른 블록이 아니면 block만 뺀다.
+        for block in ({**updated, "status": "maybe"}, {**updated, "id": "other"}, "block", {**updated, "v": 2}):
+            self.upstream.route("POST", "/v1/app/actions", {"ok": False, "block": block, "requestId": "not-a-uuid", "state": "odd"})
+            self.assertEqual(self.bridge.call("action", body), {"chatId": CHAT, "requestId": None, "state": None, "duplicate": False, "ok": False})
+        # ok가 없거나 다른 대화의 결과면 판단하지 않는다(화면은 같은 요청 ID로 다시 보낸다).
+        for answer in ({}, {"ok": "yes"}, {"ok": True, "chatId": "rchat_" + OTHER}):
+            self.upstream.route("POST", "/v1/app/actions", answer)
+            with self.assertRaises(HoliciiError) as caught:
+                self.bridge.call("action", body)
+            self.assertEqual((caught.exception.status, caught.exception.payload), (503, {"error": "HOLICII_UNAVAILABLE"}))
+        self.upstream.route("POST", "/v1/app/actions", {"error": "RYAN_APP_BLOCK_CLOSED"}, 409)
+        with self.assertRaises(HoliciiError) as caught:
+            self.bridge.call("action", body)
+        self.assertEqual((caught.exception.status, caught.exception.payload), (409, {"error": "RYAN_APP_BLOCK_CLOSED"}))
+        # 형식이 어긋난 요청은 업스트림에 보내지 않는다.
+        count = len(self.upstream.seen)
+        for bad in (None, {}, {**body, "extra": 1}, {**body, "request_id": "x"}, {**body, "chat_id": "chat"}, {**body, "block_id": "a b"},
+                    {**body, "block_id": "x" * 41}, {**body, "action": "Approve"}, {**body, "action": "run script"}, {**body, "values": ["a"]},
+                    {**body, "values": None}, {**body, "values": {"text": "가" * 7000}}, {**body, "values": {"n": float("nan")}},
+                    {key: body[key] for key in body if key != "block_id"}):
+            with self.assertRaises(ValueError):
+                self.bridge.call("action", bad)
+        with self.assertRaises(ValueError):
+            self.bridge.call("action", body, {"id": CHAT})
+        self.assertEqual(len(self.upstream.seen), count)
+
     def test_upstream_4xx_keeps_status_and_code_but_401_becomes_503(self):
         body = {"request_id": REQUEST, "chat_id": CHAT, "text": "다른 내용"}
         for status, code in ((409, "RYAN_APP_REQUEST_CONFLICT"), (404, "RYAN_APP_CHAT_NOT_FOUND"), (413, "RYAN_APP_TEXT_TOO_LARGE"), (429, "RATE_LIMIT")):

@@ -1,0 +1,106 @@
+[
+ {
+  "id": "ls1",
+  "type": "list",
+  "v": 1,
+  "title": "답이 필요한 메일 3건",
+  "items": [
+   {
+    "id": "m1",
+    "title": "아마존 재팬",
+    "subtitle": "광고 정책 확인 요청",
+    "actions": [
+     {
+      "id": "draft",
+      "label": "초안 보기"
+     }
+    ]
+   },
+   {
+    "id": "m2",
+    "title": "물류사",
+    "subtitle": "12월 입고 일정 문의",
+    "actions": [
+     {
+      "id": "draft",
+      "label": "초안 보기"
+     }
+    ]
+   },
+   {
+    "id": "m3",
+    "title": "세무사",
+    "subtitle": "11월 증빙 요청",
+    "actions": [
+     {
+      "id": "draft",
+      "label": "초안 보기"
+     }
+    ]
+   }
+  ],
+  "fallback": "답이 필요한 메일 3건: 아마존 재팬(광고 정책 확인), 물류사(12월 입고 일정), 세무사(11월 증빙)"
+ },
+ {
+  "id": "tk1",
+  "type": "tasks",
+  "v": 1,
+  "title": "할 일",
+  "items": [
+   {
+    "id": "t1",
+    "title": "세무사에 11월 자료 보내기",
+    "note": "뷰링크 · 원이가 메일에서 찾음",
+    "due": "2026-12-05",
+    "done": false
+   }
+  ],
+  "fallback": "할 일: 세무사에 11월 자료 보내기(기한 12월 5일)"
+ },
+ {
+  "id": "dr1",
+  "type": "draft",
+  "v": 1,
+  "title": "보내기 전 확인",
+  "channel": "mail",
+  "to": "물류사 담당자",
+  "subject": "12월 입고 일정 회신",
+  "body": "안녕하세요. 12월 8일 화요일 오전 입고로 진행 부탁드립니다. 수량은 500개입니다.",
+  "status": "pending",
+  "actions": [
+   {
+    "id": "send",
+    "label": "보내기",
+    "style": "primary"
+   },
+   {
+    "id": "discard",
+    "label": "버리기"
+   }
+  ],
+  "fallback": "보낼 메일 초안(물류사 담당자, 12월 입고 일정 회신): 안녕하세요. 12월 8일 화요일 오전 입고로 진행 부탁드립니다. 수량은 500개입니다. 보내려면 '보내', 버리려면 '버려'라고 답해 주세요."
+ },
+ {
+  "id": "rc1",
+  "type": "receipt",
+  "v": 1,
+  "title": "끌리메 미국 광고 예산 변경",
+  "state": "ok",
+  "rows": [
+   {
+    "label": "적용 값",
+    "value": "일예산 $5.00"
+   },
+   {
+    "label": "확인",
+    "value": "변경 후 다시 조회해 일치"
+   },
+   {
+    "label": "승인",
+    "value": "라이언 · 오후 8:42"
+   }
+  ],
+  "detail": "PUT /sp/campaigns\nbudget 5.0 (DAILY)",
+  "fallback": "실행 완료: 끌리메 미국 일예산 $5.00 적용 확인"
+ }
+]

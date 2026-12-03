@@ -220,5 +220,22 @@
   "tests/test_holicii_frontend.cjs",
   "tests/test_beuring_bridge.py",
   "tests/test_beuring_http.py",
-  "tests/test_beuring_frontend.cjs"
+  "tests/test_beuring_frontend.cjs",
+  "agent_blocks_validate.py",
+  "agent-ui-blocks.schema.json",
+  "web/agent-blocks.js",
+  "web/agent-blocks.css",
+  "tests/test_agent_blocks.cjs",
+  "tests/agent_blocks/build-preview-data.cjs",
+  "tests/agent_blocks/preview.html",
+  "tests/agent_blocks/preview-data.js",
+  "tests/agent_blocks/extra.json",
+  "tests/agent_blocks/examples/approval.json",
+  "tests/agent_blocks/examples/choice.json",
+  "tests/agent_blocks/examples/form.json",
+  "tests/agent_blocks/examples/list_tasks_draft_receipt.json",
+  "tests/agent_blocks/examples/media.json",
+  "tests/agent_blocks/examples/progress.json",
+  "tests/agent_blocks/examples/table_chart_metric.json",
+  "tests/agent_blocks/examples/tabs_media.json"
 ]

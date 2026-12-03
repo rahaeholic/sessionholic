@@ -1,0 +1,40 @@
+[
+ {
+  "id": "ap1",
+  "type": "approval",
+  "v": 1,
+  "number": 1,
+  "module": "sample-ads-us",
+  "title": "끌리메 미국 광고 예산 변경",
+  "summary": "활성 캠페인 SP-Sample-Auto의 기본 일예산만 $4.00 → $5.00로 변경합니다.",
+  "rows": [
+   {
+    "label": "캠페인",
+    "value": "SP-Sample-Auto"
+   },
+   {
+    "label": "일예산",
+    "value": "$4.00 → $5.00"
+   },
+   {
+    "label": "되돌리기",
+    "value": "$4.00로 다시 변경"
+   }
+  ],
+  "detail": "PUT /sp/campaigns\nbudget 5.0 (DAILY)\n확인할 현재값: budget 4.0, ENABLED",
+  "status": "pending",
+  "expires_at": "2026-12-03T22:41:00+09:00",
+  "actions": [
+   {
+    "id": "approve",
+    "label": "승인",
+    "style": "primary"
+   },
+   {
+    "id": "reject",
+    "label": "취소"
+   }
+  ],
+  "fallback": "변경 승인 요청 #1 · 끌리메 미국 광고 예산 변경: 일예산 $4.00 → $5.00. 실행하려면 `승인 1`, 취소하려면 `취소 1`을 보내 주세요."
+ }
+]
