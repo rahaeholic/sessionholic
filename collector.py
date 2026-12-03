@@ -833,6 +833,30 @@ def claude_entrypoint(path, session_id):
     return None
 
 
+# How much of the earlier transcript's end is read for its "continued-in" record.
+CLAUDE_CONTINUED_TAIL = 1 << 18
+
+
+def claude_continued_from(path, session_id, transcripts):
+    """The session this one took over, when Claude Code sent it to the background (← on an empty
+    prompt, ctrl+b twice, /background): the conversation goes on under a new id and the same
+    terminal shows it. Named only when both transcripts say so: this one derives from that one
+    by a fork, and that one's end records that it continued in this one."""
+    for entry in claude_head(path):
+        if entry.get("type") != "derived-from" or not isinstance(entry.get("sessions"), list):
+            continue
+        for item in entry["sessions"]:
+            previous = item.get("id") if isinstance(item, dict) and item.get("via") == "fork" else None
+            if not isinstance(previous, str) or previous == session_id or not SESSION_ID.match(previous):
+                continue
+            earlier = transcripts.get(previous)
+            if earlier is not None and any(
+                    record.get("type") == "continued-in" and record.get("continuedInSessionId") == session_id
+                    for record in tail_entries(earlier, CLAUDE_CONTINUED_TAIL)):
+                return previous
+    return None
+
+
 def claude_row(row, transcripts, projects):
     if not isinstance(row, dict):
         raise TypeError("Claude 세션 행 형식이 올바르지 않습니다.")
@@ -863,6 +887,13 @@ def claude_row(row, transcripts, projects):
     out.update(titles)
     if out["kind"] == "background" and out["id"]:
         out["resume"] = "claude attach " + out["id"]
+        if path:
+            try:
+                continued = claude_continued_from(path, session_id, transcripts)
+            except OSError:
+                continued = None
+            if continued:
+                out["continuedFrom"] = continued
     pid = row.get("pid")
     if (out["kind"] == "interactive" or not out["id"]) and type(pid) is int and pid > 0:
         # Interactive rows may have no worker id. The pid ties them to a launcher on this host.
