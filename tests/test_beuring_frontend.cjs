@@ -300,3 +300,117 @@ test('PC 연결이 끊긴 동안에는 결과 불명 글의 다시 보내기와 
   assert.equal(posts(log).length, 0);
   assert.equal(storage.has('sessionholic:beuring:pending'), true, '결과 불명 글은 같은 ID로 남는다');
 });
+
+// 결과 파일(2026-12-04): 답 아래 파일 칩과 화면 안 보기 창. 뷰링이 창에만 있다.
+const FILE = '0123456789abcdef', CSV = 'fedcba9876543210', ZIP = 'aaaaaaaaaaaaaaaa';
+const fileUrl = (id) => `/api/beuring/file?id=${CHAT}&request=${REQUEST}&file=${id}`;
+function fileChat() {
+  return { id: CHAT, title: '보고서', state: 'completed', readThrough: null, attention: null, messages: [{ requestId: REQUEST, text: '보고서 만들어 줘',
+    at: '2026-12-04T01:00:00.000Z', state: 'completed', reply: '만들었어요.', replyAt: '2026-12-04T01:01:00.000Z',
+    files: [{ id: FILE, name: 'report.md', size: 1536, kind: 'markdown' }, { id: CSV, name: 'rows.csv', size: 40, kind: 'csv' },
+      { id: ZIP, name: 'bundle.zip', size: 3 * 1024 * 1024, kind: 'other' }] }] };
+}
+function fileRoutes(extra = {}) {
+  const summary = { id: CHAT, title: '보고서', state: 'completed', updatedAt: '2026-12-04T01:01:00.000Z', attention: null };
+  return { 'GET /api/beuring?availability=1': { enabled: true }, 'GET /api/beuring': { chats: [summary] }, 'GET /api/beuring/health': healthy,
+    [`GET /api/beuring/chat?id=${CHAT}`]: fileChat(),
+    'GET /api/holicii?availability=1': { enabled: true }, 'GET /api/holicii': { chats: [summary] }, [`GET /api/holicii/chat?id=${CHAT}`]: fileChat(), ...extra };
+}
+function find(node, test, out = []) {
+  if (!node || typeof node !== 'object') return out;
+  if (test(node)) out.push(node);
+  for (const child of node.children || []) find(child, test, out);
+  return out;
+}
+const chipsOf = (root) => find(root, (node) => /(^| )agent-file( |$)/.test(node.className || ''));
+async function openFileChat(call) {
+  const view = fixture(call);
+  await view.beuring.check(call); view.nodes['beuring-open'].click(); await flush();
+  view.nodes['beuring-side'].children.find((node) => node.dataset.side === CHAT).click(); await flush();
+  return view;
+}
+const viewerOf = (nodes) => nodes['beuring-dialog'].children.find((node) => /agent-file-dialog/.test(node.className || ''));
+
+test('끝난 답 아래에 파일 칩을 그리고 other 파일은 누를 수 없다', async () => {
+  const log = [];
+  const call = server(fileRoutes(), log);
+  const { nodes, holicii } = await openFileChat(call);
+  const chips = chipsOf(nodes['beuring-messages']);
+  assert.deepEqual(chips.map((chip) => [chip.tag, texts(chip).join(' | ')]),
+    [['button', 'report.md | 1.5KB'], ['button', 'rows.csv | 40B'], ['span', 'bundle.zip | 3.0MB · PC에 저장됨']]);
+  assert.equal(chips[2].listeners.click, undefined);
+  assert.equal(viewerOf(nodes), undefined, '보기 창은 누르기 전에는 만들지 않는다');
+  assert.ok(!log.some((item) => item.path.includes('/file')));
+  // 홀릭이 창에는 파일 경로가 없어 칩을 그리지 않는다.
+  await holicii.check(call); nodes['holicii-open'].click(); await flush();
+  nodes['holicii-side'].children.find((node) => node.dataset.side === CHAT).click(); await flush();
+  assert.ok(texts(nodes['holicii-messages']).includes('만들었어요.'));
+  assert.equal(chipsOf(nodes['holicii-messages']).length, 0);
+});
+
+test('칩을 누르면 보기 창에서 본문을 받아 종류에 맞게 보여 주고 닫으면 칩으로 초점을 돌려준다', async () => {
+  const log = [];
+  const rows = Array.from({ length: 502 }, (_, index) => `${index},값${index}`).join('\n');
+  const call = server(fileRoutes({
+    [`GET ${fileUrl(FILE)}`]: { id: FILE, name: 'report.md', kind: 'markdown', size: 1536, text: '# 합성 보고\n본문', truncated: true },
+    [`GET ${fileUrl(CSV)}`]: { id: CSV, name: 'rows.csv', kind: 'csv', size: 40, truncated: false,
+      text: `﻿이름,"메모, 쉼표","따옴표 ""안"""\r\n"두 줄\n칸",2\r\n${rows}\n` },
+  }), log);
+  const { nodes } = await openFileChat(call);
+  let chips = chipsOf(nodes['beuring-messages']);
+  chips[0].click();
+  const viewer = viewerOf(nodes), body = viewer.children[2];
+  assert.equal(viewer.open, true);
+  assert.equal(viewer.children[1].textContent, 'report.md');
+  assert.deepEqual(texts(body), ['불러오고 있어요…']);
+  await flush();
+  assert.deepEqual(log.filter((item) => item.path.includes('/file')).map((item) => item.path), [fileUrl(FILE)]);
+  // 이 가짜 화면에는 마크다운 렌더러가 없어 고정폭 글로 보여 준다(잘림 안내 한 줄이 먼저다).
+  assert.deepEqual(texts(body), ['파일이 길어 앞부분만 보여요. 전체는 PC에 저장돼 있어요.', '# 합성 보고\n본문']);
+  assert.equal(body.children[1].tag, 'pre');
+  viewer.close();
+  assert.equal(body.children.length, 0, '닫으면 본문을 비운다');
+  assert.equal(chipsOf(nodes['beuring-messages'])[0].focused, true);
+  // CSV는 표로: 따옴표 안의 쉼표·줄바꿈·"" 처리, 머리 줄 뒤 500행까지만.
+  chips = chipsOf(nodes['beuring-messages']);
+  chips[1].click(); await flush();
+  assert.equal(viewer.open, true);
+  assert.equal(body.children[0].textContent, '앞 500행만 보여요.');
+  const table = body.children[1].children[0], [head, lines] = table.children;
+  assert.deepEqual(head.children[0].children.map((cell) => [cell.tag, cell.textContent]), [['th', '이름'], ['th', '메모, 쉼표'], ['th', '따옴표 "안"']]);
+  assert.equal(lines.children.length, 500);
+  assert.deepEqual(lines.children[0].children.map((cell) => cell.textContent), ['두 줄\n칸', '2', '']);
+  assert.deepEqual(lines.children[499].children.map((cell) => cell.textContent), ['498', '값498', '']);
+});
+
+test('파일을 열지 못하면 이유를 알리고 늦은 응답은 버린다', async () => {
+  let release = null, failed = true;
+  const call = server(fileRoutes({
+    [`GET ${fileUrl(FILE)}`]: () => new Promise((resolve) => { release = resolve; }),
+    [`GET ${fileUrl(CSV)}`]: () => {
+      if (failed) throw Object.assign(new Error('FILE_NOT_FOUND'), { status: 404 });
+      throw Object.assign(new Error('BEURING_UNAVAILABLE'), { status: 503 });
+    },
+  }));
+  const { nodes, beuring } = await openFileChat(call);
+  const chips = chipsOf(nodes['beuring-messages']);
+  chips[0].click(); await flush();
+  const viewer = viewerOf(nodes), body = viewer.children[2];
+  // 먼저 누른 파일의 응답이 오기 전에 다른 파일을 열었다: 늦은 응답은 화면을 바꾸지 않는다.
+  chips[1].click(); await flush();
+  assert.deepEqual(texts(body), ['파일을 열지 못했어요. 파일을 찾지 못했어요. PC에서 옮겼거나 지웠을 수 있어요.']);
+  assert.equal(body.children[0].role, 'alert');
+  release({ id: FILE, name: 'report.md', kind: 'markdown', size: 1, text: '늦은 본문', truncated: false }); await flush();
+  assert.ok(!texts(body).includes('늦은 본문'));
+  assert.equal(viewer.children[1].textContent, 'rows.csv');
+  // 연결 실패는 다시 시도할 수 있다.
+  failed = false;
+  chipsOf(nodes['beuring-messages'])[1].click(); await flush();
+  assert.deepEqual(texts(body), ['파일을 열지 못했어요. 뷰링이 PC에 연결하지 못했어요.', '다시 시도']);
+  // 에이전트 창을 닫거나 잠그면 보기 창도 닫는다.
+  nodes['beuring-dialog'].close();
+  assert.equal(viewer.open, false);
+  assert.equal(body.children.length, 0);
+  beuring.lock();
+  assert.equal(viewer.open, false);
+});

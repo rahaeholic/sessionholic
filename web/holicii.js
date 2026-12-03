@@ -27,6 +27,7 @@
       RYAN_APP_TEXT_TOO_LARGE: "업무 내용이 너무 길어요. 나눠서 보내 주세요.", RYAN_APP_TEXT_REQUIRED: "업무 내용을 적어 주세요.",
       RYAN_APP_CHAT_NOT_FOUND: "대화를 찾지 못했어요.", RYAN_APP_REQUEST_CONFLICT: "같은 요청 ID로 다른 내용이 이미 접수됐어요.",
       RYAN_APP_REQUEST_INVALID: "요청 형식을 확인해 주세요.", RYAN_APP_MESSAGE_NOT_FOUND: "메시지를 찾지 못했어요.",
+      FILE_NOT_FOUND: "파일을 찾지 못했어요. PC에서 옮겼거나 지웠을 수 있어요.", FILE_NOT_TEXT: "글로 볼 수 없는 파일이에요. PC에 저장돼 있어요.",
     };
     // 중지(${base}/stop) 결과와 중지된 차례의 문구(홀릭이 계약 2026-12-01). 구버전 issuer는 이 코드를 보내지 않는다.
     const stopConfirm = "중지할까요? 진행 중인 작업이 일부 반영됐을 수 있어요.";
@@ -56,6 +57,10 @@
     const blockNodes = new Map(), actions = new Map();
     const actionUncertain = "눌렀는지 확인하지 못했어요.";
     let ticker = 0, elapsedNodes = [];
+    // 결과 파일(cfg.files, 뷰링이 2026-12-04): 답 아래 파일 칩과 화면 안 보기 창. fileButtons는 지금 그려진 칩("답 request_id:파일 id" → 노드)이고,
+    // 다시 그려 노드가 바뀌어도 이 키로 초점을 돌려준다. viewToken은 다른 파일을 열거나 창을 닫은 뒤에 온 늦은 응답을 버린다.
+    const fileButtons = new Map(), csvRows = 500;
+    let viewer = null, viewToken = 0;
     // PC 연결 확인(cfg.health, 뷰링이): 연결이 확인되기 전과 끊긴 동안은 보내기·다시 보내기를 모두 막고(대기열 없음),
     // 화면 잠김은 안내만 한다(대화는 된다). connection: "checking"(확인 전) · "online" · "offline".
     const banner = cfg.health ? $(`${agent}-banner`) : null, sendButton = $(`${agent}-send`);
@@ -267,6 +272,119 @@
         row.append(line);
       }
       return row;
+    }
+    function sizeLabel(bytes) {
+      if (bytes < 1024) return `${bytes}B`;
+      const kb = bytes / 1024;
+      return kb < 1024 ? `${kb < 10 ? kb.toFixed(1) : Math.round(kb)}KB` : `${(kb / 1024).toFixed(1)}MB`;
+    }
+    // 답 아래 파일 칩 줄. 글로 볼 수 있는 파일은 누르면 보기 창을 열고, 그 밖(other)은 누를 수 없고 PC에 있다고만 알린다.
+    function fileRow(message) {
+      const files = (Array.isArray(message.files) ? message.files : [])
+        .filter((file) => file && typeof file.id === "string" && typeof file.name === "string");
+      if (!files.length) return null;
+      const row = el("div", "woni-message-files agent-files");
+      row.setAttribute("role", "group"); row.setAttribute("aria-label", "결과 파일");
+      for (const file of files) {
+        const viewable = file.kind !== "other", key = `${message.requestId}:${file.id}`;
+        const chip = viewable ? action("", () => openFile(message.requestId, file), "woni-message-file agent-file")
+          : el("span", "woni-message-file agent-file is-static");
+        const size = Number.isFinite(file.size) ? sizeLabel(file.size) : "";
+        chip.append(el("span", "agent-file-name", file.name || "이름 없는 파일"),
+          el("span", "agent-file-meta", viewable ? size : [size, "PC에 저장됨"].filter(Boolean).join(" · ")));
+        if (viewable) { chip.dataset.file = key; chip.setAttribute("aria-haspopup", "dialog"); fileButtons.set(key, chip); }
+        row.append(chip);
+      }
+      return row;
+    }
+    // 보기 창은 처음 열 때 만든다(에이전트 창 안의 모달). Esc와 닫기 버튼으로 닫고, 닫으면 본문을 비우고 누른 칩으로 초점을 돌려준다.
+    function fileViewer() {
+      if (viewer) return viewer;
+      const box = el("dialog", "plan-dialog agent-file-dialog"), top = el("div", "dialog-top"), title = el("h2", "", "");
+      const close = action("×", () => box.close(), "icon-button"), body = el("div", "dialog-body agent-file-body");
+      close.setAttribute("aria-label", "파일 보기 닫기");
+      title.id = `${agent}-file-title`; box.setAttribute("aria-labelledby", title.id);
+      top.append(el("p", "eyebrow", "결과 파일"), close); box.append(top, title, body);
+      viewer = { box, title, body, key: null };
+      box.addEventListener("close", () => {
+        const key = viewer.key;
+        viewToken++; viewer.key = null; body.replaceChildren();
+        if (dialog.open) fileButtons.get(key)?.focus?.({ preventScroll: true });
+      });
+      dialog.append(box);
+      return viewer;
+    }
+    function closeViewer() { if (viewer?.box.open) viewer.box.close(); }
+    // 쉼표·따옴표("" = 따옴표 한 글자, 따옴표 안의 쉼표·줄바꿈은 칸의 내용)를 처리한다. 머리 줄 뒤로 limit행까지만 읽고 멈춘다.
+    function parseCsv(text, limit) {
+      const rows = []; let row = [], cell = "", quoted = false, index = text.charCodeAt(0) === 0xfeff ? 1 : 0;
+      const endRow = () => { row.push(cell); cell = ""; if (row.length > 1 || row[0] !== "") rows.push(row); row = []; };
+      for (; index < text.length; index++) {
+        const ch = text[index];
+        if (quoted) {
+          if (ch !== '"') cell += ch;
+          else if (text[index + 1] === '"') { cell += '"'; index++; }
+          else quoted = false;
+        } else if (ch === '"' && cell === "") quoted = true;
+        else if (ch === ",") { row.push(cell); cell = ""; }
+        else if (ch === "\n" || ch === "\r") {
+          if (ch === "\r" && text[index + 1] === "\n") index++;
+          endRow();
+          if (rows.length > limit) return { rows, more: /\S/.test(text.slice(index + 1)) };
+        } else cell += ch;
+      }
+      if (cell !== "" || row.length) endRow();
+      return { rows, more: false };
+    }
+    function fileBody(data) {
+      const nodes = [], note = (text) => nodes.push(el("p", "agent-file-note", text));
+      if (data.truncated === true) note("파일이 길어 앞부분만 보여요. 전체는 PC에 저장돼 있어요.");
+      if (!data.text) { note("내용이 비어 있어요."); return nodes; }
+      if (data.kind === "csv") {
+        const { rows, more } = parseCsv(data.text, csvRows);
+        if (!rows.length) { note("내용이 비어 있어요."); return nodes; }
+        if (more) note(`앞 ${csvRows}행만 보여요.`);
+        const width = Math.max(...rows.map((row) => row.length));
+        const wrap = el("div", "message-table-wrap"), table = el("table", "message-table"), head = el("thead"), body = el("tbody");
+        rows.forEach((cells, index) => {
+          const line = el("tr");
+          for (let column = 0; column < width; column++) line.append(el(index ? "td" : "th", "", cells[column] ?? ""));
+          (index ? body : head).append(line);
+        });
+        wrap.tabIndex = 0;  // 가로로 넘치는 표를 키보드로도 밀 수 있게
+        table.append(head, body); wrap.append(table); nodes.push(wrap);
+      } else if (data.kind === "markdown" && typeof MessageFormat !== "undefined") {
+        const content = el("div", "agent-file-markdown");
+        MessageFormat.render(content, data.text); nodes.push(content);
+      } else {
+        // json은 줄을 꺾지 않고 가로로 밀고, 그 밖의 글은 창 폭에서 꺾는다.
+        const pre = el("pre", data.kind === "json" ? "message-code" : "message-code agent-file-text", data.text);
+        pre.tabIndex = 0; nodes.push(pre);
+      }
+      return nodes;
+    }
+    async function openFile(requestId, file) {
+      const chat = currentId;
+      if (!api || !chat) return;
+      const view = fileViewer(), token = ++viewToken, current = authEpoch;
+      view.key = `${requestId}:${file.id}`; view.title.textContent = file.name || "이름 없는 파일";
+      const loading = el("p", "agent-file-note", "불러오고 있어요…"); loading.setAttribute("role", "status");
+      view.body.replaceChildren(loading);
+      if (!view.box.open) view.box.showModal();
+      const stale = () => current !== authEpoch || token !== viewToken;
+      try {
+        const data = await api(`${base}/file?id=${encodeURIComponent(chat)}&request=${encodeURIComponent(requestId)}&file=${encodeURIComponent(file.id)}`);
+        if (stale()) return;
+        if (typeof data?.text !== "string") throw new Error("파일 내용을 받지 못했어요.");
+        view.body.replaceChildren(...fileBody({ ...data, kind: typeof data.kind === "string" ? data.kind : file.kind }));
+      } catch (error) {
+        if (stale()) return;
+        const line = el("p", "agent-file-note error", `파일을 열지 못했어요. ${describe(error)}`); line.setAttribute("role", "alert");
+        const nodes = [line];
+        // 확정 거절(없는 파일·글이 아닌 파일)은 다시 시도해도 같다. 그 밖(연결 실패 등)에만 다시 시도를 둔다.
+        if (!refused(error)) nodes.push(action("다시 시도", () => openFile(requestId, file), "agent-file-retry"));
+        view.body.replaceChildren(...nodes);
+      }
     }
     function findBlock(blocks, id) {
       for (const block of blocks || []) {
@@ -493,7 +611,8 @@
       if (typing && messages.dataset.loaded && actionsKey === shownActions) { tick(); return; }
       shownActions = actionsKey;
       messagesKey = key;
-      elapsedNodes = [];
+      elapsedNodes = []; fileButtons.clear();
+      const fileFocus = inBlock ? active.dataset?.file : null;
       const wasAtEnd = atEnd();
       const nodes = [];
       const shown = currentId && detail?.id === currentId ? detail.messages : [];
@@ -504,6 +623,7 @@
         if (pending?.request_id === message.requestId) continue;
         const row = stateRow(message);
         if (message === target) row.append(stopLine(message));
+        if (cfg.files && typeof message.reply === "string") { const files = fileRow(message); if (files) row.append(files); }
         nodes.push(bubble("user", message.text, { time: message.at }), row);
         if (typeof message.reply === "string" && at(message.replyAt) > (shownReply ? at(shownReply.at) : 0))
           shownReply = { chat: currentId, at: message.replyAt, node: row, readThrough: detail.readThrough };
@@ -527,6 +647,7 @@
       messages.replaceChildren(...nodes);
       // 재사용한 블록 안에 있던 초점(누른 버튼·탭)은 다시 붙인 뒤 돌려준다.
       if (inBlock && active.isConnected && !active.disabled) active.focus?.({ preventScroll: true });
+      else if (fileFocus) fileButtons.get(fileFocus)?.focus?.({ preventScroll: true });
       if (wasAtEnd || !messages.dataset.loaded) messages.scrollTop = messages.scrollHeight;
       messages.dataset.loaded = "1";
       tick();
@@ -644,6 +765,7 @@
         if (input.value.trim()) drafts.set(draftKey(currentId), input.value); else drafts.delete(draftKey(currentId));
         input.value = drafts.get(draftKey(id)) || ""; drafts.delete(draftKey(id));
         currentId = id; viewEpoch++; detail = null; detailError = ""; delete messages.dataset.loaded;
+        closeViewer();
         blockNodes.clear();  // 블록 노드는 열린 대화의 것만 둔다. 조작 상태(actions)는 남긴다: 돌아왔을 때 같은 ID로만 다시 보내게.
       }
       notice = ""; closeDrawer(false);
@@ -689,7 +811,7 @@
 
     open.addEventListener("click", openPanel);
     $(`${agent}-close`).addEventListener("click", () => dialog.close());
-    dialog.addEventListener("close", () => { closeDrawer(false); viewEpoch++; clearTimeout(ticker); ticker = 0; schedule(); });
+    dialog.addEventListener("close", () => { closeViewer(); closeDrawer(false); viewEpoch++; clearTimeout(ticker); ticker = 0; schedule(); });
     dialog.addEventListener("keydown", (event) => {
       if (event.key === "Escape" && !event.isComposing && drawerOpen) { event.preventDefault(); closeDrawer(); }
     });
@@ -782,7 +904,7 @@
       // 잠그면 회사 대화와 전송 대기분(sessionStorage)까지 지운다.
       lock() {
         authEpoch++; viewEpoch++; clearTimeout(timer); reading = false; again = false;
-        setAvailable(false); closeDrawer(false);
+        setAvailable(false); closeDrawer(false); closeViewer(); fileButtons.clear();
         if (dialog.open) dialog.close();
         chats = null; detail = null; currentId = null; listError = detailError = notice = "";
         savePending(null); pendingState = "uncertain"; sending = false; readSent.clear(); drafts.clear();
@@ -799,7 +921,7 @@
     intro: "썸머홀릭 국내 운영 · 외부채널·행사·가격·재고 · 라이언 권한으로 실행해요.",
     chips: [["외부채널 MD", "외부채널 MD 업무: "], ["이번 주 행사", "이번 주 행사 일정과 진행 상황을 정리해 줘."],
       ["가격·재고 확인", "가격·재고 확인: "]] });
-  mountAgent({ key: "beuring", name: "뷰링이", base: "/api/beuring", global: "SessionholicBeuring", health: true,
+  mountAgent({ key: "beuring", name: "뷰링이", base: "/api/beuring", global: "SessionholicBeuring", health: true, files: true,
     unavailable: "BEURING_UNAVAILABLE", unavailableText: "뷰링이 PC에 연결하지 못했어요.",
     intro: "BEAULINK PC · 글로벌·끌리메 아마존·이카운트 · 라이언 권한으로 실행해요.",
     chips: [["아마존 광고 점검", "아마존 광고 성과를 점검해 줘: "], ["브랜드 매출", "이번 주 브랜드별 매출을 정리해 줘."],

@@ -8,6 +8,7 @@ from holicii_bridge import HoliciiError
 setUpModule = test_goals_http.setUpModule
 CHAT = "rchat_3f2c1d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
 REQUEST = "3f2c1d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
+FILE = "0123456789abcdef"
 
 
 class BeuringHTTPTest(unittest.TestCase):
@@ -56,6 +57,25 @@ class BeuringHTTPTest(unittest.TestCase):
         bridge.call.return_value = {"readThrough": "2026-12-02T01:00:00.000Z"}
         self.request("POST", "/api/beuring/read", {"chat_id": CHAT, "through": "2026-12-02T01:00:00.000Z"})
         bridge.call.assert_called_with("read", {"chat_id": CHAT, "through": "2026-12-02T01:00:00.000Z"}, None)
+
+    def test_file_route_reads_through_the_beuring_bridge_only(self):
+        body = {"id": FILE, "name": "report.md", "kind": "markdown", "size": 6, "text": "# 합성 보고", "truncated": False}
+        bridge = self.fake(body)
+        path = "/api/beuring/file?id=%s&request=%s&file=%s" % (CHAT, REQUEST, FILE)
+        self.assertEqual(self.request("GET", path, authenticated=False)[0].status, 401)
+        bridge.call.assert_not_called()
+        response, answer = self.request("GET", path, csrf=False)
+        self.assertEqual((response.status, answer), (200, body))
+        bridge.call.assert_called_with("file", None, {"id": CHAT, "request": REQUEST, "file": FILE})
+        # 업스트림의 거절 코드는 그 상태 그대로, 입력 검사 실패는 400이다.
+        for status, code in ((404, "FILE_NOT_FOUND"), (415, "FILE_NOT_TEXT"), (503, "BEURING_UNAVAILABLE")):
+            bridge.call.side_effect = HoliciiError(status, code)
+            response, answer = self.request("GET", path)
+            self.assertEqual((response.status, answer), (status, {"error": code}))
+        bridge.call.side_effect = ValueError("파일을 다시 선택해 주세요.")
+        self.assertEqual(self.request("GET", "/api/beuring/file?id=x")[0].status, 400)
+        # 홀릭이에는 이 경로가 없다.
+        self.assertEqual(self.request("GET", path.replace("beuring", "holicii"))[0].status, 404)
 
     def test_pc_off_is_503_with_the_agent_code(self):
         self.fake(side_effect=HoliciiError(503, "BEURING_UNAVAILABLE"))

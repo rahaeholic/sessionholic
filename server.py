@@ -4456,6 +4456,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_holicii("chats", query=query, agent="beuring")
                 if url.path == "/api/beuring/chat":
                     return self.send_holicii("chat", query=query, agent="beuring")
+                if url.path == "/api/beuring/file":
+                    # 답에 실린 결과 파일의 본문(글로 볼 수 있는 것만). 뷰링이 전용이다.
+                    return self.send_holicii("file", query=query, agent="beuring")
                 if url.path == "/api/beuring/health":
                     return self.send_holicii("health", query=query, agent="beuring")
                 if url.path == "/api/bot-requests/conversation":
