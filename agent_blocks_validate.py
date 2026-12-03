@@ -1,6 +1,6 @@
 """에이전트 공통 블록 v1 검증기(의존성 없음). 각 저장소가 schema.json과 함께 복사해 쓴다.
 
-출처: 규격 원본 저장소 agent-ui-blocks의 blocks_validate.py(원본 커밋 cab8693)와 schema.json(규격 v1, 원본 커밋 eabbf89)을
+출처: 규격 원본 저장소 agent-ui-blocks의 blocks_validate.py(원본 커밋 5f70ac8)와 schema.json(규격 v1, 원본 커밋 5f70ac8)을
 2026-12-03에 그대로 복사했다. 스키마는 같은 폴더의 agent-ui-blocks.schema.json이다. 이 머리말 말고는 고치지 않는다:
 규격이 바뀌면 두 파일을 함께 다시 복사한다. 하던일 중계(holicii_bridge.py)는 validate()만 쓴다.
 

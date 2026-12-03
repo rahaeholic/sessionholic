@@ -22,6 +22,8 @@
   <h1>에이전트 공통 블록 미리보기</h1>
   <p class="ab-fine">예제(tests/agent_blocks/examples·extra.json)를 하던일 부품으로 그린 개발용 화면입니다. 숫자와 이름은 모두 예시입니다.</p>
   <div id="out"></div>
+  <h2>창 안 조합(운영과 같은 순서: 승인 블록 → 답 글 → 시각 → 나머지 블록)</h2>
+  <div class="woni-messages" id="composed"></div>
   <p id="log" role="status">조작 기록: 없음</p>
 </main>
 <script src="../../web/agent-blocks.js"></script>
@@ -50,6 +52,17 @@
     } });
     count += box.children.length;
     row.append(box); out.append(title, row);
+  }
+  {
+    // 홀릭이·뷰링이 창(web/holicii.js)이 만드는 말풍선 구조를 그대로 흉내 낸다.
+    const make = (tag, name, text) => { const node = document.createElement(tag); node.className = name; if (text) node.textContent = text; return node; };
+    const mine = make("article", "woni-message user"); mine.append(make("div", "woni-message-body", "예시 캠페인 예산 1달러 올려 줘"));
+    const row = make("article", "woni-message assistant");
+    const top = AgentBlocks.render(groups.approval, {}); top.className += " is-top";
+    row.append(make("span", "sr-only", "뷰링이"), top, make("div", "woni-message-body", "변경안을 올렸습니다. 확인 후 승인해 주세요."),
+      make("time", "woni-answer-time", "오후 8:41"), AgentBlocks.render([groups.table_chart_metric[1]], {}));
+    document.getElementById("composed").append(mine, row);
+    if (only.length && !only.includes("composed")) { document.getElementById("composed").hidden = true; document.getElementById("composed").previousElementSibling.hidden = true; }
   }
   if (!log.dataset.error) log.textContent = `조작 기록: 없음 · 블록 ${count}개를 그렸습니다`;
 })();

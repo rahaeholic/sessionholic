@@ -6,13 +6,13 @@ window.AGENT_BLOCK_EXAMPLES = {
    "type": "approval",
    "v": 1,
    "number": 1,
-   "module": "cclime-amazon-us",
+   "module": "sample-ads-us",
    "title": "끌리메 미국 광고 예산 변경",
-   "summary": "활성 캠페인 SP-Ampoule-Auto-Discovery의 기본 일예산만 $4.00 → $5.00로 변경합니다.",
+   "summary": "활성 캠페인 SP-Sample-Auto의 기본 일예산만 $4.00 → $5.00로 변경합니다.",
    "rows": [
     {
      "label": "캠페인",
-     "value": "SP-Ampoule-Auto-Discovery"
+     "value": "SP-Sample-Auto"
     },
     {
      "label": "일예산",
@@ -229,6 +229,46 @@ window.AGENT_BLOCK_EXAMPLES = {
    ],
    "detail": "PUT /sp/campaigns\nbudget 5.0 (DAILY)",
    "fallback": "실행 완료: 끌리메 미국 일예산 $5.00 적용 확인"
+  }
+ ],
+ "media": [
+  {
+   "id": "md1",
+   "type": "media",
+   "v": 1,
+   "title": "광고 소재 시안",
+   "kind": "image",
+   "url": "https://example.com/creative.png",
+   "alt": "선크림 광고 소재 시안: 바다 배경의 제품 사진",
+   "caption": "1번 시안",
+   "fallback": "광고 소재 시안: https://example.com/creative.png"
+  },
+  {
+   "id": "md2",
+   "type": "media",
+   "v": 1,
+   "kind": "video",
+   "url": "https://example.com/preview.mp4",
+   "alt": "15초 광고 영상 시사본",
+   "fallback": "광고 영상 시사본: https://example.com/preview.mp4"
+  },
+  {
+   "id": "md3",
+   "type": "media",
+   "v": 1,
+   "kind": "audio",
+   "url": "https://example.com/summary.m4a",
+   "alt": "오늘 요약 음성",
+   "fallback": "오늘 요약 음성: https://example.com/summary.m4a"
+  },
+  {
+   "id": "md4",
+   "type": "media",
+   "v": 1,
+   "kind": "image",
+   "url": "http://example.com/plain.png",
+   "alt": "https가 아닌 주소의 그림",
+   "fallback": "그림: http://example.com/plain.png"
   }
  ],
  "progress": [
@@ -1078,46 +1118,6 @@ window.AGENT_BLOCK_EXAMPLES = {
     }
    ],
    "fallback": "참고 문서: 행사 운영 안내"
-  }
- ],
- "media": [
-  {
-   "id": "md1",
-   "type": "media",
-   "v": 1,
-   "title": "광고 소재 시안",
-   "kind": "image",
-   "url": "https://example.com/creative.png",
-   "alt": "선크림 광고 소재 시안: 바다 배경의 제품 사진",
-   "caption": "1번 시안",
-   "fallback": "광고 소재 시안: https://example.com/creative.png"
-  },
-  {
-   "id": "md2",
-   "type": "media",
-   "v": 1,
-   "kind": "video",
-   "url": "https://example.com/preview.mp4",
-   "alt": "15초 광고 영상 시사본",
-   "fallback": "광고 영상 시사본: https://example.com/preview.mp4"
-  },
-  {
-   "id": "md3",
-   "type": "media",
-   "v": 1,
-   "kind": "audio",
-   "url": "https://example.com/summary.m4a",
-   "alt": "오늘 요약 음성",
-   "fallback": "오늘 요약 음성: https://example.com/summary.m4a"
-  },
-  {
-   "id": "md4",
-   "type": "media",
-   "v": 1,
-   "kind": "image",
-   "url": "http://example.com/plain.png",
-   "alt": "https가 아닌 주소의 그림",
-   "fallback": "그림: http://example.com/plain.png"
   }
  ]
 };

@@ -284,10 +284,22 @@
     async function blockAction(requestId, event, retryKey = null) {
       const chat = currentId, key = retryKey || `${requestId}:${event.blockId}`;
       const message = detail?.id === chat ? detail.messages.find((item) => item.requestId === requestId) : null;
-      const release = () => { for (const box of blockBoxes(requestId)) AgentBlocks.unlock(box, key.slice(requestId.length + 1)); };
+      const blockId = key.slice(requestId.length + 1);
+      // 보내지 못했거나 거절됐을 때: 잠금을 풀되 입력하던 값은 남긴다. 할 일 체크는 서버 상태와 어긋나지 않게 원래대로 다시 그린다.
+      const release = () => {
+        const original = findBlock(message?.blocks, blockId);
+        for (const box of blockBoxes(requestId)) { if (original?.type === "tasks") AgentBlocks.update(box, original); else AgentBlocks.unlock(box, blockId); }
+      };
       if (retryKey && actions.get(key)?.phase !== "uncertain") return;
       if (!api || !chat || !message || actions.get(key)?.phase === "sending") { if (!actions.has(key)) release(); return; }
       if (blockedOffline()) { if (!actions.has(key)) release(); return; }
+      // 진행 블록의 중지는 블록 조작으로 보내지 않는다(규격 v1: 각 화면의 기존 중지 경로). 이 창의 중지 버튼과 같은 길로 잇는다.
+      if (event && event.action === "stop" && findBlock(message.blocks, event.blockId)?.type === "progress") {
+        release();
+        const target = stopTarget();
+        if (target) stopMessage(target.requestId, true); else { notice = stopResult.not_running; render(); }
+        return;
+      }
       const act = actions.get(key) || { pressed: JSON.stringify(findBlock(message.blocks, event.blockId)),
         body: { request_id: crypto.randomUUID(), chat_id: chat, block_id: event.blockId, action: event.action,
           ...(event.values && Object.keys(event.values).length ? { values: event.values } : {}) } };
@@ -465,16 +477,21 @@
       return pending.chat_id ? pending.chat_id === currentId : currentId === null || currentId === `rchat_${pending.request_id}`;
     }
     // 보이는 내용이 같으면 다시 그리지 않는다: 4초 폴링이 텍스트 선택·포커스를 풀거나 상태 줄을 다시 읽히지 않게.
-    let messagesKey = "", shownReply = null;
+    let messagesKey = "", shownReply = null, shownActions = "[]";
     function renderMessages() {
       const key = JSON.stringify([currentId, currentId && detail?.id === currentId ? detail.messages : null, detailError,
         pendingShown() && [pending, pendingState, sending], timeLabel(new Date().toISOString()), [...stops], [...resendIds],
         [...actions].map(([id, act]) => [id, act.phase])]);
       if (key === messagesKey && messages.dataset.loaded) { tick(); return; }
-      // 블록의 입력 칸에 글을 쓰는 동안에는 다시 그리지 않는다(한글 조합과 포커스가 끊기지 않게). 손을 떼면 다음 확인 때 그린다.
+      // 블록의 글 입력 칸에 쓰는 동안에는 다시 그리지 않는다(한글 조합이 끊기지 않게). 손을 떼면 다음 확인 때 그린다.
+      // 체크·슬라이더·고르기·날짜 칸은 다시 그려도 되고(노드를 재사용하고 초점을 돌려준다), 조작 상태가 바뀌었으면 언제나 그린다.
       const active = document.activeElement;
       const inBlock = !!active && active !== messages && messages.contains?.(active);
-      if (inBlock && messages.dataset.loaded && ["INPUT", "TEXTAREA", "SELECT"].includes(active.tagName) && !active.disabled) { tick(); return; }
+      const typing = inBlock && !active.disabled && (active.tagName === "TEXTAREA" ||
+        active.tagName === "INPUT" && ["text", "search", "number"].includes(active.type));
+      const actionsKey = JSON.stringify([...actions].map(([id, act]) => [id, act.phase]));
+      if (typing && messages.dataset.loaded && actionsKey === shownActions) { tick(); return; }
+      shownActions = actionsKey;
       messagesKey = key;
       elapsedNodes = [];
       const wasAtEnd = atEnd();
@@ -771,7 +788,7 @@
         savePending(null); pendingState = "uncertain"; sending = false; readSent.clear(); drafts.clear();
         stops.clear(); resendIds.clear(); blockNodes.clear(); actions.clear(); clearTimeout(ticker); ticker = 0; elapsedNodes = [];
         connection = "checking"; screen = "ready"; if (banner) { banner.hidden = true; banner.textContent = ""; }
-        input.value = ""; messages.replaceChildren(); delete messages.dataset.loaded; messagesKey = ""; side.replaceChildren(); sideKey = "";
+        input.value = ""; messages.replaceChildren(); delete messages.dataset.loaded; messagesKey = ""; shownActions = "[]"; side.replaceChildren(); sideKey = "";
         status.textContent = ""; subject.textContent = ""; badge();
       },
     };

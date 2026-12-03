@@ -234,6 +234,7 @@
   "tests/agent_blocks/examples/choice.json",
   "tests/agent_blocks/examples/form.json",
   "tests/agent_blocks/examples/list_tasks_draft_receipt.json",
+  "tests/agent_blocks/examples/media.json",
   "tests/agent_blocks/examples/progress.json",
   "tests/agent_blocks/examples/table_chart_metric.json",
   "tests/agent_blocks/examples/tabs_media.json"

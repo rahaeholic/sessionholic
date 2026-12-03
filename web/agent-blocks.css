@@ -120,13 +120,13 @@ td.ab-row-actions .ab-btn + .ab-btn { margin-left: 6px; }
 .ab-bars { display: block; }
 .ab-bar, .ab-slice, .ab-swatch { fill: var(--ab-series); background: var(--ab-series); }
 .ab-slice { stroke: var(--surface); stroke-width: 1; }
-.ab-plot-box { display: flex; gap: 8px; }
+.ab-plot-box { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 8px; }
 .ab-scale { display: flex; flex: none; flex-direction: column; justify-content: space-between; color: var(--label-2); font-size: var(--fs-cap); font-variant-numeric: tabular-nums; text-align: right; }
-.ab-plot { flex: 1; min-width: 0; height: 140px; }
+.ab-plot { width: 100%; min-width: 0; height: 140px; }
 .ab-grid { stroke: var(--sep); stroke-width: 1; vector-effect: non-scaling-stroke; }
 .ab-line { fill: none; stroke: var(--ab-series); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
 .ab-area { fill: var(--ab-series); opacity: 0.16; }
-.ab-axis { display: flex; justify-content: space-between; gap: 6px; color: var(--label-2); font-size: var(--fs-cap); }
+.ab-axis { grid-column: 2; display: flex; justify-content: space-between; gap: 6px; color: var(--label-2); font-size: var(--fs-cap); }
 .ab-chart-pie { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 14px; }
 .ab-pie { flex: none; width: 132px; height: 132px; }
 .ab-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0; padding: 0; list-style: none; font-size: var(--fs-sub); }

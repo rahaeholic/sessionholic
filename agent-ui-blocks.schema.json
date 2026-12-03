@@ -1334,8 +1334,7 @@
    "stop"
   ],
   "tasks": [
-   "toggle",
-   "set_due"
+   "toggle"
   ],
   "table": "row_actions",
   "list": "item actions"

@@ -4,13 +4,13 @@
   "type": "approval",
   "v": 1,
   "number": 1,
-  "module": "cclime-amazon-us",
+  "module": "sample-ads-us",
   "title": "끌리메 미국 광고 예산 변경",
-  "summary": "활성 캠페인 SP-Ampoule-Auto-Discovery의 기본 일예산만 $4.00 → $5.00로 변경합니다.",
+  "summary": "활성 캠페인 SP-Sample-Auto의 기본 일예산만 $4.00 → $5.00로 변경합니다.",
   "rows": [
    {
     "label": "캠페인",
-    "value": "SP-Ampoule-Auto-Discovery"
+    "value": "SP-Sample-Auto"
    },
    {
     "label": "일예산",

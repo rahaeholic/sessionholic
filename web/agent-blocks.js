@@ -1,17 +1,17 @@
-// 에이전트 공통 블록 v1(규격 원본: agent-ui-blocks README·schema.json 커밋 eabbf89, 조작 규약은 blocks_validate.py 커밋 cab8693)을 하던일 화면 부품으로 그린다.
+// 에이전트 공통 블록 v1(규격 원본: agent-ui-blocks README·schema.json·blocks_validate.py, 원본 커밋 33695a4)을 하던일 화면 부품으로 그린다.
 // 에이전트는 "무엇을 보여 줄지"만 보내고 모양은 이 파일과 agent-blocks.css(하던일 DESIGN.md 토큰)가 정한다.
 // 특정 에이전트 창을 가정하지 않는다: AgentBlocks.render(blocks, { onAction, disabled }) → DOM 노드.
 //
 // 조작은 onAction({ blockId, action, values })로만 나간다. 누르면 그 블록의 조작을 잠그고, 호출자는 서버가 돌려준
 // 블록으로 AgentBlocks.update(node, block)을 부르거나(다시 그림) 보내지 못했으면 AgentBlocks.unlock(node, blockId)로 푼다.
 //
-// 조작 이름과 values 모양은 규격 검증기(apply_action)가 받는 것과 같다:
+// 조작 이름과 values 모양은 규격 README "조작별 values 모양"과 같다:
 //   approval·draft        action = 누른 actions[].id
 //   list 줄 버튼          action = items[].actions[].id, values = { item: items[].id }
 //   table 줄 버튼         action = row_actions[].id,     values = { row: 줄 번호(0부터) }
 //   choice                action = "submit",  values = { selected: [options[].id, …] }
 //   form                  action = "submit",  values = { <fields[].id>: 값 }  (숫자·슬라이더는 number, 체크는 boolean, 빈 선택 칸은 뺌)
-//   progress              action = "stop"
+//   progress              action = "stop"  (v1 서버는 받지 않는다: 화면이 자기 중지 경로로 잇는다)
 //   tasks                 action = "toggle",  values = { item: items[].id, done }
 //
 // 글은 모두 textContent로 넣는다(서버 값을 HTML로 해석하지 않는다). 주소는 https만 쓴다.
@@ -628,8 +628,8 @@
     // 이름표가 많으면 처음·가운데·끝만 적는다(값 전체는 aria-label과 대체 글에 있다).
     const picks = labels.length <= 7 ? labels.map((_, index) => index) : [0, Math.floor((labels.length - 1) / 2), labels.length - 1];
     for (const index of picks) axis.append(el("span", "", labels[index]));
-    const body = el("div", "ab-plot-box"); body.append(scale, chart);
-    figure.append(body, axis);
+    const body = el("div", "ab-plot-box"); body.append(scale, chart, axis);
+    figure.append(body);
   }
   function drawPie(figure, labels, values, show) {
     const parts = values.map((value) => Math.max(0, value)), total = parts.reduce((sum, value) => sum + value, 0);

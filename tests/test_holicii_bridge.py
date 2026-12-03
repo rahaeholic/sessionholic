@@ -111,7 +111,7 @@ class HoliciiBridgeTest(unittest.TestCase):
         examples = sorted((Path(__file__).parent / "agent_blocks/examples").glob("*.json"))
         extra = json.loads((Path(__file__).parent / "agent_blocks/extra.json").read_text(encoding="utf-8"))
         groups = [json.loads(path.read_text(encoding="utf-8")) for path in examples] + list(extra.values())
-        self.assertEqual(len(examples), 7)
+        self.assertEqual(len(examples), 8)
         self.assertEqual({block["type"] for group in groups for block in group},
                          {"approval", "receipt", "draft", "choice", "form", "progress", "table", "chart", "metric", "list", "tasks", "tabs", "media"})
         for blocks in groups:

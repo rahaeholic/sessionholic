@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-// 공통 블록(web/agent-blocks.js)을 가짜 DOM에서 그린다. 예제는 규격 원본 agent-ui-blocks/examples(커밋 eabbf89)를 그대로 복사한
+// 공통 블록(web/agent-blocks.js)을 가짜 DOM에서 그린다. 예제는 규격 원본 agent-ui-blocks/examples(커밋 33695a4)를 그대로 복사한
 // tests/agent_blocks/examples와, 예제에 없는 종류·상태를 채운 합성 fixture(tests/agent_blocks/extra.json)다.
 // 가짜 DOM은 구조·글·조작만 확인한다. 실제 모양은 tests/agent_blocks/preview.html을 브라우저로 열어 본다.
 const DIR = path.join(__dirname, 'agent_blocks');
@@ -137,7 +137,7 @@ test('승인: 버튼을 누르면 그 블록을 잠그고 조작을 내보내며
   const block = EXAMPLES.approval[0];
   const { box, events, AgentBlocks } = draw([block]);
   const node = box.children[0];
-  assert.ok(node.textContent.includes('변경 승인 요청 #1 · cclime-amazon-us'));
+  assert.ok(node.textContent.includes('변경 승인 요청 #1 · sample-ads-us'));
   const detail = byTag(node, 'details')[0];
   assert.equal(byTag(detail, 'summary')[0].textContent, '실제로 보낼 요청 보기');
   assert.equal(byTag(detail, 'pre')[0].textContent, block.detail);
@@ -480,6 +480,8 @@ test('홀릭이 창: 결과가 불명이면 같은 요청 ID·같은 값으로�
   w.call = ((inner) => async (url, options) => (url.includes('/chat?') ? (await inner(url, options), chat) : inner(url, options)))(w.call);
   await w.app.check(w.call); w.open.fire('click'); await flush();
   w.nodes['holicii-side'].children.find((node) => node.dataset.side === CHAT).click(); await flush();
+  // 초점이 폼의 숫자 칸에 남아 있어도(버튼을 눌러도 초점이 옮겨 가지 않는 브라우저) 조작 상태가 바뀌면 다시 그린다.
+  w.dom.active = byTag(w.messages, 'input').find((node) => node.type === 'number');
   button(w.messages, '보내기').click(); await flush();
   const posts = () => w.log.filter((item) => item.method === 'POST');
   assert.equal(posts().length, 1, '이미 읽은 답이면 읽음을 다시 보내지 않는다');
@@ -499,4 +501,27 @@ test('홀릭이 창: 결과가 불명이면 같은 요청 ID·같은 값으로�
   assert.deepEqual(posts()[2].body.values, { item: 'm1' });
   assert.equal(w.status.textContent, '처리하지 못했어요. 처리하지 못했어요(RYAN_APP_BLOCK_CLOSED).');
   assert.equal(drafts[0].disabled, false);
+});
+
+test('홀릭이 창: 거절된 할 일 체크는 원래대로 되돌리고, 진행 블록의 중지는 이 창의 기존 중지 경로로 보낸다', async () => {
+  const tasks = EXAMPLES.list_tasks_draft_receipt[1], progress = EXAMPLES.progress[0];
+  const chat = chatWith([tasks, progress]); chat.readThrough = REPLY_AT; chat.state = 'running';
+  chat.messages.push({ requestId: ACTION, text: '이어서 정리해 줘', at: '2026-12-03T11:42:00.000Z', state: 'running' });
+  const w = agentWindow({ 'GET /api/holicii?availability=1': { enabled: true },
+    'GET /api/holicii': { chats: [{ ...listed.chats[0], state: 'running', readThrough: REPLY_AT, attention: null }] },
+    [`GET /api/holicii/chat?id=${CHAT}&blocks=1`]: () => chat,
+    'POST /api/holicii/action': () => { throw Object.assign(new Error('RYAN_APP_ACTION_INVALID'), { status: 400 }); },
+    'POST /api/holicii/stop': (options) => ({ requestId: options.body.request_id, state: 'stopping' }) });
+  await w.app.check(w.call); w.open.fire('click'); await flush();
+  w.nodes['holicii-side'].children.find((node) => node.dataset.side === CHAT).click(); await flush();
+  const check = () => byTag(w.messages, 'input').find((node) => node.type === 'checkbox');
+  const first = check();
+  first.checked = true; first.fire('change'); await flush();
+  assert.equal(check().checked, false, '서버가 받지 않은 체크는 화면에도 남기지 않는다');
+  assert.equal(check().disabled, false);
+  assert.ok(w.status.textContent.startsWith('처리하지 못했어요.'));
+  const before = w.log.length;
+  byTag(w.messages, 'button').find((node) => node.textContent === '중지' && node.className.includes('ab-btn')).click(); await flush();
+  const sent = w.log.slice(before).filter((item) => item.method === 'POST');
+  assert.deepEqual(sent, [{ path: '/api/holicii/stop', method: 'POST', body: { request_id: ACTION } }]);
 });
