@@ -379,7 +379,7 @@
         view.body.replaceChildren(...fileBody({ ...data, kind: typeof data.kind === "string" ? data.kind : file.kind }));
       } catch (error) {
         if (stale()) return;
-        const line = el("p", "agent-file-note error", `파일을 열지 못했어요. ${describe(error)}`); line.setAttribute("role", "alert");
+        const line = el("p", "agent-file-note is-failed", `파일을 열지 못했어요. ${describe(error)}`); line.setAttribute("role", "alert");
         const nodes = [line];
         // 확정 거절(없는 파일·글이 아닌 파일)은 다시 시도해도 같다. 그 밖(연결 실패 등)에만 다시 시도를 둔다.
         if (!refused(error)) nodes.push(action("다시 시도", () => openFile(requestId, file), "agent-file-retry"));

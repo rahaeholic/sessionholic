@@ -12,7 +12,7 @@ const CHAT = `rchat_${REQUEST}`;
 const PARTS = ['dialog', 'open', 'badge', 'side', 'main', 'menu', 'scrim', 'messages', 'status', 'subject', 'form', 'input', 'chips',
   'close', 'hint', 'send'];
 
-function fixture(call, { storage = new Map(), uuids = [REQUEST, SECOND] } = {}) {
+function fixture(call, { storage = new Map(), uuids = [REQUEST, SECOND], globals = {} } = {}) {
   const nodes = {}, timers = new Map();
   let timerId = 0;
   function element(tag = 'div') {
@@ -38,7 +38,7 @@ function fixture(call, { storage = new Map(), uuids = [REQUEST, SECOND] } = {}) 
   const document = { ...element(), hidden: false, activeElement: null, getElementById: (id) => nodes[id], createElement: element };
   const subtle = { async digest(name, data) {
     const hash = createHash('sha256').update(Buffer.from(data)).digest(); return hash.buffer.slice(hash.byteOffset, hash.byteOffset + hash.length); } };
-  const context = { document, window: {}, TextEncoder, confirm: () => true, crypto: { randomUUID: () => uuids.shift(), subtle },
+  const context = { ...globals, document, window: {}, TextEncoder, confirm: () => true, crypto: { randomUUID: () => uuids.shift(), subtle },
     sessionStorage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: (key) => storage.delete(key) },
     setTimeout: (fn) => { timers.set(++timerId, fn); return timerId; }, clearTimeout: (id) => { timers.delete(id); } };
   vm.runInNewContext(fs.readFileSync('web/holicii.js', 'utf8'), context);
@@ -323,8 +323,8 @@ function find(node, test, out = []) {
   return out;
 }
 const chipsOf = (root) => find(root, (node) => /(^| )agent-file( |$)/.test(node.className || ''));
-async function openFileChat(call) {
-  const view = fixture(call);
+async function openFileChat(call, options) {
+  const view = fixture(call, options);
   await view.beuring.check(call); view.nodes['beuring-open'].click(); await flush();
   view.nodes['beuring-side'].children.find((node) => node.dataset.side === CHAT).click(); await flush();
   return view;
@@ -413,4 +413,24 @@ test('파일을 열지 못하면 이유를 알리고 늦은 응답은 버린다'
   assert.equal(body.children.length, 0);
   beuring.lock();
   assert.equal(viewer.open, false);
+});
+
+test('마크다운 파일만 답 본문과 같은 렌더러로 그린다', async () => {
+  const rendered = [];
+  const MessageFormat = { render(container, text) { rendered.push(text); container.textContent = `렌더:${text}`; } };
+  const call = server(fileRoutes({
+    [`GET ${fileUrl(FILE)}`]: { id: FILE, name: 'report.md', kind: 'markdown', size: 20, text: '| 가 | 나 |\n| - | - |\n| 1 | 2 |', truncated: false },
+    [`GET ${fileUrl(CSV)}`]: { id: CSV, name: 'rows.csv', kind: 'csv', size: 8, text: '가,나\n1,2\n', truncated: false },
+  }));
+  const { nodes } = await openFileChat(call, { globals: { MessageFormat } });
+  const answers = rendered.length;  // 답 말풍선도 같은 렌더러를 쓴다
+  chipsOf(nodes['beuring-messages'])[0].click(); await flush();
+  const viewer = viewerOf(nodes), body = viewer.children[2];
+  assert.deepEqual(rendered.slice(answers), ['| 가 | 나 |\n| - | - |\n| 1 | 2 |']);
+  assert.equal(body.children[0].className, 'agent-file-markdown');
+  assert.equal(body.children[0].textContent, '렌더:| 가 | 나 |\n| - | - |\n| 1 | 2 |');
+  viewer.close();
+  chipsOf(nodes['beuring-messages'])[1].click(); await flush();
+  assert.equal(rendered.length, answers + 1, 'CSV는 마크다운 렌더러를 타지 않는다');
+  assert.equal(body.children[0].className, 'message-table-wrap');
 });

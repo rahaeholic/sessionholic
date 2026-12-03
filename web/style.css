@@ -8829,7 +8829,7 @@ button.agent-file:focus-visible { outline: 2px solid var(--holic); outline-offse
 .agent-file-dialog h2 { overflow-wrap: anywhere; font-size: var(--fs-head); }
 .agent-file-body { min-width: 0; padding-bottom: max(20px, env(safe-area-inset-bottom)); overflow-wrap: anywhere; line-height: 1.6; }
 .agent-file-note { margin: 0 0 10px; color: var(--label-2); font-size: var(--fs-sub); line-height: 1.45; }
-.agent-file-note.error { color: var(--red); }
+.agent-file-note.is-failed { color: var(--red); }
 .agent-file-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .agent-file-body .message-code { font-family: var(--mono); font-size: var(--fs-sub); line-height: 1.5; }
 .agent-file-body .message-table th { background: var(--holic-tint); }
