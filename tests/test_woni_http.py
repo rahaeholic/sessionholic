@@ -93,3 +93,21 @@ class WoniHTTPTest(unittest.TestCase):
         self.assertEqual(send({**base, 'Cookie': self.cookie, 'X-CSRF-Token': self.csrf}), 200)
         args = self.httpd.woni.upload.call_args.args
         self.assertEqual(args[1:], (5, 'fixture.txt', 'application/octet-stream'))
+
+    def test_block_action_needs_csrf_and_forwards_body_with_its_own_operation(self):
+        data = {'request_id': 'fixture-act-1', 'chat_id': 'fixture-ask', 'block_id': 'wb1', 'action': 'submit', 'values': {'selected': ['a']}}
+        reply = {'ok': True, 'duplicate': False, 'chatId': 'fixture-ask', 'requestId': 'fixture-act-1', 'state': 'queued'}
+        self.httpd.woni = SimpleNamespace(call=Mock(return_value=reply))
+        self.assertEqual(self.request('POST', '/api/woni/action', data, authenticated=False)[0].status, 401)
+        self.assertEqual(self.request('POST', '/api/woni/action', data, csrf=False)[0].status, 403)
+        self.assertEqual(self.request('POST', '/api/woni/action', data, extra={'Origin': 'https://example.invalid'})[0].status, 403)
+        self.httpd.woni.call.assert_not_called()
+        response, body = self.request('POST', '/api/woni/action', data)
+        self.assertEqual((response.status, body), (200, reply))
+        self.httpd.woni.call.assert_called_with(data, operation='action')
+        # 확정 거절은 400(새로 누를 수 있다), 결과 불명은 409(같은 request_id로만 다시 보낸다).
+        self.httpd.woni.call.side_effect = ValueError('이미 답한 블록이에요')
+        self.assertEqual(self.request('POST', '/api/woni/action', data)[0].status, 400)
+        self.httpd.woni.call.side_effect = RuntimeError('원이에 연결하지 못했어요. Air15 연결을 확인해 주세요.')
+        self.assertEqual(self.request('POST', '/api/woni/action', data)[0].status, 409)
+

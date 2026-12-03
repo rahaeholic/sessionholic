@@ -5067,6 +5067,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, scrub_payload(self.server.woni.call(data, operation="read")))
             if path == "/api/woni/task-status":
                 return self.send_json(200, scrub_payload(self.server.woni.call(data, operation="task-status")))
+            if path == "/api/woni/action":
+                # 원이 답의 공통 블록 조작. 확정 거절은 400, 결과 불명(전달됐을 수 있음)은 409로 나간다(원이 쓰기와 같은 규칙).
+                return self.send_json(200, scrub_payload(self.server.woni.call(data, operation="action")))
             if path == "/api/holicii":
                 return self.send_holicii("send", data)
             if path == "/api/holicii/read":

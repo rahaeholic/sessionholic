@@ -689,8 +689,45 @@
     return ctx?.views.get(blockId) || (node?.agentBlockView?.block?.id === blockId ? node.agentBlockView : null);
   }
 
+  // 같은 자리·같은 id·같은 종류로 놓인 두 블록 목록에서 내용이 바뀐 블록만 고른다. 자리가 달라졌으면 null(전체를 다시 그린다).
+  // 탭 블록은 탭 틀(이름·순서)이 그대로면 안에서 바뀐 블록만 고른다: 탭 블록을 통째로 다시 그리면 첫 탭으로 돌아가기 때문이다.
+  function changedBlocks(before, after) {
+    if (!Array.isArray(before) || !Array.isArray(after) || before.length !== after.length) return null;
+    const out = [], seen = new Set();
+    for (let index = 0; index < after.length; index++) {
+      const old = before[index], now = after[index];
+      if (typeof now?.id !== "string" || seen.has(now.id) || old?.id !== now.id || old.type !== now.type) return null;
+      seen.add(now.id);
+      if (JSON.stringify(old) === JSON.stringify(now)) continue;
+      const inner = now.type === "tabs" ? changedTabs(old, now) : null;
+      if (inner) out.push(...inner); else out.push(now);
+    }
+    return out;
+  }
+  function changedTabs(old, now) {
+    const shell = (block) => JSON.stringify({ ...block, tabs: Array.isArray(block.tabs) ? block.tabs.map((tab) => ({ ...tab, blocks: null })) : block.tabs });
+    if (!Array.isArray(old.tabs) || !Array.isArray(now.tabs) || shell(old) !== shell(now)) return null;
+    const out = [];
+    for (let index = 0; index < now.tabs.length; index++) {
+      const inner = changedBlocks(old.tabs[index]?.blocks, now.tabs[index]?.blocks);
+      if (!inner) return null;
+      out.push(...inner);
+    }
+    return out;
+  }
+  function findBlock(blocks, id) {
+    for (const block of Array.isArray(blocks) ? blocks : []) {
+      if (block?.id === id) return block;
+      for (const tab of Array.isArray(block?.tabs) ? block.tabs : []) { const found = findBlock(tab?.blocks, id); if (found) return found; }
+    }
+    return null;
+  }
+
   globalThis.AgentBlocks = {
     version: VERSION,
+    // 폴링으로 받은 새 블록 목록에서 바뀐 블록만(없으면 빈 목록, 자리가 바뀌었으면 null) · id로 블록 찾기(탭 안 포함).
+    changed: changedBlocks,
+    find: findBlock,
     types: Object.keys(DRAW),
     // blocks를 그린 묶음 노드를 돌려준다. disabled면 보기만 한다(조작을 내보내지 않는다).
     render(blocks, { onAction = null, disabled = false } = {}) {

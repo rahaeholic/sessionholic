@@ -480,7 +480,8 @@
   }
   // tagFor: the chat whose stream name goes under this Woni bubble (also under a working or failed one, which has no menu).
   // askOf: a detached answer's chat, quoted above the bubble. link: the line under an ask whose answer went below.
-  function row(role, text, files = [], chat = null, tagFor = null, { askOf = null, link = null } = {}) {
+  // after: a node right under the bubble text (an answer's common blocks).
+  function row(role, text, files = [], chat = null, tagFor = null, { askOf = null, link = null, after = null } = {}) {
     // The speaker name stays for screen readers only; the bubble side and colour show who is talking.
     const article = el("article", `woni-message ${role}`), label = el("span", "sr-only", role === "user" ? "라이언" : "원이");
     if (chat?.kind === "alert") article.dataset.announcement = "true";
@@ -506,6 +507,7 @@
       time.dateTime = new Date(Number(chat.createdAt) * 1000).toISOString(); time.setAttribute("aria-label", `보낸 시각 ${sent}`);
       line.append(time, content); article.append(line);
     } else article.append(content);
+    if (after) { article.append(after); if (!String(text || "").trim()) content.hidden = true; }
     if (link) article.append(link);
     const gideon = role === "assistant" && chat?.kind === "alert" ? gideonOpenButton(chat) : null;
     if (gideon) article.append(gideon);
@@ -537,7 +539,8 @@
       if (menuKey === key) article.className += " is-open";
       content.setAttribute("aria-expanded", String(menuKey === key));
       article.addEventListener("click", (event) => {
-        if (event?.target?.closest?.("a, button")) return;
+        // 블록 안(입력칸·선택·표)을 누른 것은 메뉴를 열지 않는다: 다시 그리면 입력 중인 칸의 초점이 빠진다.
+        if (event?.target?.closest?.("a, button, .agent-blocks")) return;
         if (globalThis.getSelection?.()?.toString()) return;  // dragging to select text is not a tap
         menuKey = menuKey === key ? null : key;
         if (latestData) show(latestData);
@@ -1736,7 +1739,7 @@
     const allChats = mergedChats(chats), visibleChats = filter ? allChats.filter((chat) => chat.stream === filter.id) : allChats;
     const now = Date.now() / 1000, hasOlder = canLoadOlder(allChats);
     const revision = JSON.stringify([visibleChats, dayNumber(now), filter?.id, streamChatsFor, hasOlder,
-      olderLoading, olderError, highlight, menuKey, [...rejectedDrafts.keys()], pending,
+      olderLoading, olderError, highlight, menuKey, [...rejectedDrafts.keys()], pending, [...blockActs].map(([key, act]) => [key, act.phase]),
       pending && [pendingState, sending, attachments, replyTarget,
         allChats.find((chat) => chat.id === pending.replyTo?.id)]]);
     if (!messages.dataset.loaded || messages.chatRevision !== revision) {
@@ -1807,7 +1810,10 @@
       if (pendingState === "uncertain" && !sending) indicator.append(action("다시 보내기", () => sendPending({ retry: true })));
       outgoing.append(indicator); nodes.push(outgoing);
     }
+    // 블록 입력칸에 쓰던 중이면 다시 그린 뒤 그 칸에 초점을 돌려준다(블록 노드는 그대로 다시 놓인다).
+    const focused = globalThis.document?.activeElement, inBlock = focused?.closest?.(".agent-blocks");
     messages.replaceChildren(...nodes);
+    if (inBlock && focused.isConnected && globalThis.document.activeElement !== focused) focused.focus?.({ preventScroll: true });
     if (atEnd || !messages.dataset.loaded) messages.scrollTop = messages.scrollHeight;
     else messages.scrollTop = keepPlace ? oldTop + messages.scrollHeight - oldHeight : oldTop;
     messages.dataset.loaded = "1";
@@ -1819,13 +1825,13 @@
   function askRow(nodes, chat, item) {
     if (chat.text || chat.attachments?.length) nodes.push(row("user", chat.text || "", chat.attachments || [], chat, null, { link: item.detached ? answerLink(chat) : null }));
     if (item.kind !== "question" || item.detached) return;
-    if (chat.answer) nodes.push(row("assistant", visibleAnswer(chat.answer) || chat.answer, [], chat, chat));
+    if (chat.answer) nodes.push(answerBubble(chat));
     if (["queued", "running"].includes(chat.status)) nodes.push(stateRow("working", row("assistant", chat.progress || "생각하고 있어요…", [], null, chat.answer ? null : chat)));
   }
   // Woni's answer, an alert or a failure; a detached one quotes the ask above its bubble.
   function answerRow(nodes, chat, item, latestId) {
     const askOf = item.detached ? chat : null, failed = ["failed", "interrupted"].includes(chat.status);
-    if (chat.answer && !failed) nodes.push(row("assistant", visibleAnswer(chat.answer) || chat.answer, [], chat, chat, { askOf }));
+    if (chat.answer && !failed) nodes.push(answerBubble(chat, askOf));
     const replies = chat.answer && !failed && chat.id === latestId && !pending ? suggestedReplies(chat.answer) : [];
     if (replies.length) {
       // A suggestion always goes as a reply to this answer (Ryan One app 1.44.0): the answer that finished last can be
@@ -1845,6 +1851,88 @@
         else box.append(action("다시 보내기", (event) => resend(chat, event?.currentTarget)));
         nodes.push(box);
       }
+    }
+  }
+  // 공통 블록(원이 woni_show_blocks): 블록이 실린 답은 글을 body(블록 대체 글을 뺀 답)로, 블록은 그 아래에 그린다.
+  // 블록 파일을 받지 못한 화면이나 블록이 없는 답은 지금처럼 answer(대체 글까지 담은 완전한 글)만 보인다.
+  // blockNodes: 대화별로 그려 둔 블록 묶음(4초 갱신으로 다시 그려도 입력하던 값·열어 둔 탭이 남게 노드를 재사용하고, 바뀐 블록만 고친다).
+  // blockActs: 블록("대화 id:블록 id")별 조작 상태 — "sending" 보내는 중 · "uncertain" 결과 불명(같은 request_id·같은 본문으로만
+  // 다시 보낸다) · "done" 서버가 돌려준 블록으로 바꿈(대화가 따라올 때까지 그 블록을 유지한다). 하던일 홀릭이·뷰링이 창과 같은 규칙.
+  const blockNodes = new Map(), blockActs = new Map();
+  function hasBlocks(chat) {
+    return typeof AgentBlocks !== "undefined" && Array.isArray(chat?.blocks) && chat.blocks.length > 0 && typeof chat.body === "string";
+  }
+  function answerBubble(chat, askOf = null) {
+    if (!hasBlocks(chat)) return row("assistant", visibleAnswer(chat.answer) || chat.answer, [], chat, chat, { askOf });
+    const json = JSON.stringify(chat.blocks);
+    let entry = blockNodes.get(chat.id);
+    if (!entry || entry.json !== json) {
+      const changed = entry ? AgentBlocks.changed(entry.blocks, chat.blocks) : null;
+      if (changed && changed.every((block) => AgentBlocks.update(entry.box, block))) {
+        entry.json = json; entry.blocks = chat.blocks;
+      } else {
+        entry = { json, blocks: chat.blocks, box: AgentBlocks.render(chat.blocks, { onAction: (event) => blockAction(chat.id, event) }) };
+        blockNodes.set(chat.id, entry);
+      }
+      // 다시 그린 블록에 진행 중인 조작 상태를 되살린다: 서버가 돌려준 블록이 있으면 그것으로, 보내는 중·불명이면 잠근다.
+      for (const [key, act] of blockActs) {
+        if (!key.startsWith(`${chat.id}:`)) continue;
+        const id = act.body.block_id;
+        if (act.phase === "done" && JSON.stringify(AgentBlocks.find(chat.blocks, id)) !== act.pressed) { blockActs.delete(key); continue; }
+        if (act.phase === "done") AgentBlocks.update(entry.box, act.block); else AgentBlocks.lock(entry.box, id);
+      }
+    }
+    const node = row("assistant", visibleAnswer(chat.body), [], chat, chat, { askOf, after: entry.box });
+    for (const [key, act] of blockActs) {
+      if (!key.startsWith(`${chat.id}:`) || act.phase === "done") continue;
+      const line = el("div", "woni-send-status agent-action-line", act.phase === "sending" ? "보내는 중…" : "눌렀는지 확인하지 못했어요.");
+      line.setAttribute("role", "status");
+      if (act.phase === "uncertain") line.append(action("다시 시도", () => blockAction(chat.id, null, key)));
+      node.append(line);
+    }
+    return node;
+  }
+  // 블록 조작을 보낸다. 요청 ID는 누를 때 한 번만 만들고, 결과가 불명이면 같은 ID·같은 본문으로만 다시 보낸다(retryKey).
+  // 원이는 그 조작을 '[화면 조작] …' 글로 이 답에 단 답글처럼 받아 이어 간다.
+  async function blockAction(chatId, event, retryKey = null) {
+    const key = retryKey || `${chatId}:${event.blockId}`, blockId = key.slice(chatId.length + 1);
+    const chat = loadedChats().find((item) => item.id === chatId);
+    // 보내지 못했거나 거절됐을 때: 잠금을 풀되 입력하던 값은 남긴다. 할 일 체크는 서버 상태와 어긋나지 않게 원래대로 다시 그린다.
+    const release = () => {
+      const box = blockNodes.get(chatId)?.box, original = AgentBlocks.find(chat?.blocks, blockId);
+      if (!box) return;
+      if (original?.type === "tasks") AgentBlocks.update(box, original); else AgentBlocks.unlock(box, blockId);
+    };
+    if (retryKey && blockActs.get(key)?.phase !== "uncertain") return;
+    if (!api || !chat || blockActs.get(key)?.phase === "sending") { if (!blockActs.has(key)) release(); return; }
+    // 진행 블록의 중지는 원이가 받지 않는다(원이가 만든 진행 블록은 중지 버튼이 꺼져 온다).
+    if (event && event.action === "stop") { release(); notify("이 진행은 화면에서 멈출 수 없어요. 원이에게 말로 알려 주세요."); return; }
+    // 새로 누른 조작은 새 요청 ID·본문으로 보낸다. 결과 불명(uncertain)인 기록만 같은 ID·본문으로 다시 보낸다.
+    const prior = blockActs.get(key);
+    const act = prior?.phase === "uncertain" ? prior : { pressed: JSON.stringify(AgentBlocks.find(chat.blocks, event.blockId)),
+      body: { request_id: crypto.randomUUID(), chat_id: chatId, block_id: event.blockId, action: event.action,
+        ...(event.values && Object.keys(event.values).length ? { values: event.values } : {}) } };
+    const current = authEpoch;
+    act.phase = "sending"; blockActs.set(key, act); redraw();
+    try {
+      const result = await api("/api/woni/action", { method: "POST", body: act.body });
+      if (current !== authEpoch) return;
+      if (typeof result?.ok !== "boolean") { act.phase = "uncertain"; return; }  // 본문 유실 등: 확정이 아니다
+      if (result.block && typeof result.block === "object") {
+        act.phase = "done"; act.block = result.block;
+        const box = blockNodes.get(chatId)?.box;
+        if (box) AgentBlocks.update(box, result.block);
+      } else { blockActs.delete(key); release(); }
+      if (!result.ok) notify("처리되지 않았어요. 블록 상태를 확인해 주세요.");
+    } catch (error) {
+      if (current !== authEpoch) return;
+      // 확정 거절(400·404 등, 원이 쓰기와 같은 기준: 408·409·429·보안 갱신은 아니다)은 알리고 버튼을 되살린다. 그 밖은 결과 불명.
+      const code = Number(error?.status);
+      if (!error?.unauthorized && code >= 400 && code < 500 && ![408, 409, 429].includes(code) && error?.code !== "csrf_expired") {
+        blockActs.delete(key); release(); notify(`처리하지 못했어요. ${error?.message || ""}`.trim());
+      } else act.phase = "uncertain";
+    } finally {
+      if (current === authEpoch) { redraw(); refresh(); }
     }
   }
   // Resends a failed or stopped ask once (retryOf): Woni links it to the failed one, so another tap returns that resend.
@@ -2117,6 +2205,7 @@
       delete replyPicks.dataset.revision; messages.chatRevision = null;
       filter = null; latestData = null; workData = null; resetHistory();
       pending = null; pendingState = "uncertain"; sendRejection = ""; restoredDecisionId = null; rejectedDrafts.clear();
+      blockNodes.clear(); blockActs.clear();  // 잠그면 블록 노드·조작 상태도 버린다(늦은 응답이 남기지 않게)
       sending = false; seen = null; unread.clear(); badge();
       readThrough = null; serverRead = 0; readPosting = 0; streamRead = Object.create(null); streamMarks = false; streamPosting = Object.create(null);
       archiveStale = false; renderArchiveFollowup();

@@ -47,7 +47,7 @@ class WoniBridgeTest(unittest.TestCase):
             result = woni_bridge.local_call(home=self.home)
         self.assertEqual(result, {'enabled': True, 'chats': [{'id': 'a', 'attachments': []}], 'activity': {'running': 1}})
         request = urlopen.call_args.args[0]
-        self.assertEqual(request.full_url, 'http://127.0.0.1:18772/v1/state?view=chat')
+        self.assertEqual(request.full_url, 'http://127.0.0.1:18772/v1/state?view=chat&blocks=1')
         self.assertNotIn('test-credential', json.dumps(result))
 
     def test_send_preserves_request_id_and_never_accepts_other_fields(self):
@@ -318,7 +318,7 @@ class WoniBridgeTest(unittest.TestCase):
                 'hasMore': True, 'total': 120, 'streamTitle': '합성 흐름', 'secret': 'x'}
         result, urlopen = self.call('chats', page, {'before': 'c2', 'stream': 'fixture-flow', 'limit': '200'})
         request = urlopen.call_args.args[0]
-        self.assertEqual(request.full_url, 'http://127.0.0.1:18772/v1/chats?before=c2&stream=fixture-flow&limit=200')
+        self.assertEqual(request.full_url, 'http://127.0.0.1:18772/v1/chats?before=c2&stream=fixture-flow&limit=200&blocks=1')
         self.assertEqual(request.get_method(), 'GET')
         self.assertEqual(request.get_header('Authorization'), 'Bearer read-credential')
         self.assertEqual(result, {'chats': [{'id': 'c1', 'seq': 1, 'text': '앞 질문', 'answer': '답', 'stream': 'fixture-flow',
@@ -547,6 +547,84 @@ class WoniBridgeTest(unittest.TestCase):
         config.write_text(json.dumps({'host': 'other'}))
         with self.assertRaises(ValueError):
             bridge.host()
+
+
+
+TABLE = {'id': 'wb1', 'type': 'table', 'v': 1, 'fallback': '합성 표', 'columns': [{'key': 'n', 'label': '수'}], 'rows': [{'n': 1}]}
+
+
+class WoniBlocksBridgeTest(unittest.TestCase):
+    """원이 답의 공통 블록: 조회는 blocks=1로 받아 보드 쪽 스키마 검증을 통과한 것만, 조작은 원이 형식으로 좁게."""
+    setUp = WoniBridgeTest.setUp
+    tearDown = WoniBridgeTest.tearDown
+    call = WoniBridgeTest.call
+
+    def test_reads_ask_for_blocks_and_keep_only_valid_ones(self):
+        rich = {'id': 'c1', 'answer': '답\n\n합성 표', 'body': '답', 'blocks': [TABLE], 'status': 'complete', 'hidden': 'x'}
+        broken = {'id': 'c2', 'answer': '답2', 'body': '답2', 'blocks': [{'id': 'z', 'type': 'table'}], 'status': 'complete'}
+        no_body = {'id': 'c3', 'answer': '답3', 'blocks': [TABLE]}
+        result, urlopen = self.call('chat', rich, {'id': 'c1'})
+        self.assertEqual(urlopen.call_args.args[0].full_url, 'http://127.0.0.1:18772/v1/chat?id=c1&blocks=1')
+        self.assertEqual((result['body'], result['blocks']), ('답', [TABLE]))
+        self.assertNotIn('hidden', result)
+        with self.assertRaises(ValueError):
+            woni_bridge.local_call(home=self.home, operation='chat', query={'id': 'c1', 'blocks': '1'})  # 화면이 정하지 않는다
+        state = self.call('state', {'chats': [rich, broken, no_body]})[0]
+        self.assertNotIn('body', state['chats'][2])  # body 없는 블록은 원격에서도 싣지 않는다
+        checked = woni_bridge.checked_blocks(state, 'state')
+        self.assertEqual([('blocks' in c, 'body' in c) for c in checked['chats']], [(True, True), (False, False), (False, False)])
+        self.assertEqual(checked['chats'][1]['answer'], '답2')  # 블록이 빠져도 완전한 답은 남는다
+        page = woni_bridge.checked_blocks({'chats': [dict(broken)], 'hasMore': False}, 'chats')
+        self.assertNotIn('blocks', page['chats'][0])
+        self.assertNotIn('blocks', woni_bridge.checked_blocks(dict(broken), 'chat'))
+
+    def test_action_is_a_narrow_write_and_keeps_refusals_apart_from_unknown_outcomes(self):
+        data = {'request_id': 'fixture-act-1', 'chat_id': 'fixture-ask', 'block_id': 'wb1', 'action': 'submit', 'values': {'selected': ['a']}}
+        reply = {'ok': True, 'duplicate': False, 'chatId': 'fixture-ask', 'requestId': 'fixture-act-1', 'state': 'queued',
+                 'block': {**TABLE}, 'extra': 'x'}
+        result, urlopen = self.call('action', reply, data=data)
+        request = urlopen.call_args.args[0]
+        self.assertEqual((request.full_url, json.loads(request.data), request.get_header('X-woni'), request.get_header('Authorization')),
+                         ('http://127.0.0.1:18772/v1/actions', data, '1', 'Bearer test-credential'))
+        self.assertEqual(result, {k: v for k, v in reply.items() if k != 'extra'})
+        for bad in ({**data, 'request_id': 'short'}, {**data, 'chat_id': '../x'}, {**data, 'block_id': 'x' * 41},
+                    {**data, 'action': 'Submit'}, {**data, 'values': []}, {**data, 'other': 1},
+                    {k: v for k, v in data.items() if k != 'block_id'}, {**data, 'values': {'t': 'x' * 20001}}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                woni_bridge.validate_action(bad)
+        # 원이가 받지 않았다고 확정한 거절(없는 블록·닫힌 블록·틀린 값·대기 초과)은 ValueError(화면 400)다.
+        for status in (400, 404, 409):
+            with self.subTest(status=status), self.assertRaises(ValueError) as caught:
+                self.call('action', {'error': '이미 답한 블록이에요', 'code': 'BLOCK_CLOSED'}, data=data, status=status)
+            self.assertEqual(str(caught.exception), '이미 답한 블록이에요')
+        # 접수됐을 수 있는 실패는 RuntimeError(화면 409, 같은 request_id로만 다시 보낸다).
+        for status, body in ((503, {'error': '처리 결과를 확인하지 못했어요'}), (408, {'error': '지연'}), (429, {'error': '많음'}), (400, {})):
+            with self.subTest(status=status), self.assertRaises(RuntimeError):
+                self.call('action', body, data=data, status=status)
+        for odd in ({'ok': 'yes'}, {'ok': True, 'chatId': 'other'}, {'ok': True, 'requestId': 'fixture-act-2'}, ['x']):
+            with self.subTest(odd=odd), self.assertRaises(RuntimeError):
+                self.call('action', odd, data=data)
+        # 보드 쪽에서는 누른 그 블록이고 스키마를 통과할 때만 블록을 돌려준다.
+        self.assertIn('block', woni_bridge.checked_blocks(dict(result), 'action', data))
+        self.assertNotIn('block', woni_bridge.checked_blocks({**result, 'block': {**TABLE, 'id': 'wb2'}}, 'action', data))
+        self.assertNotIn('block', woni_bridge.checked_blocks({**result, 'block': {'id': 'wb1'}}, 'action', data))
+
+    def test_remote_action_keeps_the_unknown_marker(self):
+        config = self.home / 'woni.json'
+        config.write_text(json.dumps({'host': 'worker'})); config.chmod(0o600)
+        bridge = woni_bridge.WoniBridge([{'name': 'worker'}], config, self.home)
+        data = {'request_id': 'fixture-act-1', 'chat_id': 'fixture-ask', 'block_id': 'wb1', 'action': 'submit'}
+        replies = [{'failed': True, 'error': '이미 답한 블록이에요'}, {'failed': True, 'unknown': True},
+                   {'ok': True, 'duplicate': True, 'chatId': 'fixture-ask', 'requestId': 'fixture-act-1', 'state': 'queued',
+                    'block': {'id': 'wb1', 'type': 'table'}}]
+        outputs = [SimpleNamespace(returncode=0, stdout=json.dumps(value).encode()) for value in replies]
+        with patch('server.collector_command', return_value=['ssh', 'x']), patch.object(woni_bridge.subprocess, 'run', side_effect=outputs) as run:
+            with self.assertRaises(ValueError):
+                bridge.call(data, operation='action')
+            with self.assertRaises(RuntimeError):
+                bridge.call(data, operation='action')
+            self.assertNotIn('block', bridge.call(data, operation='action'))  # 스키마를 통과하지 못한 블록은 보드가 뺀다
+        self.assertIn("REMOTE_OPERATION = 'action'", run.call_args.kwargs['input'].decode())
 
 
 if __name__ == '__main__':
