@@ -10,6 +10,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from holicii_bridge import HoliciiBridge, HoliciiError
 from test_holicii_bridge import CHAT, REQUEST, FakeUpstream
 
+FILE = "0123456789abcdef"
+
 
 class BeuringBridgeTest(unittest.TestCase):
     def setUp(self):
@@ -64,6 +66,62 @@ class BeuringBridgeTest(unittest.TestCase):
         with self.assertRaises(HoliciiError) as caught:
             self.bridge.call("chats")
         self.assertEqual(caught.exception.payload, {"error": "BEURING_UNAVAILABLE"})
+
+    def test_completed_messages_carry_only_well_formed_files(self):
+        good = {"id": FILE, "name": "report.md", "size": 1200, "kind": "markdown"}
+        other = {"id": "f" * 16, "name": "가" * 180, "size": 0, "kind": "other", "path": "버려지는 칸"}
+        bad = [{**good, "id": "ABCDEF0123456789"}, {**good, "id": FILE + "0"}, {**good, "name": "가" * 181}, {**good, "name": 3},
+               {**good, "size": -1}, {**good, "size": True}, {**good, "size": 1.5}, {**good, "kind": "pdf"}, "x", None]
+        second = "11111111-2222-4333-8444-555555555555"
+        third = "22222222-3333-4444-8555-666666666666"
+        fourth = "33333333-4444-4555-8666-777777777777"
+        self.upstream.route("GET", "/v1/app/chats/" + CHAT, {"id": CHAT, "messages": [
+            {"requestId": REQUEST, "text": "정리", "state": "completed", "reply": "끝", "files": [good, *bad, other]},
+            {"requestId": second, "text": "정리", "state": "running", "files": [good]},
+            {"requestId": third, "text": "정리", "state": "completed", "reply": "끝", "files": bad},
+            {"requestId": fourth, "text": "정리", "state": "completed", "reply": "끝", "files": [bad[0]] * 20 + [good]}]})
+        messages = self.bridge.call("chat", None, {"id": CHAT})["messages"]
+        self.assertEqual(messages[0]["files"], [good, {key: other[key] for key in ("id", "name", "size", "kind")}])
+        # 끝나지 않은 답, 남는 항목이 없는 답, 앞 20개 밖의 항목은 싣지 않는다.
+        for message in messages[1:]:
+            self.assertNotIn("files", message)
+        self.upstream.route("GET", "/v1/app/chats/" + CHAT, {"id": CHAT, "messages": [
+            {"requestId": REQUEST, "text": "정리", "state": "completed", "reply": "끝", "files": "x"}]})
+        self.assertNotIn("files", self.bridge.call("chat", None, {"id": CHAT})["messages"][0])
+
+    def test_file_is_validated_relayed_and_cleaned(self):
+        path = "/v1/app/files/%s/%s/%s" % (CHAT, REQUEST, FILE)
+        query = {"id": CHAT, "request": REQUEST, "file": FILE}
+        body = {"id": FILE, "name": "report.csv", "kind": "csv", "size": 9, "text": "a,b\n1,2\n", "truncated": False}
+        self.upstream.route("GET", path, {**body, "path": "버려지는 칸"})
+        self.assertEqual(self.bridge.call("file", None, query), body)
+        self.assertEqual((self.upstream.seen[-1]["method"], self.upstream.seen[-1]["path"], self.upstream.seen[-1]["auth"]),
+                         ("GET", path, "Bearer test-token_2"))
+        # 형식이 틀린 요청은 업스트림으로 가지 않는다.
+        seen = len(self.upstream.seen)
+        for wrong in ({}, {"id": CHAT, "request": REQUEST}, {**query, "extra": "1"}, {**query, "id": REQUEST},
+                      {**query, "request": CHAT}, {**query, "file": "../" + FILE}, {**query, "file": FILE.upper()},
+                      {**query, "file": FILE + "/x"}, {**query, "file": None}):
+            with self.assertRaisesRegex(ValueError, "파일을 다시 선택해 주세요"):
+                self.bridge.call("file", None, wrong)
+        with self.assertRaises(ValueError):
+            self.bridge.call("file", {"id": CHAT}, query)
+        self.assertEqual(len(self.upstream.seen), seen)
+        # 업스트림의 4xx 코드는 그 상태 그대로 전한다.
+        for status, code in ((404, "FILE_NOT_FOUND"), (415, "FILE_NOT_TEXT")):
+            self.upstream.route("GET", path, {"error": code}, status)
+            with self.assertRaises(HoliciiError) as caught:
+                self.bridge.call("file", None, query)
+            self.assertEqual((caught.exception.status, caught.exception.payload), (status, {"error": code}))
+        # 다른 파일의 응답이거나 형식이 틀린 200은 503이다.
+        for wrong in ({**body, "id": "f" * 16}, {**body, "text": 3}, {**body, "text": "가" * 400001}, {**body, "truncated": "no"},
+                      {**body, "kind": "pdf"}, {**body, "size": "9"}, {key: body[key] for key in body if key != "name"}, {}):
+            self.upstream.route("GET", path, wrong)
+            with self.assertRaises(HoliciiError) as caught:
+                self.bridge.call("file", None, query)
+            self.assertEqual((caught.exception.status, caught.exception.payload), (503, {"error": "BEURING_UNAVAILABLE"}))
+        self.upstream.route("GET", path, {**body, "text": "가" * 400000, "truncated": True})
+        self.assertEqual(len(self.bridge.call("file", None, query)["text"]), 400000)
 
     def test_messages_name_the_agent_and_holicii_has_no_health(self):
         self.config.chmod(0o644)

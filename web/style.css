@@ -8814,6 +8814,31 @@ body.terminal-docked .detail-head > .chat-model-controls { grid-column: 1 / -1; 
 .agent-banner[hidden] { display: none; }
 .agent-banner[data-tone="offline"] { background: var(--red-tint); color: var(--red); }
 :is(#holicii-dialog, #beuring-dialog) .woni-form button[type="submit"]:disabled { opacity: 0.45; cursor: not-allowed; }
+/* 결과 파일(뷰링이 2026-12-04): 답 아래 파일 칩 줄과 화면 안 보기 창. 원이 첨부 칩(woni-message-file)의 모양을 이어 쓰고,
+   누를 수 있는 칩만 에이전트 색 글자와 테두리를 둔다. 보기 창은 기존 대화상자(plan-dialog)의 표면·머리·본문 규칙을 쓴다. */
+.agent-files { gap: 8px; }
+.agent-file { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; max-width: 100%; min-height: 40px; padding: 8px 12px; border: 1px solid transparent; border-radius: var(--radius-s); color: var(--label); font: inherit; font-size: var(--fs-sub); line-height: 1.4; text-align: left; }
+button.agent-file { border-color: var(--holic); background: var(--holic-tint); color: var(--holic); cursor: pointer; touch-action: manipulation; }
+button.agent-file:active { transform: scale(var(--press-scale)); }
+button.agent-file:focus-visible { outline: 2px solid var(--holic); outline-offset: 2px; }
+.agent-file.is-static { border: 1px dashed var(--sep-strong); background: transparent; color: var(--label-2); }
+.agent-file-name { min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.agent-file-meta { color: var(--label-2); font-size: var(--fs-cap); font-variant-numeric: tabular-nums; white-space: nowrap; }
+@media (pointer: coarse) { .agent-file { min-height: var(--tap); } }
+/* 말풍선 아래 상태 줄의 글자 버튼(다시 보내기·지우기·다시 시도)도 터치에서는 44px로 누른다. */
+@media (pointer: coarse) { :is(#holicii-dialog, #beuring-dialog) .woni-send-status button { min-height: var(--tap); min-width: var(--tap); } }
+.agent-file-dialog { width: min(760px, calc(100% - 32px)); }
+.agent-file-dialog h2 { overflow-wrap: anywhere; font-size: var(--fs-head); }
+.agent-file-body { min-width: 0; padding-bottom: max(20px, env(safe-area-inset-bottom)); overflow-wrap: anywhere; line-height: 1.6; }
+.agent-file-note { margin: 0 0 10px; color: var(--label-2); font-size: var(--fs-sub); line-height: 1.45; }
+.agent-file-note.is-failed { color: var(--red); }
+.agent-file-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.agent-file-body .message-code { font-family: var(--mono); font-size: var(--fs-sub); line-height: 1.5; }
+.agent-file-body .message-table th { background: var(--holic-tint); }
+.agent-file-retry { min-height: var(--tap); padding: 0 18px; border: 0; border-radius: var(--radius); background: var(--fill); color: var(--accent); font: inherit; font-weight: 600; cursor: pointer; }
+@media (max-width: 700px) {
+  .agent-file-dialog { width: 100%; max-width: 100%; max-height: calc(var(--app-height, 100dvh) - 24px); margin: auto 0 0; border-radius: 18px 18px 0 0; }
+}
 /* 좁은 폰(380px 이하)에 뷰링이 버튼이 보이면 원이·홀릭이·뷰링이 세 버튼이 한 줄에 들어가도록 두 에이전트 버튼의 이름 글자를 숨기고 얼굴만 둔다.
    이름은 버튼의 aria-label에 그대로 있다. */
 @media (max-width: 380px) {

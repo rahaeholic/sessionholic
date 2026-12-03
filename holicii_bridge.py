@@ -39,6 +39,12 @@ BLOCK_SCHEMA = agent_blocks_validate.load()
 BLOCK_ID = re.compile(r"[A-Za-z0-9_-]{1,40}\Z")
 ACTION_ID = re.compile(r"[a-z][a-z0-9_]{0,31}\Z")
 MAX_VALUES_BYTES = 20000  # 조작에 실어 보내는 값(폼 입력 등)의 JSON 크기 한도
+# 결과 파일(뷰링이 계약 2026-12-04): 끝난 답에 실린 파일 목록과 /v1/app/files/<대화>/<요청>/<파일> 본문 조회.
+FILE_ID = re.compile(r"[0-9a-f]{16}\Z")
+FILE_KINDS = ("markdown", "text", "csv", "json", "other")
+MAX_FILES = 20
+MAX_FILE_NAME = 180
+MAX_FILE_TEXT = 400000
 
 
 class HoliciiError(Exception):
@@ -85,6 +91,24 @@ def valid_blocks(blocks):
         return False
 
 
+def file_meta(row):
+    """파일 한 건의 알려진 칸(id·name·size·kind). 형식이 틀리면 None."""
+    if not isinstance(row, dict):
+        return None
+    ident, name, size, kind = row.get("id"), row.get("name"), row.get("size"), row.get("kind")
+    if not isinstance(ident, str) or not FILE_ID.fullmatch(ident) or not isinstance(name, str) or len(name) > MAX_FILE_NAME or \
+            type(size) is not int or size < 0 or kind not in FILE_KINDS:
+        return None
+    return {"id": ident, "name": name, "size": size, "kind": kind}
+
+
+def clean_files(rows):
+    # 앞에서 20개까지만 보고 형식이 맞는 항목만 남긴다(틀린 항목은 버린다).
+    if not isinstance(rows, list):
+        return []
+    return [item for item in map(file_meta, rows[:MAX_FILES]) if item]
+
+
 def clean_summary(row):
     item = {"id": row["id"], "title": text(row.get("title"), 200), "state": state_of(row.get("state")),
             "updatedAt": iso(row.get("updatedAt")), "lastReplyAt": iso(row.get("lastReplyAt")),
@@ -121,6 +145,10 @@ def clean_message(row):
                 item["body"] = row["body"][:400000]
     if isinstance(row.get("error"), str) and CODE.fullmatch(row["error"]):
         item["error"] = row["error"]
+    # 결과 파일은 끝난 답에만 싣는다. 남는 항목이 없으면 키를 두지 않는다.
+    files = clean_files(row.get("files")) if item["state"] == "completed" else []
+    if files:
+        item["files"] = files
     return item
 
 
@@ -176,6 +204,15 @@ def clean_action(result, data, unavailable=UNAVAILABLE):
     if isinstance(block, dict) and block.get("id") == data["block_id"] and valid_blocks([block]):
         item["block"] = block
     return item
+
+
+def clean_file(result, file_id, unavailable=UNAVAILABLE):
+    # 요청한 파일의 응답이 아니거나 형식이 틀리면 판단하지 않는다.
+    meta, body, truncated = file_meta(result), result.get("text"), result.get("truncated")
+    if meta is None or meta["id"] != file_id or not isinstance(body, str) or len(body) > MAX_FILE_TEXT or \
+            not isinstance(truncated, bool):
+        raise HoliciiError(503, unavailable)
+    return {**meta, "text": body, "truncated": truncated}
 
 
 def clean_health(result, unavailable=UNAVAILABLE):
@@ -298,6 +335,12 @@ class HoliciiBridge:
                     query.get("blocks", "1") != "1":
                 raise ValueError("대화를 다시 선택해 주세요.")
             method, path, body = "GET", "/v1/app/chats/" + query["id"] + ("?blocks=1" if "blocks" in query else ""), None
+        elif operation == "file" and data is None:
+            if set(query) != {"id", "request", "file"} or not all(isinstance(value, str) for value in query.values()) or \
+                    not CHAT_ID.fullmatch(query["id"]) or not REQUEST_ID.fullmatch(query["request"]) or \
+                    not FILE_ID.fullmatch(query["file"]):
+                raise ValueError("파일을 다시 선택해 주세요.")
+            method, path, body = "GET", "/v1/app/files/%s/%s/%s" % (query["id"], query["request"], query["file"]), None
         elif operation == "send" and not query:
             method, path, body = "POST", "/v1/app/messages", validate_send(data)
         elif operation == "read" and not query:
@@ -327,6 +370,8 @@ class HoliciiBridge:
             return clean_action(result, body, code)
         if operation == "health":
             return clean_health(result, code)
+        if operation == "file":
+            return clean_file(result, query["file"], code)
         return clean_read(result, code)
 
     def request(self, settings, method, path, body):
