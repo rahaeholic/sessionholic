@@ -2622,3 +2622,74 @@ test('검색 결과의 흐름 없는 알림은 유형 라벨을, 일반 대화�
   await tick(); await settle();
   assert.deepEqual(byClass(nodes['woni-find'], 'woni-find-stream').map(textOf), ['결정 필요', '배포 완료', '알림', '합성 흐름', '흐름 없음']);
 });
+
+test('원이 답에 실린 공통 블록은 body 글 아래에 그리고, 조작은 한 번 만든 request_id로 보내며 결과 불명이면 같은 ID로만 다시 보낸다', async () => {
+  const choice = { id: 'wb1', type: 'choice', v: 1, fallback: '합성 선택: 가 또는 나', question: '어느 쪽으로 할까요?',
+    options: [{ id: 'a', label: '가 안' }, { id: 'b', label: '나 안' }], status: 'open' };
+  const chats = [{ id: 'fixture-ask', text: '비교해 줘', status: 'complete', finishedAt: 20,
+    answer: '합성 결론이에요.\n\n합성 선택: 가 또는 나\n\n👉 더 볼래요', body: '합성 결론이에요.\n\n👉 더 볼래요', blocks: [choice] }];
+  const sent = []; let reply = null;
+  const call = async (url, options) => {
+    if (url.includes('availability')) return { enabled: true };
+    if (url === '/api/woni/action') { sent.push(JSON.parse(JSON.stringify(options.body))); return reply(); }
+    if (options?.method === 'POST') return {};
+    return { chats, activity: {} };
+  };
+  let ids = 0;
+  const { nodes, app } = fixture(call, new Map(), undefined, { crypto: { randomUUID: () => `fixture-act-${++ids}` } });
+  await app.check(call); nodes['woni-open'].click(); await settle();
+  const answer = () => byClass(nodes['woni-messages'], 'assistant')[0];
+  // 글은 대체 글을 뺀 body(👉 줄은 버튼으로), 블록은 말풍선 안 글 아래에.
+  assert.equal(byClass(answer(), 'woni-message-body')[0].textContent.includes('합성 선택'), false);
+  assert.equal(byClass(answer(), 'agent-block')[0].className.includes('ab-type-choice'), true);
+  // 블록 안을 누르면 말풍선 메뉴를 열지 않는다(다시 그리면 입력 중인 칸의 초점이 빠진다). 블록 밖 글을 누르면 연다.
+  const content = () => byClass(answer(), 'woni-message-body')[0];
+  answer().listeners.click({ target: { closest: (selector) => selector.includes('.agent-blocks') ? {} : null } });
+  assert.equal(content()['aria-expanded'], 'false');
+  answer().listeners.click({ target: { closest: () => null } });
+  assert.equal(content()['aria-expanded'], 'true');
+  answer().listeners.click({ target: { closest: () => null } });
+  const choose = (label) => walk(answer(), node => node.className === 'ab-option' && textOf(node).includes(label))[0].click();
+  // 1) 결과 불명(409): 잠긴 채 '다시 시도'만 있고, 다시 시도는 같은 request_id·같은 본문이다.
+  reply = () => { throw Object.assign(new Error('원이에 연결하지 못했어요.'), { status: 409 }); };
+  choose('나 안'); buttonOf(answer(), '이대로 진행').click(); await settle();
+  assert.deepEqual(sent[0], { request_id: 'fixture-act-1', chat_id: 'fixture-ask', block_id: 'wb1', action: 'submit', values: { selected: ['b'] } });
+  assert.equal(textOf(answer()).includes('눌렀는지 확인하지 못했어요.'), true);
+  reply = () => ({ ok: true, duplicate: true, chatId: 'fixture-ask', requestId: 'fixture-act-1', state: 'queued',
+    block: { ...choice, status: 'answered', selected: ['b'] } });
+  buttonOf(answer(), '다시 시도').click(); await settle();
+  assert.deepEqual(sent[1], sent[0]);
+  assert.equal(textOf(answer()).includes('눌렀는지 확인하지 못했어요.'), false);
+  assert.equal(sent.length, 2);
+});
+
+test('원이 블록 조작의 확정 거절(400)은 알리고 블록을 풀어 새 request_id로 다시 누르게 한다', async () => {
+  const tasks = { id: 'wb1', type: 'tasks', v: 1, fallback: '합성 할 일', items: [{ id: 't1', title: '합성 확인', done: false }] };
+  const chats = [{ id: 'fixture-ask', text: '정리해 줘', status: 'complete', finishedAt: 20, answer: '정리했어요.\n\n합성 할 일', body: '정리했어요.', blocks: [tasks] }];
+  const sent = []; let refuse = true;
+  const call = async (url, options) => {
+    if (url.includes('availability')) return { enabled: true };
+    if (url === '/api/woni/action') {
+      sent.push(JSON.parse(JSON.stringify(options.body)));
+      if (refuse) throw Object.assign(new Error('이미 답한 블록이에요.'), { status: 400 });
+      return { ok: true, duplicate: false, chatId: 'fixture-ask', requestId: options.body.request_id, state: 'queued',
+        block: { ...tasks, items: [{ id: 't1', title: '합성 확인', done: true }] } };
+    }
+    if (options?.method === 'POST') return {};
+    return { chats, activity: {} };
+  };
+  let ids = 0;
+  const { nodes, app } = fixture(call, new Map(), undefined, { crypto: { randomUUID: () => `fixture-act-${++ids}` } });
+  await app.check(call); nodes['woni-open'].click(); await settle();
+  const answer = () => byClass(nodes['woni-messages'], 'assistant')[0];
+  const box = () => walk(answer(), node => node.type === 'checkbox')[0];
+  const toggle = () => { const node = box(); node.checked = true; (node.listeners.change || node.listeners.click)?.({ target: node }); };
+  toggle(); await settle();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].action, 'toggle');
+  assert.equal(nodes['woni-notice'].textContent, '처리하지 못했어요. 이미 답한 블록이에요.');
+  assert.equal(box().disabled, false);  // 풀렸다: 다시 누를 수 있다
+  refuse = false; toggle(); await settle();
+  assert.equal(sent.length, 2);
+  assert.notEqual(sent[1].request_id, sent[0].request_id);
+});

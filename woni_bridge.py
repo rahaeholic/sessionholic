@@ -63,6 +63,34 @@ def stream_marks(value):
             if isinstance(key, str) and re.fullmatch(r"[a-z0-9-]{1,40}", key) and read_through(mark) is not None}
 
 
+BLOCK_ID = re.compile(r"[A-Za-z0-9_-]{1,40}")
+ACTION_ID = re.compile(r"[a-z][a-z0-9_]{0,31}")
+MAX_VALUES_BYTES = 20000  # 조작에 실어 보내는 값(폼 입력 등)의 JSON 크기 한도
+
+
+def validate_action(data):
+    # 원이 답에 붙은 공통 블록의 조작: 원이 서버 /v1/actions가 받는 칸만, 받은 그대로 넘긴다(같은 request_id 재전송이
+    # 원이에서 같은 조작으로 인정되도록). 형식은 원이 대화·요청 ID 규칙을 따른다(홀릭이의 UUID 규칙과 다르다).
+    keys = {"request_id", "chat_id", "block_id", "action"}
+    if not isinstance(data, dict) or not keys <= set(data) or set(data) - keys - {"values"}:
+        raise ValueError("조작 요청을 확인해 주세요.")
+    if not isinstance(data["request_id"], str) or not re.fullmatch(r"[A-Za-z0-9_-]{8,100}", data["request_id"]):
+        raise ValueError("요청 ID를 확인해 주세요.")
+    if not isinstance(data["chat_id"], str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", data["chat_id"]):
+        raise ValueError("대화를 다시 선택해 주세요.")
+    if not isinstance(data["block_id"], str) or not BLOCK_ID.fullmatch(data["block_id"]) or \
+            not isinstance(data["action"], str) or not ACTION_ID.fullmatch(data["action"]):
+        raise ValueError("조작 요청을 확인해 주세요.")
+    if "values" in data:
+        try:
+            size = len(json.dumps(data["values"], ensure_ascii=False, allow_nan=False).encode())
+        except (TypeError, ValueError, RecursionError):
+            size = None
+        if not isinstance(data["values"], dict) or size is None or size > MAX_VALUES_BYTES:
+            raise ValueError("입력한 값을 확인해 주세요.")
+    return dict(data)
+
+
 def validate_task_status(data):
     # Exactly what the Woni server's task-status takes; the screen never sends more.
     if not isinstance(data, dict) or set(data) != {"actionId", "status", "expectedEvent", "requestId"}:
@@ -213,6 +241,10 @@ def notice_fields(row):
 
 def clean_chat(chat):
     item = {key: chat[key] for key in CHAT_KEYS if key in chat}
+    # 공통 블록(blocks=1로 받은 답): 여기서는 모양만 본다. 스키마 검증은 보드 쪽 checked_blocks가 한다(이 파일은 원격에서
+    # 혼자 실행되므로 검증기를 불러오지 않는다). body는 블록과 함께만 싣는다.
+    if isinstance(chat.get("blocks"), list) and chat["blocks"] and isinstance(chat.get("body"), str):
+        item.update(body=chat["body"], blocks=chat["blocks"])
     item.update(notice_fields(chat))
     if type(chat.get("seq")) is int and chat["seq"] >= 0:
         item["seq"] = chat["seq"]  # the chat's place in Woni's whole list: pages fetched apart are merged by it
@@ -289,15 +321,16 @@ def clean_streams(result):
 
 
 HISTORY_CLEANERS = {"chats": clean_chats, "chat-search": clean_chat_search, "streams": clean_streams}
-WRITE_VALIDATORS = {"state": validate, "read": validate_read, "task-status": validate_task_status}
-WRITE_PATHS = {"state": "chat", "read": "read", "task-status": "task-status"}
+WRITE_VALIDATORS = {"state": validate, "read": validate_read, "task-status": validate_task_status, "action": validate_action}
+WRITE_PATHS = {"state": "chat", "read": "read", "task-status": "task-status", "action": "actions"}
+UNKNOWN_WRITES = ("task-status", "action")  # 결과 불명이면 같은 요청 ID로만 다시 보내는 쓰기
 
 
 def local_call(data=None, home=None, operation="state", query=None):
     # A write is a chat message (operation "state"), the shared read mark ("read") or a task status ("task-status").
     if (operation not in ("state", "activity", "chat", "worker-result", "read", "tasks", "notes", "note", "transcript", "task-status",
-                          "chats", "chat-search", "streams") or
-            data is not None and operation not in WRITE_VALIDATORS or data is None and operation in ("read", "task-status")):
+                          "chats", "chat-search", "streams", "action") or
+            data is not None and operation not in WRITE_VALIDATORS or data is None and operation in ("read", "task-status", "action")):
         raise ValueError("원이 요청을 다시 확인해 주세요.")
     query = query or {}
     if operation == "chat":
@@ -310,6 +343,8 @@ def local_call(data=None, home=None, operation="state", query=None):
         query = read_query(operation, query)
     elif query:
         raise ValueError("원이 요청을 다시 확인해 주세요.")
+    if data is None and operation in ("chat", "chats"):
+        query = {**query, "blocks": "1"}  # 하던일 웹은 공통 블록을 그린다: 답에 body·blocks를 함께 받는다
     config = json.loads(((home or Path.home()) / ".local/share/ryan-one/config.json").read_text())
     token = config["token"] if data is not None else config.get("readToken") or config["token"]
     headers = {"Authorization": "Bearer " + token, "X-Woni-Task-Roles": "1"}
@@ -320,7 +355,7 @@ def local_call(data=None, home=None, operation="state", query=None):
     else:
         url = "http://127.0.0.1:18772/v1/" + ("state" if operation == "tasks" else operation)
         if operation == "state":
-            query = {"view": "chat"}
+            query = {"view": "chat", "blocks": "1"}
         request = Request(url + ("?" + urlencode(query) if query else ""), headers=headers)
     try:
         with urlopen(request, timeout=15) as response:
@@ -337,10 +372,12 @@ def local_call(data=None, home=None, operation="state", query=None):
                 raise RuntimeError(CONNECT_ERROR) from None  # the chat may have been saved
         if operation == "task-status" and exc.code >= 500:
             raise RuntimeError(message or CONNECT_ERROR) from None  # the change may have been saved
+        if operation == "action" and (exc.code >= 500 or exc.code in (408, 429) or not isinstance(message, str) or not message.strip()):
+            raise RuntimeError(CONNECT_ERROR) from None  # 조작이 접수됐을 수 있다: 같은 request_id로만 다시 보낸다
         raise ValueError(message or "원이 요청을 처리하지 못했어요.") from None
     except (URLError, OSError, ValueError):
         raise RuntimeError(CONNECT_ERROR) from None
-    if operation in ("tasks", "notes", "note", "transcript", "task-status", "chats", "chat-search", "streams") and not isinstance(result, dict):
+    if operation in ("tasks", "notes", "note", "transcript", "task-status", "chats", "chat-search", "streams", "action") and not isinstance(result, dict):
         raise RuntimeError(CONNECT_ERROR)
     if operation in HISTORY_CLEANERS:
         return HISTORY_CLEANERS[operation](result)
@@ -352,6 +389,16 @@ def local_call(data=None, home=None, operation="state", query=None):
         return clean_note(result)
     if operation == "transcript":
         return clean_transcript(result, query)
+    if operation == "action":
+        # ok가 참·거짓이 아니거나 다른 대화·요청의 결과면 판단하지 않는다(화면은 결과 불명으로 보고 같은 request_id로만 다시 보낸다).
+        if not isinstance(result.get("ok"), bool) or result.get("chatId") not in (None, data["chat_id"]) or \
+                result.get("requestId") not in (None, data["request_id"]):
+            raise RuntimeError(CONNECT_ERROR)
+        output = {"ok": result["ok"], "duplicate": result.get("duplicate") is True, "chatId": data["chat_id"],
+                  "requestId": data["request_id"], "state": result.get("state") if isinstance(result.get("state"), str) else None}
+        if isinstance(result.get("block"), dict):
+            output["block"] = result["block"]
+        return output
     if operation == "task-status":
         output = pick(result, ("actionId", "taskStatus", "stateEvent", "result"))
         if set(output) != {"actionId", "taskStatus", "stateEvent", "result"} or output["result"] not in ("saved", "unconfirmed"):
@@ -402,6 +449,26 @@ def local_call(data=None, home=None, operation="state", query=None):
         marks = stream_marks(result.get("streamRead"))
         return {"readThrough": result["readThrough"], **({"streamRead": marks} if marks is not None else {})}
     return {key: result[key] for key in ("id", "status") if key in result}
+
+
+def checked_blocks(result, operation, data=None):
+    """보드 쪽에서만: 답에 실린 공통 블록은 하던일의 스키마 검증(holicii_bridge.valid_blocks)을 통과할 때만 남긴다.
+    통과하지 못하면 body·blocks를 함께 빼서 화면이 완전한 답(answer)만 보여 주게 한다. 조작 응답의 block은 누른 그 블록일 때만."""
+    if not isinstance(result, dict):
+        return result
+    from holicii_bridge import valid_blocks
+    if operation == "action":
+        block = result.get("block")
+        if block is not None and not (isinstance(block, dict) and block.get("id") == (data or {}).get("block_id") and valid_blocks([block])):
+            result.pop("block", None)
+        return result
+    if operation not in ("state", "chat", "chats") or data is not None:
+        return result
+    for chat in [result] if operation == "chat" else result.get("chats") or []:
+        if isinstance(chat, dict) and "blocks" in chat and not (valid_blocks(chat["blocks"]) and isinstance(chat.get("body"), str)):
+            chat.pop("blocks", None)
+            chat.pop("body", None)
+    return result
 
 
 # Fixed program, with metadata and bytes on stdin. No credentials or file names enter SSH argv.
@@ -461,7 +528,7 @@ class WoniBridge:
                 raise ValueError("원이 요청을 다시 확인해 주세요.")
             WRITE_VALIDATORS[operation](data)
         if host.get("local"):
-            return local_call(data, operation=operation, query=query)
+            return checked_blocks(local_call(data, operation=operation, query=query), operation, data)
         from server import collector_command
         program = ("REMOTE_REQUEST = " + ascii(data) + "\nREMOTE_OPERATION = " + ascii(operation) +
                    "\nREMOTE_QUERY = " + ascii(query) + "\n").encode() + Path(__file__).read_bytes()
@@ -475,10 +542,10 @@ class WoniBridge:
             raise RuntimeError("원이에 연결하지 못했어요. 전송했다면 기존 대화를 확인해 주세요.") from None
         if isinstance(payload, dict) and payload.get("failed"):  # not "error": the task and note replies carry their own error text
             message = payload.get("error") or CONNECT_ERROR
-            if payload.get("unknown") and (operation == "task-status" or (operation == "state" and data is not None)):
+            if payload.get("unknown") and (operation in UNKNOWN_WRITES or (operation == "state" and data is not None)):
                 raise RuntimeError(message)
             raise ValueError(message)
-        return payload
+        return checked_blocks(payload, operation, data)
 
     def upload(self, stream, length, name, mime):
         host = self.host()
