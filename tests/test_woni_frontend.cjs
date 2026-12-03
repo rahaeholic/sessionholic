@@ -28,6 +28,9 @@ function fixture(call, storage = new Map(), host = undefined, extra = {}) {
     crypto: { randomUUID: () => 'request-123456' }, sessionStorage: {
       getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) },
     setTimeout: (fn, ms) => { timers.set(++timerId, fn); delays.set(timerId, ms); return timerId; }, clearTimeout: id => { timers.delete(id); }, AbortController, URLSearchParams, CSS: { escape: value => value }, ...extra };
+  // 추천 답장·결정 답장은 공통 블록으로 그린다(index.html도 두 파일을 함께 싣는다). blocks: false는 그 파일을 받지 못한 화면이다.
+  const blocks = context.blocks !== false; delete context.blocks;
+  if (blocks) vm.runInNewContext(fs.readFileSync('web/agent-blocks.js', 'utf8'), context);
   vm.runInNewContext(fs.readFileSync('web/woni.js', 'utf8'), context);
   const tick = async () => { const waiting = [...timers.values()]; timers.clear(); for (const fn of waiting) await fn(); };
   return { nodes, storage, app: context.window.SessionholicWoni, call, tick, delays, document: context.document, waiting: () => [...timers.keys()].map(id => delays.get(id)) };
@@ -490,8 +493,12 @@ test('맡긴 일은 앱처럼 결과 한 줄만 보이고, 작업 기록은 한 
   assert.ok(cards().some(card => card.dataset.state === 'complete'));
   // 결정 답장은 그 결정 판과 함께 입력창으로
   cards()[0].children[0].click();
-  const replies = cards()[0].children.find(child => child.className === 'woni-delegated-body').children.find(child => child.className === 'woni-delegated-replies');
-  replies.children[0].click();
+  // 선택지는 공통 블록(choice)으로 그린다: 받은 답장(추천 표시) → 쉽게 다시 정리 → 직접 답장 쓰기 순서, 제출 버튼 없이 누르면 바로 입력창을 채운다.
+  const body = cards()[0].children.find(child => child.className === 'woni-delegated-body');
+  assert.deepEqual(pickLabels(body), ['A로추천', '쉽게 다시 정리해 줘', '직접 답장 쓰기']);
+  assert.equal(byClass(body, 'ab-badge').length, 1); assert.equal(byClass(body, 'ab-primary').length, 0);
+  assert.equal(byClass(body, 'agent-block')[0].className, 'agent-block ab-type-choice ab-plain');
+  pickButtons(body)[0].click();
   assert.equal(nodes['woni-input'].value, 'A로 진행해 줘');
   assert.match(nodes['woni-reply-label'].textContent, /맡긴 일 결정에 답장 · 숙소 결정/);
   await nodes['woni-form'].listeners.submit({ preventDefault() {} });
@@ -1197,17 +1204,112 @@ test('원이 답의 추천 답장(👉)을 버튼으로 보여 주고 누르면 
   nodes['woni-input'].value = '쓰던 초안';
   const answers = nodes['woni-messages'].children.filter(node => node.className === 'woni-message assistant');
   assert.deepEqual(answers.map(node => node.children[1].textContent), ['앞 답', '정리했어요.']);
-  const boxes = nodes['woni-messages'].children.filter(node => node.className === 'woni-suggestions');
+  const boxes = nodes['woni-messages'].children.filter(isPicks);
   assert.equal(boxes.length, 1);  // 가장 최근 답에만
-  assert.deepEqual(boxes[0].children.map(button => button.textContent), ['응, 정리해 줘', '장소 후보부터 봐 줘']);
-  assert.equal(boxes[0].children[0].type, 'button');
-  await boxes[0].children[0].click();
+  assert.deepEqual(pickLabels(boxes[0]), ['응, 정리해 줘', '장소 후보부터 봐 줘']);
+  assert.equal(pickButtons(boxes[0])[0].type, 'button');
+  // 공통 블록의 알약 줄이고 제출 버튼이 없다(누르면 바로 보낸다).
+  assert.equal(byClass(boxes[0], 'ab-chips').length, 1); assert.equal(byClass(boxes[0], 'ab-btn').length, 0);
+  assert.equal(byClass(boxes[0], 'ab-chips')[0]['aria-label'], '추천 답장');
+  pickButtons(boxes[0])[0].click(); await settle();
   // 추천은 늘 그 답에 단 답글로 보낸다(2026-11-11 늦게 끝난 답이 맨 아래로 — 앱 1.44.0과 같게)
   assert.deepEqual(sent, [{ text: '응, 정리해 줘', requestId: 'request-123456', replyTo: { id: 'latest', part: 'answer' } }]);
   assert.equal(nodes['woni-input'].value, '쓰던 초안');
-  assert.equal(nodes['woni-messages'].children.some(node => node.className === 'woni-suggestions'), false);  // 확인 전 두 번 보내지 않게 숨긴다
+  assert.equal(nodes['woni-messages'].children.some(isPicks), false);  // 확인 전 두 번 보내지 않게 숨긴다
 });
 
+
+test('추천 답장은 공통 블록 선택지로 그리고, 거절된 뒤에도 같은 칩을 다시 누를 수 있다', async () => {
+  const sent = [];
+  // 같은 글이 두 번 있어도(순번 id) 누른 자리의 글을 보낸다.
+  const chats = [{ id: 'latest', text: '질문', status: 'complete', answer: '정리했어요.\n\n👉 그대로 진행 | 그대로 진행 | 일정만 다시', finishedAt: 20 }];
+  const call = async (url, options) => {
+    if (url.includes('availability')) return { enabled: true };
+    if (url === '/api/woni' && options?.method === 'POST') { sent.push(JSON.parse(JSON.stringify(options.body))); return { id: options.body.requestId, status: 'queued' }; }
+    if (options?.method === 'POST') return {};
+    return { chats, activity: {} };
+  };
+  const { nodes, app } = fixture(call);
+  await app.check(call); nodes['woni-open'].click(); await settle();
+  const box = () => nodes['woni-messages'].children.find(isPicks);
+  const block = byClass(box(), 'agent-block')[0];
+  assert.equal(block.dataset.block, 'suggest:latest'); assert.equal(block.className, 'agent-block ab-type-choice ab-plain');
+  assert.deepEqual(pickLabels(box()), ['그대로 진행', '그대로 진행', '일정만 다시']);
+  // 다른 답에 답글을 쓰던 중이면 지금처럼 보내지 않고 안내만 한다. 칩은 잠기지 않는다.
+  byClass(nodes['woni-messages'], 'assistant')[0].children.find(node => node.className === 'woni-message-actions').children[0].click();
+  nodes['woni-input'].value = '쓰던 답글';
+  pickButtons(box())[2].click(); await settle();
+  assert.equal(sent.length, 0); assert.equal(nodes['woni-status'].textContent, '작성 중인 답장을 먼저 보내거나 지워 주세요.');
+  assert.ok(pickButtons(box()).every(node => !node.disabled));
+  nodes['woni-input'].value = '';
+  pickButtons(box())[2].click(); await settle();
+  assert.deepEqual(sent, [{ text: '일정만 다시', requestId: 'request-123456', replyTo: { id: 'latest', part: 'answer' } }]);
+  assert.equal(nodes['woni-messages'].children.some(isPicks), false);  // 보낸 뒤에는 확인 전까지 숨긴다(지금과 같다)
+});
+
+test('공통 블록 파일을 받지 못한 화면에서도 추천 답장·결정 답장은 예전 버튼으로 같은 동작을 한다', async () => {
+  const sent = [];
+  const chats = [{ id: 'latest', text: '질문', status: 'complete', answer: '정리했어요.\n\n👉 응, 정리해 줘', finishedAt: 20 }];
+  const delegatedWork = { items: [{ id: 'w-dec', title: '합성 결정', status: 'decision', result: '어느 쪽?', decisionVersion: 2,
+    decisionReplies: [{ label: '가 안', draft: '가 안으로 해 줘' }], jobs: [] }] };
+  const call = async (url, options) => {
+    if (url.includes('availability')) return { enabled: true };
+    if (url === '/api/woni' && options?.method === 'POST') { sent.push(JSON.parse(JSON.stringify(options.body))); return { id: options.body.requestId, status: 'queued' }; }
+    if (options?.method === 'POST') return {};
+    if (url.includes('/activity')) return { running: [], recent: [] };
+    return { chats, activity: {}, delegatedWork };
+  };
+  const { nodes, app } = fixture(call, new Map(), undefined, { blocks: false });
+  await app.check(call); nodes['woni-open'].click(); await settle();
+  nodes['woni-work-tab'].click(); await settle();
+  const card = nodes['woni-work'].children.find(node => node.className === 'woni-delegated').children.find(node => node.className === 'woni-delegated-card');
+  card.children[0].click();
+  const opened = nodes['woni-work'].children.find(node => node.className === 'woni-delegated').children.find(node => node.className === 'woni-delegated-card');
+  buttonOf(opened, '가 안').click();
+  assert.equal(nodes['woni-input'].value, '가 안으로 해 줘');
+  nodes['woni-input'].value = ''; nodes['woni-reply-clear'].click();
+  nodes['woni-chat-tab'].click(); await settle();
+  const box = nodes['woni-messages'].children.find(node => node.className === 'woni-suggestions');
+  assert.deepEqual(box.children.map(node => node.textContent), ['응, 정리해 줘']);
+  await box.children[0].click();
+  assert.deepEqual(sent, [{ text: '응, 정리해 줘', requestId: 'request-123456', replyTo: { id: 'latest', part: 'answer' } }]);
+});
+
+test('맡긴 일 결정 답장: 같은 이름의 답장도 누른 자리의 초안을 채우고, 막힌 뒤에도 다시 고를 수 있다', async () => {
+  const delegatedWork = { items: [{ id: 'w-dec', title: '합성 결정', status: 'decision', result: '어느 쪽으로 할까요?', reason: '비용이 달라요.', decisionVersion: 5,
+    decisionReplies: [{ label: '진행', draft: '가 안으로 진행해 줘', recommended: true, detail: '비용이 더 들어요' }, { label: '진행', draft: '나 안으로 진행해 줘' }], jobs: [] }] };
+  const sent = [];
+  const call = async (url, options) => {
+    if (url.includes('availability')) return { enabled: true };
+    if (options?.method === 'POST') { sent.push(options.body); return {}; }
+    if (url.includes('/activity')) return { running: [], recent: [] };
+    return { chats: [], delegatedWork };
+  };
+  const { nodes, app } = fixture(call);
+  await app.check(call); nodes['woni-open'].click(); await settle();
+  nodes['woni-work-tab'].click(); await settle();
+  const card = () => nodes['woni-work'].children.find(node => node.className === 'woni-delegated').children.find(node => node.className === 'woni-delegated-card');
+  card().children[0].click();
+  const body = () => card().children.find(node => node.className === 'woni-delegated-body');
+  // 안내 글(정할 내용·이유·추천 답장)은 그대로 두고 선택지만 공통 블록이다. 추천은 배지, 부연은 효과 줄.
+  assert.deepEqual(body().children.filter(node => node.textContent && !node.children.length).map(node => node.textContent).slice(0, 6),
+    ['정할 내용', '어느 쪽으로 할까요?', '왜 결정이 필요한가요?', '비용이 달라요.', '추천 답장', '고른 답장은 대화 입력창에서 수정한 뒤 보낼 수 있어요.']);
+  assert.equal(byClass(body(), 'agent-block')[0].dataset.block, 'decision:w-dec');
+  assert.deepEqual(pickLabels(body()), ['진행추천비용이 더 들어요', '진행', '쉽게 다시 정리해 줘', '직접 답장 쓰기']);
+  assert.equal(byClass(body(), 'ab-effect')[0].textContent, '비용이 더 들어요');
+  // 쓰던 글이 있으면 지금처럼 막고 안내한다. 선택지는 잠기지 않아 글을 지운 뒤 다시 고를 수 있다.
+  nodes['woni-input'].value = '쓰던 글';
+  pickButtons(body())[1].click();
+  assert.equal(nodes['woni-input'].value, '쓰던 글'); assert.equal(nodes['woni-reply-label'].textContent, '');
+  assert.equal(nodes['woni-notice'].textContent, '작성 중인 대화를 먼저 정리해 주세요.');
+  assert.ok(pickButtons(body()).every(node => !node.disabled));
+  nodes['woni-input'].value = '';
+  pickButtons(body())[1].click();
+  assert.equal(nodes['woni-input'].value, '나 안으로 진행해 줘');  // 둘째 '진행'의 초안
+  assert.equal(nodes['woni-messages'].hidden, false); assert.equal(sent.length, 0);  // 보내지 않고 입력창만 채운다
+  await nodes['woni-form'].listeners.submit({ preventDefault() {} });
+  assert.equal(JSON.stringify(sent[0].replyTo), JSON.stringify({ id: 'w-dec', part: 'question', decisionVersion: 5 }));
+});
 
 test('빈 입력창에서 이전 원이 답의 답글 띠 추천을 누르면 그 답에 단 답글로 보낸다', async () => {
   // 라이언 2026-11-10: "이전 답변에 답글 남길 때도 추천답변 뜨게 해줘" (Ryan One 앱 1.38.1과 같게)
@@ -1230,15 +1332,15 @@ test('빈 입력창에서 이전 원이 답의 답글 띠 추천을 누르면 �
     .children.find(node => node.className === 'woni-message-actions').children;
   assert.equal(picks.hidden, true);
   // 말풍선 아래 추천은 지금처럼 가장 최근 답에만
-  assert.equal(nodes['woni-messages'].children.filter(node => node.className === 'woni-suggestions').length, 1);
+  assert.equal(nodes['woni-messages'].children.filter(isPicks).length, 1);
   menu('older')[0].click();
   assert.equal(nodes['woni-reply'].hidden, false);
   assert.equal(nodes['woni-reply-label'].textContent, '원이 답변에 답글 · 앞 답이에요.');  // 👉·🔊 줄은 띠에서 뺀다
   assert.equal(picks.hidden, false);
-  assert.deepEqual(picks.children.map(button => button.textContent), ['일정 잡아 줘', '기한 알림 고쳐 줘']);
-  assert.equal(picks.children[0].type, 'button');
+  assert.deepEqual(pickLabels(picks), ['일정 잡아 줘', '기한 알림 고쳐 줘']);
+  assert.equal(pickButtons(picks)[0].type, 'button');
   assert.equal(nodes['woni-input'].value, '');
-  await picks.children[0].click();
+  pickButtons(picks)[0].click(); await settle();
   assert.deepEqual(sent, [{ text: '일정 잡아 줘', requestId: 'request-123456', replyTo: { id: 'older', part: 'answer' } }]);
   assert.equal(nodes['woni-input'].value, '');
   assert.equal(nodes['woni-reply'].hidden, true);
@@ -1266,7 +1368,7 @@ test('먼저 알림에도 답글 추천이 뜨고, 최근 답·라이언 메시�
   const message = (id, role) => nodes['woni-messages'].children.find(node => node.dataset.chatId === id && node.className.includes(role));
   const reply = (id, role) => message(id, role).children.find(node => node.className === 'woni-message-actions').children[0].click();
   reply('alert-1', 'assistant');
-  assert.deepEqual(picks.children.map(button => button.textContent), ['발주서 열어 줘']);
+  assert.deepEqual(pickLabels(picks), ['발주서 열어 줘']);
   assert.equal(picks.hidden, false);
   nodes['woni-reply-clear'].click();
   assert.equal(picks.hidden, true);
@@ -1278,9 +1380,9 @@ test('먼저 알림에도 답글 추천이 뜨고, 최근 답·라이언 메시�
   // 최근 답은 말풍선 아래에 이미 있으니 띠 아래에 또 두지 않고, 그 칩을 누르면 그 답에 단 답글로 간다.
   reply('latest', 'assistant');
   assert.equal(picks.hidden, true);
-  const box = nodes['woni-messages'].children.find(node => node.className === 'woni-suggestions');
+  const box = nodes['woni-messages'].children.find(isPicks);
   assert.equal(nodes['woni-input'].value, '');
-  await box.children[1].click();
+  pickButtons(box)[1].click(); await settle();
   assert.deepEqual(sent, [{ text: '장소 후보부터 봐 줘', requestId: 'request-123456', replyTo: { id: 'latest', part: 'answer' } }]);
   assert.equal(nodes['woni-reply'].hidden, true);
 });
@@ -1404,6 +1506,10 @@ function walk(node, pred, out = []) {
 }
 const textOf = node => [node.textContent || '', ...(node.children || []).map(textOf)].join('');
 const byClass = (root, name) => walk(root, node => typeof node.className === 'string' && node.className.split(' ').includes(name));
+// 공통 블록으로 그린 선택지 줄: 대화 안의 묶음(woni-picks)과 그 안의 선택지 버튼(ab-option).
+const isPicks = node => typeof node.className === 'string' && node.className.split(' ').includes('woni-picks');
+const pickButtons = root => byClass(root, 'ab-option');
+const pickLabels = root => pickButtons(root).map(textOf);
 const buttonOf = (root, label) => walk(root, node => node.type === 'button' && textOf(node) === label)[0];
 const settle = () => new Promise(setImmediate);
 function taskData() {
@@ -2116,8 +2222,8 @@ test('늦게 끝난 A 답은 B 대화 아래 맨 아래에 인용을 달고, A �
   };
   const { nodes, app, tick } = fixture(call);
   await app.check(call); nodes['woni-open'].click(); await settle();
-  const list = () => nodes['woni-messages'].children.filter(node => node.className?.startsWith('woni-message') || node.className === 'woni-suggestions');
-  const label = node => node.className === 'woni-suggestions' ? '추천' : `${node.dataset.chatId || '-'}:${node.className.includes('user') ? '질문' : node.dataset.state || '답'}`;
+  const list = () => nodes['woni-messages'].children.filter(node => node.className?.startsWith('woni-message') || isPicks(node));
+  const label = node => isPicks(node) ? '추천' : `${node.dataset.chatId || '-'}:${node.className.includes('user') ? '질문' : node.dataset.state || '답'}`;
   // A 작업 중: 진행 문장은 A 질문 바로 아래(지금 자리 그대로)
   assert.deepEqual(list().map(label), ['A:질문', '-:working', 'B:질문', 'B:답', '추천']);
   assert.equal(textOf(list()[1]).includes('재입고 일정 찾는 중'), true);
@@ -2140,8 +2246,8 @@ test('늦게 끝난 A 답은 B 대화 아래 맨 아래에 인용을 달고, A �
   // 붙은 B 대화에는 인용·링크가 없다.
   for (const node of [askB, answerB]) { assert.equal(byClass(node, 'woni-message-quote').length, 0); assert.equal(byClass(node, 'woni-answer-link').length, 0); }
   // 추천 칩은 맨 아래 답(A)에만
-  const boxes = nodes['woni-messages'].children.filter(node => node.className === 'woni-suggestions');
-  assert.equal(boxes.length, 1); assert.deepEqual(boxes[0].children.map(button => button.textContent), ['일정 공유해 줘', '다시 확인해 줘']);
+  const boxes = nodes['woni-messages'].children.filter(isPicks);
+  assert.equal(boxes.length, 1); assert.deepEqual(pickLabels(boxes[0]), ['일정 공유해 줘', '다시 확인해 줘']);
   // 줄 키는 첫 말풍선에 남는다.
   assert.equal(askA.dataset.rowKey, 'A:question'); assert.equal(askB.dataset.rowKey, 'B:merged'); assert.equal(answerA.dataset.rowKey, 'A:answer');
   // 인용을 누르면 A 질문 줄만, 링크를 누르면 A 답 줄만 잠깐 강조한다.
@@ -2166,11 +2272,11 @@ test('추천 칩·답글 띠 추천은 맨 아래 답 줄 기준이고, 흐름�
   const reply = (id, role) => byClass(message(id, role), 'woni-message-actions')[0].children[0].click();
   const picks = nodes['woni-reply-suggestions'];
   // B는 seq상 마지막이지만 맨 아래 답이 아니라서 답글을 고르면 띠 아래에 추천이 뜬다.
-  reply('B', 'assistant'); assert.equal(picks.hidden, false); assert.deepEqual(picks.children.map(button => button.textContent), ['B 추천']);
+  reply('B', 'assistant'); assert.equal(picks.hidden, false); assert.deepEqual(pickLabels(picks), ['B 추천']);
   // A가 맨 아래 답이라 말풍선 아래 칩이 이미 있어 띠 아래에는 두지 않는다.
   reply('A', 'assistant'); assert.equal(picks.hidden, true);
-  const box = nodes['woni-messages'].children.find(node => node.className === 'woni-suggestions');
-  await box.children[0].click();
+  const box = nodes['woni-messages'].children.find(isPicks);
+  pickButtons(box)[0].click(); await settle();
   assert.deepEqual(sent, [{ text: '일정 공유해 줘', requestId: 'request-123456', replyTo: { id: 'A', part: 'answer' } }]);
   // A의 흐름만 보면 A 답은 자기 질문 바로 아래에 붙고 인용·링크가 없다.
   // (보낸 칩은 확인 전 말풍선으로 남으니 새 창에서 본다)
@@ -2284,10 +2390,10 @@ test('빠른 답장은 공유 문구를 한 번만 보내고 작성 중인 글�
   nodes['woni-quick'].click();
   const options = nodes['woni-quick-options'];
   assert.equal(options.hidden, false);
-  const choice = options.children[0];
-  assert.equal(choice.textContent, '내가 저장한 문구');
-  await choice.click();
-  await choice.click();
+  const choice = pickButtons(options)[0];
+  assert.equal(textOf(choice), '내가 저장한 문구');
+  choice.click(); await settle();
+  choice.click(); await settle();
   assert.deepEqual(sent, ['내가 저장한 문구']);
   assert.equal(nodes['woni-input'].value, '내가 저장한 문구');
   assert.equal(options.hidden, true);

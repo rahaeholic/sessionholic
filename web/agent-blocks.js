@@ -14,6 +14,13 @@
 //   progress              action = "stop"  (v1 서버는 받지 않는다: 화면이 자기 중지 경로로 잇는다)
 //   tasks                 action = "toggle",  values = { item: items[].id, done }
 //
+// 화면 전용 확장(x_ 접두어): 규격·서버 검증기에는 없는 필드라 에이전트가 보내는 블록에는 쓰지 않는다. 화면이 자기 데이터를
+// 블록으로 바꿔 그릴 때(원이 창의 추천 답장·맡긴 일 결정 답장)만 쓴다.
+//   choice.x_instant: true  선택지를 누르면 곧바로 "submit"(values.selected = [그 id])을 내보낸다. 제출 버튼·고른 표시가 없고
+//                           블록을 잠그지 않는다(같은 선택지를 다시 누를 수 있다. 중복 전송은 호출자가 지금처럼 막는다).
+//   choice.x_chips: true    하나만 고르는 선택지도 알약 가로 줄로 둔다.
+//   x_plain: true           카드 테두리·바탕·머리줄 없이 내용만 둔다(이미 다른 카드나 대화 흐름 안에 놓일 때). 제목·질문은 읽어 주는 이름으로만 쓴다.
+//
 // 글은 모두 textContent로 넣는다(서버 값을 HTML로 해석하지 않는다). 주소는 https만 쓴다.
 (() => {
   "use strict";
@@ -104,10 +111,10 @@
     return node;
   }
   // 조작을 내보낸다: 확인 문구가 있으면 먼저 묻고, 그 블록을 잠근 뒤 호출자에게 넘긴다.
-  function emit(view, action, values, confirmText) {
+  function emit(view, action, values, confirmText, hold = true) {
     if (view.locked || view.ctx.disabled || typeof view.ctx.onAction !== "function") return;
     if (confirmText && !globalThis.confirm?.(confirmText)) return;
-    setLocked(view, true);
+    if (hold) setLocked(view, true);
     view.ctx.onAction({ blockId: view.block.id, action, values: values || {} });
   }
   function setLocked(view, locked) {
@@ -177,7 +184,8 @@
     },
     choice(view, block) {
       const parts = [], options = list(block.options).filter((item) => item && typeof item.id === "string");
-      head(parts, str(block.title) || "결정 요청", str(block.question));
+      const instant = block.x_instant === true, plain = block.x_plain === true;
+      if (!plain) head(parts, str(block.title) || "결정 요청", str(block.question));
       const labelOf = (id) => str(options.find((item) => item.id === id)?.label) || id;
       if (block.status !== "open") {
         const picked = list(block.selected).map(labelOf).join(", ");
@@ -188,11 +196,12 @@
       const least = multiple ? Math.max(1, Number.isInteger(block.min) ? block.min : 1) : 1;
       const most = multiple ? (Number.isInteger(block.max) ? block.max : options.length) : 1;
       const picked = new Set(list(block.selected).filter((id) => options.some((item) => item.id === id)));
-      const nodes = new Map(), box = el("div", multiple ? "ab-options ab-chips" : "ab-options");
-      box.setAttribute("role", "group"); box.setAttribute("aria-label", str(block.question) || "선택지");
+      const nodes = new Map(), box = el("div", multiple || block.x_chips === true ? "ab-options ab-chips" : "ab-options");
+      box.setAttribute("role", "group"); box.setAttribute("aria-label", str(block.question) || str(block.title) || "선택지");
       const count = el("p", "ab-fine"); count.setAttribute("role", "status");
-      const submit = button(view, str(block.submit_label) || "이대로 진행", "primary", () => emit(view, "submit", { selected: options.filter((item) => picked.has(item.id)).map((item) => item.id) }));
+      const submit = instant ? null : button(view, str(block.submit_label) || "이대로 진행", "primary", () => emit(view, "submit", { selected: options.filter((item) => picked.has(item.id)).map((item) => item.id) }));
       function sync() {
+        if (instant) return;
         for (const [id, node] of nodes) node.setAttribute("aria-pressed", picked.has(id) ? "true" : "false");
         submit.abOff = picked.size < least || picked.size > most;
         submit.disabled = submit.abOff || view.locked || view.ctx.disabled;
@@ -207,6 +216,7 @@
         node.append(name);
         if (option.effect) node.append(el("span", "ab-effect", option.effect));
         node.addEventListener("click", () => {
+          if (instant) { emit(view, "submit", { selected: [option.id] }, "", false); return; }
           if (multiple) { if (picked.has(option.id)) picked.delete(option.id); else picked.add(option.id); }
           else { picked.clear(); picked.add(option.id); }
           sync();
@@ -227,6 +237,7 @@
         });
         view.controls.push(input); field.append(input); parts.push(field, box, none);
       } else parts.push(box);
+      if (instant) return parts;
       const acts = el("div", "ab-actions"); acts.append(submit);
       parts.push(count, acts);
       sync();
@@ -654,7 +665,7 @@
     if (known) {
       try { parts = DRAW[block.type](view, block); } catch (_) { parts = null; view.controls = []; }  // 모양이 어긋난 블록은 대체 글로
     }
-    view.node.className = parts ? `agent-block ab-type-${block.type}` : "agent-block ab-fallback";
+    view.node.className = parts ? `agent-block ab-type-${block.type}${block.x_plain === true ? " ab-plain" : ""}` : "agent-block ab-fallback";
     view.node.dataset.block = str(block?.id);
     delete view.node.dataset.busy;
     view.node.replaceChildren(...(parts || [el("p", "ab-text", str(block?.fallback))]));
