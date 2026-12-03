@@ -1,0 +1,98 @@
+[
+ {
+  "id": "mt1",
+  "type": "metric",
+  "v": 1,
+  "title": "어제 매출",
+  "items": [
+   {
+    "label": "매출",
+    "value": "775만원",
+    "delta": "+6.2%",
+    "trend": "up",
+    "good": true,
+    "primary": true
+   },
+   {
+    "label": "주문",
+    "value": "214건"
+   },
+   {
+    "label": "광고비",
+    "value": "96만원"
+   },
+   {
+    "label": "광고 효율",
+    "value": "8.1배"
+   }
+  ],
+  "fallback": "어제 매출 775만원(+6.2%), 주문 214건, 광고비 96만원, 광고 효율 8.1배"
+ },
+ {
+  "id": "tb1",
+  "type": "table",
+  "v": 1,
+  "title": "어제 채널별 매출",
+  "columns": [
+   {
+    "key": "ch",
+    "label": "채널"
+   },
+   {
+    "key": "sales",
+    "label": "매출",
+    "align": "right",
+    "format": "number",
+    "unit": "만원"
+   },
+   {
+    "key": "d",
+    "label": "전일 대비",
+    "align": "right",
+    "format": "delta"
+   }
+  ],
+  "rows": [
+   {
+    "ch": "쿠팡",
+    "sales": 412,
+    "d": 0.08
+   },
+   {
+    "ch": "네이버",
+    "sales": 268,
+    "d": -0.03
+   },
+   {
+    "ch": "자사몰",
+    "sales": 95,
+    "d": 0.12
+   }
+  ],
+  "fallback": "쿠팡 412만원(+8%), 네이버 268만원(-3%), 자사몰 95만원(+12%)"
+ },
+ {
+  "id": "ct1",
+  "type": "chart",
+  "v": 1,
+  "title": "채널별 매출",
+  "kind": "bar",
+  "labels": [
+   "쿠팡",
+   "네이버",
+   "자사몰"
+  ],
+  "series": [
+   {
+    "name": "매출",
+    "values": [
+     412,
+     268,
+     95
+    ]
+   }
+  ],
+  "unit": "만원",
+  "fallback": "채널별 매출: 쿠팡 412, 네이버 268, 자사몰 95(만원)"
+ }
+]

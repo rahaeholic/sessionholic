@@ -1279,8 +1279,9 @@ const CSRF_RETRY = new Set(["/api/chat/state", "/api/chat/prompt", "/api/chat/co
   "/api/new-session", "/api/app-server", "/api/refresh", "/api/usage/refresh", "/api/hardware/refresh", "/api/cli-status/refresh",
   "/api/push/subscribe", "/api/push/unsubscribe", "/api/session/seen", "/api/session/tidy", "/api/session/remove",
   "/api/session/opened", "/api/chat/warm", "/api/diagnostics/dictation",
-  // 홀릭이·뷰링이 앱 진입점: 접수는 request_id로, 중지·읽음은 그 자체로 멱등이다.
-  "/api/holicii", "/api/holicii/stop", "/api/holicii/read", "/api/beuring", "/api/beuring/stop", "/api/beuring/read"]);
+  // 홀릭이·뷰링이 앱 진입점: 접수·블록 조작은 request_id로, 중지·읽음은 그 자체로 멱등이다.
+  "/api/holicii", "/api/holicii/stop", "/api/holicii/read", "/api/holicii/action",
+  "/api/beuring", "/api/beuring/stop", "/api/beuring/read", "/api/beuring/action"]);
 // A terminal's size and scrolling; its keys never (sendInput reads the token instead).
 const CSRF_RETRY_TERMINAL = /^\/api\/terminal\/[a-f0-9]{32}\/(resize|scroll|scroll-end)$/;
 function csrfRetryable(path) {

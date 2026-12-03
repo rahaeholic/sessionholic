@@ -39,7 +39,7 @@ class BeuringHTTPTest(unittest.TestCase):
     def test_writes_need_login_csrf_and_same_origin(self):
         body = {"request_id": REQUEST, "text": "합성 업무"}
         bridge = self.fake({"chatId": CHAT, "requestId": REQUEST, "state": "queued", "duplicate": False})
-        for path in ("/api/beuring", "/api/beuring/read", "/api/beuring/stop"):
+        for path in ("/api/beuring", "/api/beuring/read", "/api/beuring/stop", "/api/beuring/action"):
             self.assertEqual(self.request("POST", path, body, authenticated=False)[0].status, 401)
             self.assertEqual(self.request("POST", path, body, csrf=False)[0].status, 403)
             self.assertEqual(self.request("POST", path, body, extra={"Origin": "https://example.invalid"})[0].status, 403)
@@ -49,6 +49,10 @@ class BeuringHTTPTest(unittest.TestCase):
         bridge.call.return_value = {"requestId": REQUEST, "state": "stopped"}
         self.request("POST", "/api/beuring/stop", {"request_id": REQUEST})
         bridge.call.assert_called_with("stop", {"request_id": REQUEST}, None)
+        action = {"request_id": REQUEST, "chat_id": CHAT, "block_id": "ap1", "action": "approve"}
+        bridge.call.return_value = {"chatId": CHAT, "requestId": None, "state": None, "duplicate": False, "ok": True}
+        self.assertEqual(self.request("POST", "/api/beuring/action", action)[1]["ok"], True)
+        bridge.call.assert_called_with("action", action, None)
         bridge.call.return_value = {"readThrough": "2026-12-02T01:00:00.000Z"}
         self.request("POST", "/api/beuring/read", {"chat_id": CHAT, "through": "2026-12-02T01:00:00.000Z"})
         bridge.call.assert_called_with("read", {"chat_id": CHAT, "through": "2026-12-02T01:00:00.000Z"}, None)
