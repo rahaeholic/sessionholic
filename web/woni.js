@@ -167,6 +167,29 @@
     await result;
   }
 
+  // 누르면 곧바로 동작하는 선택지 줄을 공통 블록(choice, 화면 전용 x_instant·x_plain)으로 그린다. 서버가 주는 블록이 아니라
+  // 원이의 기존 데이터(👉 줄, 저장한 빠른 답장, decisionReplies)를 화면에서 바꾼 것이라 동작은 onPick(그 항목)이 그대로 맡는다.
+  // 선택지 id는 순번이다(같은 글이 두 번 있어도 섞이지 않는다). items: [{ label, recommended?, effect? }]
+  function pickBlock(id, name, items, chips) {
+    return { v: 1, type: "choice", id, status: "open", question: name, fallback: name, x_instant: true, x_plain: true, x_chips: chips,
+      options: items.map((item, index) => ({ id: String(index), label: item.label,
+        ...(item.recommended ? { recommended: true } : {}), ...(item.effect ? { effect: item.effect } : {}) })) };
+  }
+  function pickList(id, name, items, onPick, chips = true) {
+    if (typeof AgentBlocks === "undefined") {  // 공통 블록 파일을 받지 못한 화면: 예전 모양의 버튼으로 같은 동작을 한다
+      const box = el("div", "woni-suggestions"); box.setAttribute("aria-label", name);
+      box.append(...items.map((item) => action(item.label, () => onPick(item))));
+      return box;
+    }
+    const box = AgentBlocks.render([pickBlock(id, name, items, chips)], { onAction: ({ values }) => {
+      const item = items[Number(values?.selected?.[0])];
+      if (item) return onPick(item);
+    } });
+    box.className += " woni-picks";
+    return box;
+  }
+  const textPicks = (texts) => texts.map((label) => ({ label }));
+
   function savedPending() {
     try { return JSON.parse(sessionStorage.getItem(pendingKey) || "null"); } catch (_) { return null; }
   }
@@ -429,7 +452,7 @@
     const revision = JSON.stringify([picks.length ? target.id : null, picks]);
     if (replyPicks.dataset.revision === revision) return;
     replyPicks.dataset.revision = revision;
-    replyPicks.replaceChildren(...picks.map((text) => action(text, () => sendSuggestion(text, target))));
+    replyPicks.replaceChildren(...(picks.length ? [pickList(`reply:${target.id}`, "이 답의 추천 답장", textPicks(picks), (item) => sendSuggestion(item.label, target))] : []));
     replyPicks.hidden = !picks.length;
   }
   async function showOriginal(id) {
@@ -664,14 +687,10 @@
       body.append(el("h4", "", "정할 내용"), el("p", "woni-delegated-question", decision.question));
       if (row.reason) body.append(el("h4", "", "왜 결정이 필요한가요?"), el("p", "", row.reason));
       body.append(el("h4", "", "추천 답장"), el("small", "", "고른 답장은 대화 입력창에서 수정한 뒤 보낼 수 있어요."));
-      const replies = el("div", "woni-delegated-replies");
-      for (const option of decision.replies) {
-        const button = action(option.label + (option.recommended ? " · 원이 추천" : ""), () => replyToDelegated(row, option.draft));
-        if (option.detail) button.append(el("small", "", option.detail));
-        replies.append(button);
-      }
-      replies.append(action("직접 답장 쓰기", () => replyToDelegated(row, "")));
-      body.append(replies);
+      // 고르면 보내지 않고 입력창에 그 답장을 채운다(지금과 같다). 맨 끝 '직접 답장 쓰기'는 빈 답장으로 연다.
+      const options = [...decision.replies.map((option) => ({ label: option.label, recommended: option.recommended === true, effect: option.detail, draft: option.draft })),
+        { label: "직접 답장 쓰기", draft: "" }];
+      body.append(pickList(`decision:${row.id}`, "추천 답장", options, (option) => replyToDelegated(row, option.draft), false));
     } else {
       if (row.result) body.append(el("h4", "", "결과"), el("p", "", row.result));
       if (row.reason) body.append(el("h4", "", delegatedClosed(row) ? "판단" : "다음에 할 일"), el("p", "", row.reason));
@@ -1809,11 +1828,9 @@
     if (chat.answer && !failed) nodes.push(row("assistant", visibleAnswer(chat.answer) || chat.answer, [], chat, chat, { askOf }));
     const replies = chat.answer && !failed && chat.id === latestId && !pending ? suggestedReplies(chat.answer) : [];
     if (replies.length) {
-      const box = el("div", "woni-suggestions"); box.setAttribute("aria-label", "추천 답장");
       // A suggestion always goes as a reply to this answer (Ryan One app 1.44.0): the answer that finished last can be
       // many asks back, so the reply tells Woni which work it follows instead of a guess from the last few chats.
-      for (const reply of replies) box.append(action(reply, () => sendSuggestion(reply, { id: chat.id, part: "answer" })));
-      nodes.push(box);
+      nodes.push(pickList(`suggest:${chat.id}`, "추천 답장", textPicks(replies), (item) => sendSuggestion(item.label, { id: chat.id, part: "answer" })));
     }
     // An alert has no ask row, so one still being made shows its working line here (as before).
     else if (["queued", "running"].includes(chat.status)) nodes.push(stateRow("working", row("assistant", chat.progress || "생각하고 있어요…", [], null, chat.answer ? null : chat)));
@@ -1969,12 +1986,12 @@
   quick.addEventListener("click", () => {
     if (!quickOptions.hidden) { closeQuick(); return; }
     const replies = quickReplies();
-    quickOptions.replaceChildren(...replies.map((text) => action(text, () => {
+    if (replies.length) quickOptions.replaceChildren(pickList("quick", "빠른 답장 · 누르면 바로 전송", textPicks(replies), (item) => {
       closeQuick();
       quick.focus();
-      return sendSuggestion(text, replyTarget);
-    })));
-    if (!replies.length) quickOptions.append(el("span", "", "하던일 설정에서 문구를 추가해 주세요."));
+      return sendSuggestion(item.label, replyTarget);
+    }));
+    else quickOptions.replaceChildren(el("span", "", "하던일 설정에서 문구를 추가해 주세요."));
     quickOptions.hidden = false;
     quick.setAttribute("aria-expanded", "true");
     quickOptions.querySelector("button")?.focus();

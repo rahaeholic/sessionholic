@@ -180,6 +180,40 @@ test('확인 문구가 있는 버튼은 확인을 받아야 내보내고, disabl
   assert.equal(view.events.length, 0);
 });
 
+test('선택지 화면 전용 확장: x_instant는 누르는 즉시 내보내고 잠그지 않으며, x_chips·x_plain은 모양만 바꾼다', () => {
+  // 규격 밖 필드라 서버 검증기는 받지 않는다(화면이 자기 데이터를 블록으로 바꿀 때만 쓴다).
+  const block = { ...EXAMPLES.choice[0], id: 'quick', x_instant: true, x_chips: true, x_plain: true };
+  const view = draw([block]);
+  const options = byClass(view.box, 'ab-option');
+  assert.equal(byTag(view.box, 'button').length, 3);  // 제출 버튼이 없다
+  assert.equal(byClass(view.box, 'ab-kind').length + byClass(view.box, 'ab-title').length, 0);  // 머리줄 없이
+  assert.equal(view.box.children[0].className, 'agent-block ab-type-choice ab-plain');
+  assert.equal(byClass(view.box, 'ab-options')[0].className, 'ab-options ab-chips');
+  assert.equal(byClass(view.box, 'ab-options')[0].attrs['aria-label'], block.question);  // 질문은 읽어 주는 이름으로 남는다
+  assert.ok(options[0].textContent.includes('추천') && options[0].textContent.includes('6일 뒤 입고'));
+  options[2].click();
+  assert.deepEqual(view.events, [{ blockId: 'quick', action: 'submit', values: { selected: ['keep'] } }]);
+  // 고른 표시도 잠금도 없다: 호출자가 받지 않았어도 같은 선택지를 다시 누를 수 있다.
+  assert.ok(options.every((node) => !node.disabled && node.attrs['aria-pressed'] === undefined));
+  assert.equal(view.box.children[0].dataset.busy, undefined);
+  options[2].click(); options[0].click();
+  assert.deepEqual(view.events.map((event) => event.values.selected[0]), ['keep', 'keep', 'air']);
+  // 보기 전용이면 내보내지 않는다. 호출자가 잠그면(lock) 풀 때까지 눌리지 않는다.
+  const shownOnly = draw([block], { disabled: true });
+  assert.ok(byClass(shownOnly.box, 'ab-option').every((node) => node.disabled));
+  view.AgentBlocks.lock(view.box, 'quick'); options[1].click();
+  view.AgentBlocks.unlock(view.box, 'quick'); options[1].click();
+  assert.equal(view.events.length, 4); assert.equal(view.events[3].values.selected[0], 'ads');
+  // 머리줄만 살리는 조합: x_instant만 주면 카드·머리줄은 그대로, 세로 목록이다.
+  const carded = draw([{ ...EXAMPLES.choice[0], x_instant: true }]);
+  assert.equal(carded.box.children[0].className, 'agent-block ab-type-choice');
+  assert.equal(byClass(carded.box, 'ab-title')[0].textContent, block.question);
+  assert.equal(byClass(carded.box, 'ab-options')[0].className, 'ab-options');
+  // 끝난 선택지는 확장 필드가 있어도 상태 줄로 보인다.
+  const done = draw([{ ...block, status: 'answered', selected: ['keep'] }]);
+  assert.equal(byClass(done.box, 'ab-state')[0].textContent, '선택함 · 그대로 두기');
+});
+
 test('선택지: 하나 고르기는 고른 뒤에만 보낼 수 있고, 여러 개 고르기는 개수 범위와 찾기를 지킨다', () => {
   const single = draw(EXAMPLES.choice);
   const options = byClass(single.box, 'ab-option'), submit = button(single.box, '이대로 진행');

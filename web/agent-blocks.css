@@ -5,6 +5,7 @@
 .agent-block { display: flex; flex-direction: column; gap: 10px; min-width: 0; padding: 14px; border: 1px solid var(--sep); border-radius: var(--radius); background: var(--surface); color: var(--label); font-size: var(--fs-body); line-height: 1.5; text-align: left; overflow-wrap: anywhere; }
 .agent-block > * { min-width: 0; margin: 0; }
 .agent-block[data-busy] { border-color: var(--sep-strong); }
+.agent-block.ab-plain { padding: 0; border: 0; border-radius: 0; background: none; }
 .agent-block.ab-fallback { border: 0; padding: 11px 15px; border-radius: 20px; border-bottom-left-radius: 6px; background: var(--bubble); }
 .ab-text { margin: 0; white-space: pre-wrap; }
 .ab-kind { color: var(--label-2); font-size: var(--fs-cap); font-weight: 600; line-height: 1.4; }
@@ -48,7 +49,8 @@
 
 /* 선택지 */
 .ab-options { display: flex; flex-direction: column; gap: 8px; }
-.ab-option { display: flex; flex-direction: column; gap: 2px; min-height: 44px; padding: 10px 12px; border: 1px solid var(--sep-strong); border-radius: var(--radius); background: var(--surface); color: var(--label); font: inherit; text-align: left; cursor: pointer; touch-action: manipulation; }
+/* 창마다 있는 넓은 버튼 규칙(.woni-work button 등)이 선택지 모양을 바꾸지 못하게 블록 안 선택자로 둔다 */
+.agent-block .ab-option { display: flex; flex-direction: column; gap: 2px; min-height: 44px; padding: 10px 12px; border: 1px solid var(--sep-strong); border-radius: var(--radius); background: var(--surface); color: var(--label); font: inherit; text-align: left; cursor: pointer; touch-action: manipulation; }
 .ab-option[hidden] { display: none; }
 .ab-option b { font-weight: 650; }
 .ab-option[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); background: var(--accent-tint); }
@@ -176,6 +178,14 @@ a.ab-row-title { color: var(--accent); text-decoration: none; }
 .woni-message.assistant > .agent-blocks.is-top { margin-top: 0; }
 .woni-send-status.agent-action-line { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 4px 8px; text-align: left; }
 .woni-send-status.agent-action-line button { min-height: 44px; margin-left: 0; padding-inline: 0; }
+
+/* 원이 창: 답 아래 추천 답장(가장 최근 답), 답글 띠·빠른 답장(옆으로 미는 한 줄), 맡긴 일 결정 답장 */
+.woni-messages > .agent-blocks.woni-picks { margin: -2px 0 16px; }
+.woni-picks .ab-chips .ab-option { font-size: var(--fs-sub); }
+.woni-reply-suggestions > .agent-blocks { margin: 0; }
+.woni-reply-suggestions .ab-chips { flex-wrap: nowrap; }
+.woni-reply-suggestions .ab-option:focus-visible { outline-offset: -3px; }
+.woni-delegated-body > .agent-blocks { margin: 6px 0; }
 
 @media (prefers-reduced-motion: reduce) {
   .ab-btn { transition: none; }

@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>원이 창 선택지 미리보기(공통 블록)</title>
+<!-- 원이 창(web/woni.js)이 공통 블록으로 그리는 선택지를 합성 데이터로 모아 본다. 운영 화면에는 실리지 않는다.
+     woni.js의 pickBlock과 같은 블록 모양(choice + 화면 전용 x_instant·x_plain·x_chips)을 창과 같은 틀(클래스) 안에 그린다.
+     ?theme=dark|light 로 테마를, ?w=390 으로 폭을 고정한다. 조작은 서버로 가지 않고 아래 기록에만 남는다. -->
+<link rel="stylesheet" href="../../web/style.css" />
+<link rel="stylesheet" href="../../web/agent-blocks.css" />
+<style>
+  body { margin: 0; background: var(--bg); color: var(--label); font-family: var(--font, -apple-system, system-ui, sans-serif); }
+  main { max-width: 760px; margin: 0 auto; padding: 16px 0 48px; background: var(--surface); }
+  main > h2 { margin: 24px 20px 8px; color: var(--label-2); font-size: 0.8125rem; font-weight: 600; }
+  main > .woni-messages, main > .woni-work { overflow: visible; }
+  main > .woni-form { padding: 8px 20px; }
+  #log { margin: 16px 20px; color: var(--label-2); font-size: 0.8125rem; }
+</style>
+</head>
+<body>
+<main id="page">
+  <h2>대화: 가장 최근 답 아래 추천 답장(누르면 바로 보냄)</h2>
+  <div class="woni-messages" id="chat"></div>
+  <h2>답글 띠 아래 추천 답장(옆으로 미는 한 줄)</h2>
+  <div class="woni-form">
+    <div class="woni-reply"><span>원이 답변에 답글 · 견본 일정을 세 가지로 정리했어요.</span><button type="button" class="quiet" aria-label="답글 취소">×</button></div>
+    <div id="reply" class="woni-reply-suggestions" aria-label="이 답의 추천 답장"></div>
+  </div>
+  <h2>빠른 답장(저장한 문구)</h2>
+  <div class="woni-form"><div id="quick" class="woni-reply-suggestions" role="group" aria-label="빠른 답장 · 누르면 바로 전송"></div></div>
+  <h2>작업: 맡긴 일 결정 카드(고르면 입력창에 채움)</h2>
+  <div class="woni-work" id="work"></div>
+  <p id="log" role="status">조작 기록: 없음</p>
+</main>
+<script src="../../web/agent-blocks.js"></script>
+<script>
+(() => {
+  const query = new URLSearchParams(location.search), theme = query.get("theme"), width = Number(query.get("w"));
+  if (theme === "dark" || theme === "light") document.documentElement.setAttribute("data-theme", theme);
+  if (width > 0) document.getElementById("page").style.maxWidth = `${width}px`;
+  const log = document.getElementById("log");
+  window.addEventListener("error", (event) => { log.dataset.error = "1"; log.textContent = `오류: ${event.message || "스크립트 오류"}`; });
+  const make = (tag, name, text) => { const node = document.createElement(tag); if (name) node.className = name; if (text != null) node.textContent = text; return node; };
+  // web/woni.js의 pickBlock·pickList와 같은 모양.
+  function pickList(id, name, items, chips = true) {
+    const block = { v: 1, type: "choice", id, status: "open", question: name, fallback: name, x_instant: true, x_plain: true, x_chips: chips,
+      options: items.map((item, index) => ({ id: String(index), label: item.label, ...(item.recommended ? { recommended: true } : {}), ...(item.effect ? { effect: item.effect } : {}) })) };
+    const box = AgentBlocks.render([block], { onAction: (event) => { log.textContent = `조작 기록: ${JSON.stringify(event)} → ${items[Number(event.values.selected[0])].label}`; } });
+    box.className += " woni-picks";
+    return box;
+  }
+  const texts = (...labels) => labels.map((label) => ({ label }));
+
+  const mine = make("article", "woni-message user"); mine.append(make("div", "woni-message-body", "다음 주 견본 일정 정리해 줘"));
+  const answer = make("article", "woni-message assistant");
+  answer.append(make("div", "woni-message-body", "견본 일정을 세 가지로 정리했어요. 화요일 안이 가장 여유가 있어요."), make("time", "woni-answer-time", "오후 8:41"));
+  document.getElementById("chat").append(mine, answer,
+    pickList("suggest:sample", "추천 답장", texts("화요일 안으로 잡아 줘", "세 가지를 표로 비교해 줘", "조금 더 생각해 볼게")));
+
+  document.getElementById("reply").append(pickList("reply:sample", "이 답의 추천 답장", texts("이 안으로 진행해 줘", "기한 알림도 같이 맞춰 줘", "장소 후보부터 다시 봐 줘")));
+  document.getElementById("quick").append(pickList("quick", "빠른 답장 · 누르면 바로 전송", texts("응, 그렇게 해 줘", "잠깐, 다시 설명해 줘", "오늘은 여기까지")));
+
+  const panel = make("section", "woni-delegated"), card = make("article", "woni-delegated-card"); card.dataset.state = "decision";
+  const head = make("button", "woni-delegated-head"); head.type = "button"; head.setAttribute("aria-expanded", "true");
+  head.append(make("small", "", "결정 필요"), make("strong", "", "견본 발송 일정 정하기"));
+  const body = make("div", "woni-delegated-body");
+  body.append(make("h4", "", "정할 내용"), make("p", "woni-delegated-question", "견본을 이번 주에 보낼까요, 다음 주에 보낼까요?"),
+    make("h4", "", "왜 결정이 필요한가요?"), make("p", "", "이번 주에 보내면 포장 검수를 하루 줄여야 해요."),
+    make("h4", "", "추천 답장"), make("small", "", "고른 답장은 대화 입력창에서 수정한 뒤 보낼 수 있어요."),
+    pickList("decision:sample", "추천 답장", [
+      { label: "다음 주 화요일에 보내기", recommended: true, effect: "검수 일정을 그대로 지켜요" },
+      { label: "이번 주 금요일에 보내기", effect: "검수를 하루 줄여요" },
+      { label: "쉽게 다시 정리해 줘" }, { label: "직접 답장 쓰기" }], false));
+  const toggle = make("button", "", "작업 기록 보기"); toggle.type = "button";
+  const origin = make("button", "", "원래 지시 보기"); origin.type = "button";
+  body.append(toggle, origin); card.append(head, make("small", "woni-delegated-footer", "다음 확인 12/5 오전 9:00"), body);
+  panel.append(make("h3", "agent-caption", "맡긴 일 · 결정 필요 1건"), card);
+  document.getElementById("work").append(panel);
+})();
+</script>
+</body>
+</html>

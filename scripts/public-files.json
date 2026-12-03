@@ -229,6 +229,7 @@
   "tests/agent_blocks/build-preview-data.cjs",
   "tests/agent_blocks/preview.html",
   "tests/agent_blocks/preview-data.js",
+  "tests/agent_blocks/woni-preview.html",
   "tests/agent_blocks/extra.json",
   "tests/agent_blocks/examples/approval.json",
   "tests/agent_blocks/examples/choice.json",
