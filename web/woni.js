@@ -1755,6 +1755,11 @@
     renderSide();
   }
   function drawChatRows(visibleChats, now, hasOlder, keepPlace) {
+    // 답변 행이 기존 블록을 옮기기 전에 초점과 선택 범위를 저장한다.
+    const active = globalThis.document?.activeElement;
+    const focused = active?.closest?.(".agent-blocks") ? active : null;
+    const selectionStart = focused?.selectionStart, selectionEnd = focused?.selectionEnd;
+    const selectionDirection = focused?.selectionDirection;
     const atEnd = messages.scrollHeight - messages.scrollTop - messages.clientHeight < 80;
     const oldHeight = messages.scrollHeight, oldTop = messages.scrollTop;
     const nodes = olderRow(visibleChats.length, hasOlder);
@@ -1810,10 +1815,13 @@
       if (pendingState === "uncertain" && !sending) indicator.append(action("다시 보내기", () => sendPending({ retry: true })));
       outgoing.append(indicator); nodes.push(outgoing);
     }
-    // 블록 입력칸에 쓰던 중이면 다시 그린 뒤 그 칸에 초점을 돌려준다(블록 노드는 그대로 다시 놓인다).
-    const focused = globalThis.document?.activeElement, inBlock = focused?.closest?.(".agent-blocks");
     messages.replaceChildren(...nodes);
-    if (inBlock && focused.isConnected && globalThis.document.activeElement !== focused) focused.focus?.({ preventScroll: true });
+    if (focused?.isConnected && globalThis.document.activeElement !== focused) {
+      focused.focus?.({ preventScroll: true });
+      if (typeof selectionStart === "number" && typeof selectionEnd === "number") {
+        focused.setSelectionRange?.(selectionStart, selectionEnd, selectionDirection);
+      }
+    }
     if (atEnd || !messages.dataset.loaded) messages.scrollTop = messages.scrollHeight;
     else messages.scrollTop = keepPlace ? oldTop + messages.scrollHeight - oldHeight : oldTop;
     messages.dataset.loaded = "1";
