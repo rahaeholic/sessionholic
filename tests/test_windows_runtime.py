@@ -180,6 +180,8 @@ class FakeReader:
                         raise TimeoutError('synthetic lost fork reply')
                     return {'thread': {'id': owner.fork_id, 'forkedFromId': owner.sid, 'cwd': str(owner.cwd)}}
                 if method == 'thread/resume':
+                    if getattr(owner, 'oversized_resume_history', False) and not params.get('excludeTurns'):
+                        raise wc.OversizedReply('synthetic oversized history')
                     owner.loaded.append(params['threadId'])
                     modes = {'danger-full-access': 'dangerFullAccess', 'workspace-write': 'workspaceWrite',
                              'read-only': 'readOnly'}
@@ -1358,6 +1360,15 @@ class WindowsRuntimeTest(unittest.TestCase):
         self.assertEqual(plan['argv'], [str(self.reader.binary), 'resume', self.source['id'], '--remote',
                                        'unix://' + self.reader.path.as_posix(), '--cd', str(self.reader.cwd)])
         self.assertEqual(plan['env'], {'CODEX_HOME': str(self.reader.codex_home)})
+        self.assertEqual(plan['nativeSource']['id'], self.source['id'])
+        self.assertEqual(self.reader.send_calls, 0)
+
+    def test_terminal_reopens_unloaded_session_with_oversized_history(self):
+        self.reader.loaded = []
+        self.reader.oversized_resume_history = True
+
+        plan = self.runtime.terminal_plan(self.source, prepare=True)
+
         self.assertEqual(plan['nativeSource']['id'], self.source['id'])
         self.assertEqual(self.reader.send_calls, 0)
 
