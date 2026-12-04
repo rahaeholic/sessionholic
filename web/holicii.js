@@ -247,10 +247,11 @@
       let entry = blockNodes.get(cacheKey);
       if (!entry || entry.json !== json) {
         // 블록의 자리와 종류가 그대로면 바뀐 블록만 다시 그린다(다른 블록의 열어 둔 탭·작성 중인 폼·고른 값이 남는다).
-        const changed = entry ? changedBlocks(entry.blocks, message.blocks) : null;
+        let changed = entry ? changedBlocks(entry.blocks, message.blocks) : null;
         if (changed && changed.every((block) => [entry.top, entry.rest].some((box) => box && AgentBlocks.update(box, block)))) {
           entry.json = json; entry.blocks = message.blocks;
         } else {
+          changed = null;
           const onAction = (event) => blockAction(message.requestId, event);
           const top = message.blocks.filter((block) => block?.type === "approval"), rest = message.blocks.filter((block) => block?.type !== "approval");
           entry = { json, blocks: message.blocks, top: top.length ? AgentBlocks.render(top, { onAction }) : null,
@@ -263,6 +264,7 @@
           if (!key.startsWith(`${message.requestId}:`)) continue;
           const id = act.body.block_id, now = JSON.stringify(findBlock(message.blocks, id));
           if (act.phase === "done" && now !== act.pressed) { actions.delete(key); continue; }  // 대화 상세가 따라왔다
+          if (changed && !findBlock(changed, id)) continue;
           for (const box of [entry.top, entry.rest]) {
             if (!box) continue;
             if (act.phase === "done") AgentBlocks.update(box, act.block); else AgentBlocks.lock(box, id);
