@@ -623,6 +623,75 @@ test('홀릭이 창: 블록 하나가 바뀌면 그 블록만 다시 그려 열�
   assert.equal(second.isConnected, false);
 });
 
+test('뷰링이 창: 다른 블록만 갱신하면 제출 뒤 고친 수량이 남고, 전체를 다시 그리면 제출 결과가 복원된다', async () => {
+  const form = EXAMPLES.form[0];
+  const withQty = (value) => ({ ...form, fields: form.fields.map((field) => field.id === 'qty' ? { ...field, value } : field) });
+  let blocks = [form, TASKS];
+  const w = agentWindow({ 'GET /api/beuring?availability=1': { enabled: true },
+    'GET /api/beuring/health': { ok: true, screen: 'ready' }, 'GET /api/beuring': readList,
+    [`GET /api/beuring/chat?id=${CHAT}&blocks=1`]: () => readChat(blocks),
+    'POST /api/beuring/action': ({ body }) => ({ ok: true, block: withQty(body.values.qty) }) }, { agent: 'beuring' });
+  await openChat(w, 'beuring');
+  const qty = () => byTag(w.messages, 'input').find((node) => node.type === 'number');
+  qty().enter('700');
+  button(w.messages, '보내기').click(); await flush();
+  assert.equal(w.log.find((item) => item.path === '/api/beuring/action').body.values.qty, 700);
+  assert.equal(qty().value, '700');
+  const edited = qty();
+  edited.enter('800');
+
+  const updatedTasks = { ...TASKS, items: [{ ...TASKS.items[0], done: true }, TASKS.items[1]] };
+  blocks = [form, updatedTasks];
+  w.timers.at(-1)[0](); await flush();
+  assert.equal(byTag(w.messages, 'input').find((node) => node.type === 'checkbox').checked, true);
+  assert.equal(qty().value, '800', '다른 블록이 바뀌어도 제출 뒤 편집한 수량이 남는다');
+  assert.equal(qty(), edited);
+
+  blocks = [form, updatedTasks, EXAMPLES.progress[0]];
+  w.timers.at(-1)[0](); await flush();
+  assert.notEqual(qty(), edited);
+  assert.equal(qty().value, '700', '전체를 다시 그리면 아직 상세에 반영되지 않은 제출 결과를 복원한다');
+
+  blocks = [withQty(900), updatedTasks, EXAMPLES.progress[0]];
+  w.timers.at(-1)[0](); await flush();
+  assert.equal(qty().value, '900', '폼 상세가 바뀌면 서버 값을 그린다');
+});
+
+test('홀릭이 창: 전송 중이거나 결과가 불명인 폼은 다른 블록이 바뀌거나 다시 그려져도 잠긴다', async () => {
+  let form = EXAMPLES.form[0], tasks = TASKS, tabLabel = '발주', finish;
+  const w = agentWindow({ 'GET /api/holicii?availability=1': { enabled: true }, 'GET /api/holicii': readList,
+    [`GET /api/holicii/chat?id=${CHAT}&blocks=1`]: () => readChat([{ id: 'tabs', type: 'tabs', v: 1, fallback: 'f',
+      tabs: [{ id: 'a', label: tabLabel, blocks: [form] }] }, tasks]),
+    'POST /api/holicii/action': () => new Promise((resolve) => { finish = resolve; }) });
+  await openChat(w);
+  const submit = () => button(w.messages, '보내기');
+  submit().click(); await flush();
+  assert.ok(w.messages.textContent.includes('보내는 중…'));
+  const sending = submit();
+  tasks = { ...tasks, title: '전송 중 갱신한 할 일' };
+  w.timers.at(-1)[0](); await flush();
+  assert.equal(submit(), sending);
+  assert.equal(submit().disabled, true);
+
+  form = { ...form, title: '갱신한 발주 정보' };
+  w.timers.at(-1)[0](); await flush();
+  assert.notEqual(submit(), sending);
+  assert.equal(submit().disabled, true, '전송 중인 폼을 다시 그리면 잠금을 복원한다');
+
+  finish({}); await flush();
+  assert.ok(button(w.messages, '다시 시도'));
+  const uncertain = submit();
+  tasks = { ...tasks, title: '결과 불명 뒤 갱신한 할 일' };
+  w.timers.at(-1)[0](); await flush();
+  assert.equal(submit(), uncertain);
+  assert.equal(submit().disabled, true);
+
+  tabLabel = '발주 정보';
+  w.timers.at(-1)[0](); await flush();
+  assert.notEqual(submit(), uncertain);
+  assert.equal(submit().disabled, true, '탭을 다시 그리면 그 안의 폼 잠금도 복원한다');
+});
+
 test('승인: 버튼 없는 대기(판정 확인 중)는 빈 줄 대신 "결과를 확인하는 중"을 보여 준다', () => {
   const { box } = draw([{ ...EXAMPLES.approval[0], actions: [] }, { ...EXAMPLES.approval[0], id: 'ap2', actions: undefined }, EXAMPLES.approval[0]]);
   for (const node of box.children.slice(0, 2)) {
