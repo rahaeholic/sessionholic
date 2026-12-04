@@ -705,7 +705,13 @@ class WindowsRuntime:
                         # ambiguous native result. The operation lock still owns this record.
                         self.store.path(name).unlink()
                         raise TimeoutError('PC 세션 재개 전에 확인 시간이 부족해 중단했습니다.')
-                    result = client.call('thread/resume', {'threadId': identity['id'], 'cwd': cwd, **settings})
+                    params = {'threadId': identity['id'], 'cwd': cwd, **settings}
+                    try:
+                        result = client.call('thread/resume', {**params, 'excludeTurns': True})
+                    except wc.RpcReplyError as error:
+                        if error.code != -32602:
+                            raise
+                        result = client.call('thread/resume', params)
                     thread = result.get('thread') if isinstance(result, dict) else None
                     if (not isinstance(thread, dict) or thread.get('id') != identity['id']
                             or wc._norm(thread.get('cwd')) != wc._norm(cwd)
