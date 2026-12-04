@@ -5,26 +5,61 @@ const vm = require('node:vm');
 
 function fixture(call, storage = new Map(), host = undefined, extra = {}) {
   const nodes = {};
+  const parents = new WeakMap(), focusCalls = [];
   // Timers by id: the chat refresh and a search delay can wait at once; tick() runs all that are waiting.
   const timers = new Map(), delays = new Map(); let timerId = 0;
+  function detach(node) {
+    const parent = parents.get(node);
+    if (!parent) return;
+    // Moving a focused subtree clears its focus before the browser attaches it elsewhere.
+    for (let active = document.activeElement; active; active = parents.get(active)) {
+      if (active === node) { document.activeElement = body; break; }
+    }
+    parent.children.splice(parent.children.indexOf(node), 1);
+    parents.delete(node);
+  }
   function element() {
     return { hidden: false, value: '', textContent: '', dataset: {}, children: [], listeners: {},
       scrollHeight: 0, scrollTop: 0, clientHeight: 0, disabled: false,
       addEventListener(name, fn) { this.listeners[name] = fn; },
       setAttribute(name, value) { this[name] = value; },
       click() { return this.listeners.click?.(); },
-      append(...items) { this.children.push(...items); },
-      insertBefore(node, anchor) { const at = this.children.indexOf(anchor); this.children.splice(at < 0 ? 0 : at, 0, node); },
-      replaceChildren(...items) { this.children = items; },
+      append(...items) {
+        for (const item of items) { detach(item); this.children.push(item); parents.set(item, this); }
+      },
+      insertBefore(node, anchor) {
+        detach(node);
+        const at = this.children.indexOf(anchor);
+        this.children.splice(at < 0 ? 0 : at, 0, node);
+        parents.set(node, this);
+      },
+      replaceChildren(...items) { for (const child of [...this.children]) detach(child); this.append(...items); },
       querySelector() { return this.submit; },
-      focus() { this.focused = true; },
+      closest(selector) {
+        for (let node = this; node; node = parents.get(node)) {
+          if (selector.startsWith('.') && (node.className || '').split(/\s+/).includes(selector.slice(1))) return node;
+        }
+        return null;
+      },
+      get isConnected() {
+        for (let node = this; node; node = parents.get(node)) if (node === body) return true;
+        return false;
+      },
+      focus(options) {
+        focusCalls.push(options);
+        this.focused = true;
+        if (this.isConnected) document.activeElement = this;
+      },
       showModal() { this.open = true; },
       close() { this.open = false; this.listeners.close?.(); } };
   }
+  const body = element();
+  const document = { ...element(), body, activeElement: body, getElementById: id => nodes[id], createElement: element };
   for (const id of ['woni-dialog', 'woni-open', 'woni-unread', 'woni-input', 'woni-messages', 'woni-status', 'woni-form', 'woni-close', 'woni-files', 'woni-attach', 'woni-attachments', 'woni-send', 'woni-mic', 'woni-chat-tab', 'woni-work-tab', 'woni-work', 'woni-filter', 'woni-filter-label', 'woni-filter-clear', 'woni-reply', 'woni-reply-label', 'woni-reply-clear', 'woni-reply-suggestions', 'woni-original', 'woni-tasks-tab', 'woni-tasks-badge', 'woni-notes-tab', 'woni-tasks', 'woni-notes', 'woni-notice', 'woni-find', 'woni-find-open', 'woni-quick', 'woni-quick-options', 'woni-side', 'woni-main', 'woni-menu', 'woni-scrim']) nodes[id] = element();
+  body.append(...Object.values(nodes));
   nodes['woni-quick-options'].hidden = true;
   nodes['woni-form'].submit = element();
-  const context = { document: { ...element(), getElementById: id => nodes[id], createElement: element }, window: { RyanOneHost: host },
+  const context = { document, window: { RyanOneHost: host },
     crypto: { randomUUID: () => 'request-123456' }, sessionStorage: {
       getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) },
     setTimeout: (fn, ms) => { timers.set(++timerId, fn); delays.set(timerId, ms); return timerId; }, clearTimeout: id => { timers.delete(id); }, AbortController, URLSearchParams, CSS: { escape: value => value }, ...extra };
@@ -33,7 +68,8 @@ function fixture(call, storage = new Map(), host = undefined, extra = {}) {
   if (blocks) vm.runInNewContext(fs.readFileSync('web/agent-blocks.js', 'utf8'), context);
   vm.runInNewContext(fs.readFileSync('web/woni.js', 'utf8'), context);
   const tick = async () => { const waiting = [...timers.values()]; timers.clear(); for (const fn of waiting) await fn(); };
-  return { nodes, storage, app: context.window.SessionholicWoni, call, tick, delays, document: context.document, waiting: () => [...timers.keys()].map(id => delays.get(id)) };
+  return { nodes, storage, app: context.window.SessionholicWoni, call, tick, delays, document: context.document, focusCalls,
+    waiting: () => [...timers.keys()].map(id => delays.get(id)) };
 }
 
 test('원이 창을 열면 기존 초안을 유지하며 채팅 입력창에 포커스한다', async () => {
@@ -2661,6 +2697,50 @@ test('원이 답에 실린 공통 블록은 body 글 아래에 그리고, 조작
   assert.deepEqual(sent[1], sent[0]);
   assert.equal(textOf(answer()).includes('눌렀는지 확인하지 못했어요.'), false);
   assert.equal(sent.length, 2);
+});
+
+test('원이의 새 답변으로 목록을 다시 그려도 기존 초점과 블록 폼 초안을 지킨다', async (t) => {
+  for (const scenario of ['블록 입력칸', '채팅 입력창', '초점 없음']) {
+    await t.test(scenario, async () => {
+      const form = { id: 'wb1', type: 'form', v: 1, status: 'open', fallback: '메모 입력',
+        fields: [{ id: 'memo', label: '메모', kind: 'text' }] };
+      const chats = [
+        { id: 'with-form', text: '메모할게', status: 'complete', finishedAt: 20, answer: '메모 입력', body: '', blocks: [form] },
+        { id: 'other', text: '다른 질문', status: 'running' },
+      ];
+      const call = async url => url.includes('availability') ? { enabled: true } : { chats, activity: {} };
+      const { app, nodes, tick, document, focusCalls } = fixture(call);
+      await app.check(call); nodes['woni-open'].click(); await settle();
+      const messages = nodes['woni-messages'];
+      const field = byClass(messages, 'ab-input')[0];
+      assert.ok(field, '열린 블록 폼에 입력칸이 있어야 한다');
+      field.value = '작성 중인 메모';
+      field.setSelectionRange = (start, end) => { field.selectionStart = start; field.selectionEnd = end; };
+
+      // 다시 초점을 받을 때 커서가 끝으로 가도 이전 위치를 복원하는지 확인한다.
+      const focus = field.focus.bind(field);
+      field.focus = options => {
+        focus(options);
+        field.setSelectionRange(field.value.length, field.value.length);
+      };
+      const target = scenario === '블록 입력칸' ? field : scenario === '채팅 입력창' ? nodes['woni-input'] : document.body;
+      if (target === document.body) document.activeElement = document.body;
+      else target.focus();
+      field.setSelectionRange(2, 2);
+      assert.ok(document.activeElement === target, '갱신 전에 대상에 초점이 있어야 한다');
+      focusCalls.length = 0;
+
+      chats[1] = { ...chats[1], status: 'complete', finishedAt: 30, answer: '다른 답변이 도착했어요.' };
+      await tick(); await settle();
+
+      assert.match(textOf(messages), /다른 답변이 도착했어요/);
+      assert.equal(byClass(messages, 'ab-input')[0], field);
+      assert.equal(field.value, '작성 중인 메모');
+      assert.ok(document.activeElement === target, `초점이 ${document.activeElement === document.body ? 'body' : '다른 요소'}로 옮겨졌다`);
+      assert.deepEqual([field.selectionStart, field.selectionEnd], [2, 2]);
+      assert.deepEqual(focusCalls.map(options => options?.preventScroll), target === field ? [true] : []);
+    });
+  }
 });
 
 test('원이 블록 조작의 확정 거절(400)은 알리고 블록을 풀어 새 request_id로 다시 누르게 한다', async () => {
