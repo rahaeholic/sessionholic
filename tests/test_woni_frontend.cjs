@@ -2768,8 +2768,71 @@ test('원이 블록 조작의 확정 거절(400)은 알리고 블록을 풀어 �
   assert.equal(sent.length, 1);
   assert.equal(sent[0].action, 'toggle');
   assert.equal(nodes['woni-notice'].textContent, '처리하지 못했어요. 이미 답한 블록이에요.');
+  assert.equal(box().checked, false);
   assert.equal(box().disabled, false);  // 풀렸다: 다시 누를 수 있다
   refuse = false; toggle(); await settle();
   assert.equal(sent.length, 2);
   assert.notEqual(sent[1].request_id, sent[0].request_id);
+});
+
+test('원이 할 일 조작이 거절되면 마지막으로 확인한 블록을 되살린다', async (t) => {
+  for (const scenario of ['이전 대화의 성공 응답', '보내는 도중의 조회', '성공 응답보다 새로운 조회', '조회에서 잠시 빠진 대화']) {
+    await t.test(scenario, async () => {
+      const tasks = { id: 'wb1', type: 'tasks', v: 1, fallback: '합성 할 일',
+        items: [{ id: 'a', title: '할 일 A', done: false }, { id: 'b', title: '할 일 B', done: false }] };
+      const done = { ...tasks, items: [{ ...tasks.items[0], done: true }, tasks.items[1]] };
+      const oldChat = { id: 'fixture-ask', seq: 1, text: '정리해 줘', status: 'complete', finishedAt: 20,
+        answer: '합성 할 일', body: '정리했어요.', blocks: [tasks] };
+      const archived = scenario === '이전 대화의 성공 응답';
+      const leavesList = scenario === '조회에서 잠시 빠진 대화';
+      const newChat = { id: 'fixture-new', seq: 2, text: '다른 질문', status: 'complete', finishedAt: 30, answer: '다른 답변' };
+      const observed = { ...done, items: [{ ...done.items[0], title: '갱신된 할 일 A' }, done.items[1]] };
+      const refreshedChat = { ...oldChat, blocks: [observed] };
+      let chats = archived ? [newChat] : [oldChat];
+      let rejectAction;
+      const call = async (url, options) => {
+        if (url.includes('availability')) return { enabled: true };
+        if (url.startsWith('/api/woni/chats?')) return { chats: [oldChat], hasMore: false };
+        if (url === '/api/woni/action') {
+          if (options.body.values.item === 'a') return { ok: true, block: done };
+          return new Promise((_, reject) => { rejectAction = reject; });
+        }
+        return { chats, chatsHasMore: archived, activity: {} };
+      };
+      const { nodes, app, tick } = fixture(call);
+      await app.check(call); nodes['woni-open'].click(); await settle();
+      const messages = nodes['woni-messages'];
+      if (archived) { buttonOf(messages, '이전 대화 더 보기').click(); await settle(); }
+      const checks = () => walk(messages, node => node.type === 'checkbox');
+      const toggle = index => {
+        const node = checks()[index]; node.checked = !node.checked; node.listeners.change();
+      };
+      assert.deepEqual(checks().map(node => node.checked), [false, false]);
+      if (archived || scenario === '성공 응답보다 새로운 조회') {
+        toggle(0); await settle();
+        assert.deepEqual(checks().map(node => node.checked), [true, false]);
+      }
+
+      toggle(1); await settle();
+      assert.ok(checks().every(node => node.disabled));
+      if (!archived && !leavesList) {
+        chats = [refreshedChat];
+        await tick(); await settle();
+        assert.deepEqual(checks().map(node => node.checked), [true, false]);
+        assert.ok(checks().every(node => node.disabled));
+      }
+      if (leavesList) {
+        chats = []; await tick(); await settle();
+        assert.equal(checks().length, 0);
+      }
+
+      rejectAction(Object.assign(new Error('변경할 수 없어요.'), { status: 400 }));
+      await settle();
+      if (leavesList) { chats = [oldChat]; await tick(); await settle(); }
+      assert.equal(nodes['woni-notice'].textContent, '처리하지 못했어요. 변경할 수 없어요.');
+      assert.deepEqual(checks().map(node => node.checked), [!leavesList, false]);
+      assert.ok(checks().every(node => !node.disabled));
+      if (!archived && !leavesList) assert.match(textOf(messages), /갱신된 할 일 A/);
+    });
+  }
 });
