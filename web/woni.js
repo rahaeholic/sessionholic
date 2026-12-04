@@ -1886,7 +1886,11 @@
       for (const [key, act] of blockActs) {
         if (!key.startsWith(`${chat.id}:`)) continue;
         const id = act.body.block_id;
-        if (act.phase === "done" && JSON.stringify(AgentBlocks.find(chat.blocks, id)) !== act.pressed) { blockActs.delete(key); continue; }
+        const done = act.phase === "done" ? act : act.previousDone;
+        if (done && JSON.stringify(AgentBlocks.find(chat.blocks, id)) !== done.pressed) {
+          if (act.phase === "done") { blockActs.delete(key); continue; }
+          delete act.previousDone;
+        }
         if (act.phase === "done") AgentBlocks.update(entry.box, act.block); else AgentBlocks.lock(entry.box, id);
       }
     }
@@ -1905,11 +1909,20 @@
   async function blockAction(chatId, event, retryKey = null) {
     const key = retryKey || `${chatId}:${event.blockId}`, blockId = key.slice(chatId.length + 1);
     const chat = loadedChats().find((item) => item.id === chatId);
-    // 보내지 못했거나 거절됐을 때: 잠금을 풀되 입력하던 값은 남긴다. 할 일 체크는 서버 상태와 어긋나지 않게 원래대로 다시 그린다.
-    const release = () => {
-      const box = blockNodes.get(chatId)?.box, original = AgentBlocks.find(chat?.blocks, blockId);
-      if (!box) return;
-      if (original?.type === "tasks") AgentBlocks.update(box, original); else AgentBlocks.unlock(box, blockId);
+    // 잠금을 풀되 입력은 남긴다. 할 일은 더 새 조회가 오기 전까지만 직전 성공 응답을 유지한다.
+    const release = (act = null) => {
+      const entry = blockNodes.get(chatId);
+      const source = loadedChats().find((item) => item.id === chatId) || entry;
+      const latest = AgentBlocks.find(source?.blocks, blockId);
+      let done = act?.previousDone;
+      if (done && source && JSON.stringify(latest) !== done.pressed) done = null;
+      if (act) {
+        if (done) blockActs.set(key, done);
+        else blockActs.delete(key);
+      }
+      if (!entry) return;
+      const block = done?.block ?? latest;
+      if (block?.type === "tasks") AgentBlocks.update(entry.box, block); else AgentBlocks.unlock(entry.box, blockId);
     };
     if (retryKey && blockActs.get(key)?.phase !== "uncertain") return;
     if (!api || !chat || blockActs.get(key)?.phase === "sending") { if (!blockActs.has(key)) release(); return; }
@@ -1920,6 +1933,7 @@
     const act = prior?.phase === "uncertain" ? prior : { pressed: JSON.stringify(AgentBlocks.find(chat.blocks, event.blockId)),
       body: { request_id: crypto.randomUUID(), chat_id: chatId, block_id: event.blockId, action: event.action,
         ...(event.values && Object.keys(event.values).length ? { values: event.values } : {}) } };
+    if (prior?.phase === "done" && prior.block?.type === "tasks") act.previousDone = prior;
     const current = authEpoch;
     act.phase = "sending"; blockActs.set(key, act); redraw();
     try {
@@ -1928,16 +1942,17 @@
       if (typeof result?.ok !== "boolean") { act.phase = "uncertain"; return; }  // 본문 유실 등: 확정이 아니다
       if (result.block && typeof result.block === "object") {
         act.phase = "done"; act.block = result.block;
+        delete act.previousDone;
         const box = blockNodes.get(chatId)?.box;
         if (box) AgentBlocks.update(box, result.block);
-      } else { blockActs.delete(key); release(); }
+      } else release(act);
       if (!result.ok) notify("처리되지 않았어요. 블록 상태를 확인해 주세요.");
     } catch (error) {
       if (current !== authEpoch) return;
       // 확정 거절(400·404 등, 원이 쓰기와 같은 기준: 408·409·429·보안 갱신은 아니다)은 알리고 버튼을 되살린다. 그 밖은 결과 불명.
       const code = Number(error?.status);
       if (!error?.unauthorized && code >= 400 && code < 500 && ![408, 409, 429].includes(code) && error?.code !== "csrf_expired") {
-        blockActs.delete(key); release(); notify(`처리하지 못했어요. ${error?.message || ""}`.trim());
+        release(act); notify(`처리하지 못했어요. ${error?.message || ""}`.trim());
       } else act.phase = "uncertain";
     } finally {
       if (current === authEpoch) { redraw(); refresh(); }
