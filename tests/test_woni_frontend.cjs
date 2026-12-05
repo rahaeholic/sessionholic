@@ -2836,3 +2836,49 @@ test('원이 할 일 조작이 거절되면 마지막으로 확인한 블록을 
     });
   }
 });
+
+test('원이 대화가 잠시 본문만 내려와도 거절된 할 일 체크를 되돌린다', async (t) => {
+  for (const previousSuccess of [false, true]) {
+    await t.test(previousSuccess ? '직전 성공은 유지' : '첫 체크는 미완료로 복원', async () => {
+      const tasks = { id: 'wb1', type: 'tasks', v: 1, fallback: '합성 할 일',
+        items: [{ id: 'a', title: '할 일 A', done: false }, { id: 'b', title: '할 일 B', done: false }] };
+      const textChat = { id: 'fixture-ask', text: '정리해 줘', status: 'complete', finishedAt: 20, answer: '합성 할 일' };
+      const blockChat = { ...textChat, body: '정리했어요.', blocks: [tasks] };
+      let chat = blockChat, rejectAction;
+      const call = async (url, options) => {
+        if (url.includes('availability')) return { enabled: true };
+        if (url === '/api/woni/action') {
+          if (options.body.values.item === 'a') {
+            return { ok: true, block: { ...tasks, items: [{ ...tasks.items[0], done: true }, tasks.items[1]] } };
+          }
+          return new Promise((_, reject) => { rejectAction = reject; });
+        }
+        return { chats: [chat], activity: {} };
+      };
+      const { nodes, app, tick } = fixture(call);
+      await app.check(call); nodes['woni-open'].click(); await settle();
+      const messages = nodes['woni-messages'];
+      const checks = () => walk(messages, node => node.type === 'checkbox');
+      const toggle = index => {
+        const node = checks()[index]; node.checked = !node.checked; node.listeners.change();
+      };
+      if (previousSuccess) { toggle(0); await settle(); }
+      toggle(1); await settle();
+      assert.deepEqual(checks().map(node => node.checked), [previousSuccess, true]);
+      assert.ok(checks().every(node => node.disabled));
+
+      chat = textChat;
+      await tick(); await settle();
+      assert.match(textOf(messages), /합성 할 일/);
+      assert.equal(checks().length, 0);
+      rejectAction(Object.assign(new Error('변경할 수 없어요.'), { status: 400 }));
+      await settle();
+      assert.equal(nodes['woni-notice'].textContent, '처리하지 못했어요. 변경할 수 없어요.');
+
+      chat = blockChat;
+      await tick(); await settle();
+      assert.deepEqual(checks().map(node => node.checked), [previousSuccess, false]);
+      assert.ok(checks().every(node => !node.disabled));
+    });
+  }
+});

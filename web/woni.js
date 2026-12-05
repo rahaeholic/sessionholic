@@ -1912,7 +1912,8 @@
     // 잠금을 풀되 입력은 남긴다. 할 일은 더 새 조회가 오기 전까지만 직전 성공 응답을 유지한다.
     const release = (act = null) => {
       const entry = blockNodes.get(chatId);
-      const source = loadedChats().find((item) => item.id === chatId) || entry;
+      const latestChat = loadedChats().find((item) => item.id === chatId);
+      const source = hasBlocks(latestChat) ? latestChat : entry;
       const latest = AgentBlocks.find(source?.blocks, blockId);
       let done = act?.previousDone;
       if (done && source && JSON.stringify(latest) !== done.pressed) done = null;
