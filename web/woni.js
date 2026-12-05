@@ -1910,9 +1910,11 @@
     const key = retryKey || `${chatId}:${event.blockId}`, blockId = key.slice(chatId.length + 1);
     const chat = loadedChats().find((item) => item.id === chatId);
     // 잠금을 풀되 입력은 남긴다. 할 일은 더 새 조회가 오기 전까지만 직전 성공 응답을 유지한다.
-    const release = (act = null) => {
+    const release = (act = null, accepted = false) => {
       const entry = blockNodes.get(chatId);
-      const source = loadedChats().find((item) => item.id === chatId) || entry;
+      const latestChat = loadedChats().find((item) => item.id === chatId);
+      // 본문만 내려온 동안 접수된 조작은 잠금만 풀고 체크 표시를 둔다.
+      const source = latestChat && (accepted || hasBlocks(latestChat)) ? latestChat : entry;
       const latest = AgentBlocks.find(source?.blocks, blockId);
       let done = act?.previousDone;
       if (done && source && JSON.stringify(latest) !== done.pressed) done = null;
@@ -1945,7 +1947,7 @@
         delete act.previousDone;
         const box = blockNodes.get(chatId)?.box;
         if (box) AgentBlocks.update(box, result.block);
-      } else release(act);
+      } else release(act, result.ok);
       if (!result.ok) notify("처리되지 않았어요. 블록 상태를 확인해 주세요.");
     } catch (error) {
       if (current !== authEpoch) return;
