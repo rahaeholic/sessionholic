@@ -2882,3 +2882,54 @@ test('원이 대화가 잠시 본문만 내려와도 거절된 할 일 체크를
     });
   }
 });
+
+test('원이 할 일 응답에 블록이 없으면 조회와 접수 여부에 따라 체크를 표시한다', async (t) => {
+  const scenarios = [
+    { name: '본문만 조회 중 중복 접수된 체크 유지', bodyOnly: true, ok: true, duplicate: true, wasDone: false, expected: true },
+    { name: '본문만 조회 중 접수된 체크 해제 유지', bodyOnly: true, ok: true, duplicate: false, wasDone: true, expected: false },
+    { name: '블록 조회 중에는 접수 응답 뒤 조회값 표시', bodyOnly: false, ok: true, duplicate: true, wasDone: false, expected: false },
+    { name: '본문만 조회 중 거절된 체크 복원', bodyOnly: true, ok: false, duplicate: false, wasDone: false, expected: false },
+  ];
+  for (const { name, bodyOnly, ok, duplicate, wasDone, expected } of scenarios) {
+    await t.test(name, async () => {
+      const item = { id: 'a', title: '할 일 A', done: wasDone };
+      const tasks = { id: 'wb1', type: 'tasks', v: 1, fallback: '합성 할 일', items: [item] };
+      const textChat = { id: 'fixture-ask', text: '정리해 줘', status: 'complete', finishedAt: 20, answer: '합성 할 일' };
+      const blockChat = { ...textChat, body: '정리했어요.', blocks: [tasks] };
+      let chat = blockChat, respond;
+      const call = async (url, options) => {
+        if (url.includes('availability')) return { enabled: true };
+        if (url === '/api/woni/action') {
+          assert.equal(options.body.values.done, !wasDone);
+          return new Promise(resolve => { respond = resolve; });
+        }
+        return { chats: [chat], activity: {} };
+      };
+      const { nodes, app, tick } = fixture(call);
+      await app.check(call); nodes['woni-open'].click(); await settle();
+      const messages = nodes['woni-messages'];
+      const box = () => walk(messages, node => node.type === 'checkbox')[0];
+      const checkbox = box(); checkbox.checked = !wasDone; checkbox.listeners.change();
+      await settle();
+      assert.equal(box().disabled, true);
+
+      if (bodyOnly) {
+        chat = textChat;
+        await tick(); await settle();
+        assert.equal(box(), undefined);
+      }
+      respond({ ok, duplicate, state: 'queued' });
+      await settle();
+      chat = blockChat;
+      await tick(); await settle();
+      assert.equal(box().checked, expected);
+      assert.equal(box().disabled, false);
+
+      const updated = { ...item, title: '갱신된 할 일 A', done: ok ? !wasDone : wasDone };
+      chat = { ...blockChat, blocks: [{ ...tasks, items: [updated] }] };
+      await tick(); await settle();
+      assert.match(textOf(messages), /갱신된 할 일 A/);
+      assert.equal(box().checked, updated.done);
+    });
+  }
+});
