@@ -19386,3 +19386,110 @@ test('a split reload uses the board and a sibling draft stops navigation', async
   assert.equal(reloads, 0, 'input that started during refresh is protected');
   assert.equal(c.state.hardReloadBusy, false);
 });
+
+// The question card as the common choice block (agent-blocks.js loaded beside the board).
+const agentBlocksSource = fs.readFileSync(path.join(__dirname, "../web/agent-blocks.js"), "utf8");
+function blockPromptFixture(prompt, messages = []) {
+  const requests = [];
+  const c = client(async (url, opts) => {
+    requests.push([url, JSON.parse(opts.body)]);
+    return { ok: true, status: 200, json: async () => (url === '/api/chat/prompt' ? { status: 'answered', prompt: null } : { messages: [] }) };
+  }, noChatTimers);
+  vm.runInContext(agentBlocksSource, c.context);
+  const { s, entry } = selectChat(c, { agent: 'claude', home: null, id: 'claude-session' });
+  c.drawDetail(s);
+  entry.data = { ...entry.data, prompt, phase: 'needs_input', messages };
+  c.renderPrompt(s, entry.data);
+  return { c, s, entry, requests, card: () => c.get('chat-prompt') };
+}
+const ASK_RECORD = { status: 'open', questions: [
+  { header: '색', question: '무슨 색?', multiSelect: false, options: [{ label: '빨강', description: '따뜻함' }, { label: '파랑', description: '차가움' }] },
+  { header: '과일', question: '어떤 과일들?', multiSelect: true, options: [
+    { label: '사과와 배를 섞은 아주 긴 이름의 과일 바구니를 새로 만들기', description: '이틀 걸림' },
+    { label: '배', description: '시원함' }, { label: '귤', description: '새콤함' }] }] };
+
+test('a menu on the board terminal is drawn as a choice block and sends the picked number on the second tap', async () => {
+  const prompt = { agent: 'claude', fingerprint: 'f'.repeat(64), current: 1, multi: false, terminalId: 'a'.repeat(32),
+    question: 'Do you want to proceed?', options: [{ number: 1, label: 'Yes', detail: '' }, { number: 2, label: 'No', detail: '' }] };
+  const f = blockPromptFixture(prompt);
+  assert.match(textOf(f.card()), /Claude가 답을 기다려요/);
+  assert.equal(findClass(f.card(), 'chat-prompt-option').length, 0, 'the old option buttons are not drawn');
+  const options = findClass(f.card(), 'ab-option');
+  assert.deepEqual(options.map((node) => textOf(node).trim()), ['Yes', 'No']);
+  const submit = findClass(f.card(), 'ab-primary')[0];
+  assert.equal(submit.disabled, true, 'nothing picked yet');
+  options[1].events.click();
+  assert.equal(f.requests.length, 0, 'picking alone sends nothing');
+  assert.equal(submit.disabled, false);
+  submit.events.click();
+  await new Promise((resolve) => setImmediate(resolve));
+  const [url, body] = f.requests[0];
+  assert.equal(url, '/api/chat/prompt');
+  assert.deepEqual({ action: body.action, fingerprint: body.fingerprint, number: body.number, numbers: body.numbers },
+    { action: 'answer', fingerprint: prompt.fingerprint, number: 2, numbers: undefined });
+});
+
+test('an AskUserQuestion menu takes its header, whole labels and descriptions from the transcript record', async () => {
+  const prompt = { agent: 'claude', fingerprint: 'e'.repeat(64), current: 1, multi: true, layout: 'ask', submit: true, onSubmit: false,
+    terminalId: 'a'.repeat(32), question: '←  ☒ 색  ☐ 과일  ✔ Submit  →\n\n어떤 과일들?', options: [
+      { number: 1, label: '사과와 배를 섞은 아주 긴 이름의 과일 바구니를 새로', detail: '만들기\n이틀 걸림', checked: false, extra: false },
+      { number: 2, label: '배', detail: '시원함', checked: true, extra: false },
+      { number: 3, label: '귤', detail: '새콤함', checked: false, extra: false },
+      { number: 4, label: 'Type something', detail: '', checked: false, extra: true },
+      { number: 5, label: 'Chat about this', detail: '', extra: true }] };
+  const messages = [{ role: 'tool', text: '질문 · 무슨 색?', toolKind: 'question', ask: ASK_RECORD }];
+  const f = blockPromptFixture(prompt, messages);
+  const text = textOf(f.card());
+  assert.match(text, /질문 2\/2 · 과일/);
+  assert.match(text, /어떤 과일들\?/);
+  assert.match(text, /직접 입력해 답하려면 터미널/);
+  assert.doesNotMatch(text, /Chat about this|Type something|☒/, 'extra rows and the raw tab line stay in the terminal');
+  const options = findClass(f.card(), 'ab-option');
+  assert.equal(options.length, 3);
+  assert.match(textOf(options[0]), /바구니를 새로 만들기/);
+  assert.match(textOf(options[0]), /이틀 걸림/);
+  assert.equal(options[1].attributes['aria-pressed'], 'true', 'a mark already set in the terminal starts picked');
+  options[0].events.click();
+  findClass(f.card(), 'ab-primary')[0].events.click();
+  await new Promise((resolve) => setImmediate(resolve));
+  const body = f.requests[0][1];
+  assert.deepEqual({ numbers: body.numbers, number: body.number }, { numbers: [1, 2], number: 3 });
+  assert.equal(JSON.stringify(f.entry.promptRequest.numbers), '[1,2]');
+  // Without a matching record (another question) the screen's own text is shown.
+  const other = blockPromptFixture(prompt, [{ role: 'tool', text: '', ask: { ...ASK_RECORD, status: 'answered' } }]);
+  assert.match(textOf(other.card()), /☒ 색/);
+  assert.equal(findClass(other.card(), 'ab-option').length, 3);
+});
+
+test('menus the web cannot drive show a disabled choice block, and the transcript question shows what was chosen', () => {
+  const prompt = { agent: 'claude', fingerprint: 'd'.repeat(64), current: null, multi: true, terminalId: 'a'.repeat(32),
+    question: '고르세요', options: [{ number: 1, label: '[ ] 하나', detail: '' }, { number: 2, label: '[ ] 둘', detail: '' }] };
+  const f = blockPromptFixture(prompt);
+  assert.ok(findClass(f.card(), 'ab-option').every((node) => node.disabled));
+  assert.match(textOf(f.card()), /터미널에서 선택/);
+  assert.equal(f.card().chooseNumber, null);
+  const answered = { status: 'answered', questions: [{ ...ASK_RECORD.questions[0], answer: '파랑' },
+    { ...ASK_RECORD.questions[1], answer: '배, 귤' }] };
+  const blocks = vm.runInContext('askChoiceBlocks', f.c.context)(answered);
+  assert.equal(JSON.stringify(blocks.map((block) => [block.status, block.selected, block.multiple === true])),
+    JSON.stringify([['answered', ['1'], false], ['answered', ['1', '2'], true]]));
+  const typed = vm.runInContext('askChoiceBlocks', f.c.context)({ status: 'answered', questions: [{ ...ASK_RECORD.questions[0], answer: '초록' }] });
+  assert.equal(JSON.stringify([typed[0].selected, typed[0].options.at(-1).label]), JSON.stringify([['typed'], '초록']));
+  const declined = vm.runInContext('askChoiceBlocks', f.c.context)({ ...ASK_RECORD, status: 'declined' });
+  assert.ok(declined.every((block) => block.status === 'expired'));
+});
+
+test('a choice block whose cursor was unknown becomes answerable once a later read sees the cursor', () => {
+  const prompt = { agent: 'claude', fingerprint: 'b'.repeat(64), current: null, multi: true, layout: 'ask', submit: true, onSubmit: false,
+    terminalId: 'a'.repeat(32), question: '고르세요', options: [{ number: 1, label: '하나', detail: '', checked: false, extra: false },
+      { number: 2, label: 'Type something', detail: '', checked: false, extra: true }, { number: 3, label: 'Chat about this', detail: '', extra: true }] };
+  const f = blockPromptFixture(prompt);
+  assert.ok(findClass(f.card(), 'ab-option').every((node) => node.disabled));
+  f.entry.data = { ...f.entry.data, prompt: { ...prompt, current: 3 } };
+  f.c.renderPrompt(f.s, f.entry.data);
+  assert.ok(findClass(f.card(), 'ab-option').every((node) => node.disabled), 'on "Chat about this" keys cannot be counted');
+  f.entry.data = { ...f.entry.data, prompt: { ...prompt, current: 1 } };
+  f.c.renderPrompt(f.s, f.entry.data);
+  assert.ok(findClass(f.card(), 'ab-option').every((node) => !node.disabled));
+  assert.equal(typeof f.card().chooseNumber, 'function');
+});

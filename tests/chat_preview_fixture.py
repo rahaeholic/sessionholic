@@ -7,6 +7,7 @@ as a production server.
 """
 import argparse
 import base64
+import json
 import os
 from pathlib import Path
 import secrets
@@ -69,6 +70,88 @@ finally:
     termios.tcsetattr(fd, termios.TCSADRAIN, saved)
 '''
 
+
+# --ask-demo: Claude Code's AskUserQuestion drawn as it is (two questions, the second multiSelect),
+# answered with the same keys: arrows, Enter on an option (a mark for multiSelect), its Submit row,
+# then "Review your answers". The transcript holds the matching question record (ASK_RECORD).
+ASK_RECORD = {'status': 'open', 'questions': [
+    {'header': '배포', 'question': '오늘 배포는 어떻게 할까요?', 'multiSelect': False, 'options': [
+        {'label': '지금 바로 배포', 'description': '진행 중인 세션이 잠깐 끊길 수 있음'},
+        {'label': '밤 11시에 배포', 'description': '사용이 적은 시간'}]},
+    {'header': '확인', 'question': '배포 뒤 무엇을 확인할까요?', 'multiSelect': True, 'options': [
+        {'label': '휴대폰 화면에서 질문 카드가 뜨고 눌러서 답이 가는지 확인', 'description': '실제 세션 대신 시험 세션으로'},
+        {'label': '테스트 전체', 'description': '약 5분'},
+        {'label': '되돌리기 절차', 'description': '백업 폴더 확인'}]}]}
+ASK_DEMO = r"""
+import json, os, sys, termios, time, tty
+record = json.loads(sys.argv[1])
+fd = sys.stdin.fileno(); saved = termios.tcgetattr(fd)
+questions = record['questions']
+answers = [None] * len(questions)
+step, cursor, marks = 0, 0, set()
+
+def draw():
+    rows = ['\x1b[2J\x1b[H', '─' * 50]
+    tabs = '  '.join(('☒ ' if answers[i] is not None or (i == step and marks) else '☐ ') + q['header'] for i, q in enumerate(questions))
+    rows += ['←  ' + tabs + '  ✔ Submit  →', '']
+    if step == len(questions):
+        rows += ['Review your answers', '']
+        for q, a in zip(questions, answers):
+            rows += [' ● ' + q['question'], '   → ' + a]
+        rows += ['', ('❯ ' if cursor == 0 else '  ') + '1. Submit answers', ('❯ ' if cursor == 1 else '  ') + '2. Cancel']
+    else:
+        q = questions[step]; multi = q['multiSelect']
+        rows += [q['question'], '']
+        labels = [o['label'] for o in q['options']] + ['Type something' if multi else 'Type something.']
+        for i, label in enumerate(labels):
+            box = ('[✔] ' if i in marks else '[ ] ') if multi else ''
+            rows.append(('❯ ' if cursor == i else '  ') + '%d. %s%s' % (i + 1, box, label))
+            if i < len(q['options']):
+                rows.append(('       ' if multi else '     ') + q['options'][i]['description'])
+        if multi:
+            rows.append(('❯ ' if cursor == len(labels) else '  ') + '   Submit')
+        rows += ['─' * 50, '  %d. Chat about this' % (len(labels) + 1), '', 'Enter to select · ↑/↓ to navigate · Esc to cancel']
+    sys.stdout.write('\n'.join(rows)); sys.stdout.flush()
+
+def last():
+    if step == len(questions):
+        return 1
+    q = questions[step]
+    return len(q['options']) + (1 if q['multiSelect'] else 0)
+
+try:
+    tty.setcbreak(fd); draw(); pending = b''
+    while True:
+        data = os.read(fd, 64)
+        if not data:
+            break
+        pending += data
+        while pending:
+            if pending[:3] in (b'\x1b[A', b'\x1bOA'):
+                cursor, pending = max(cursor - 1, 0), pending[3:]
+            elif pending[:3] in (b'\x1b[B', b'\x1bOB'):
+                cursor, pending = min(cursor + 1, last()), pending[3:]
+            elif pending[:1] in (b'\r', b'\n'):
+                pending = pending[1:]
+                if step == len(questions):
+                    sys.stdout.write('\x1b[2J\x1b[H 답을 보냈습니다: ' + ' / '.join(answers) + '\n\n> '); sys.stdout.flush()
+                    time.sleep(3600)
+                q = questions[step]
+                if not q['multiSelect']:
+                    if cursor < len(q['options']):
+                        answers[step] = q['options'][cursor]['label']; step, cursor = step + 1, 0
+                elif cursor == last():
+                    answers[step] = ', '.join(q['options'][i]['label'] for i in sorted(marks)); step, cursor, marks = step + 1, 0, set()
+                elif cursor < len(q['options']):
+                    marks ^= {cursor}
+            elif pending[:1] == b'\x1b' and len(pending) < 3:
+                break
+            else:
+                pending = pending[1:]
+        draw()
+finally:
+    termios.tcsetattr(fd, termios.TCSADRAIN, saved)
+"""
 
 def working_turn(now):
     """A long running turn: a question, runs of tool records and a progress note."""
@@ -243,6 +326,9 @@ def main(argv=None):
     parser.add_argument('--tailscale-user-file', type=Path)
     parser.add_argument('--menu-demo', action='store_true',
                         help='보드 터미널을 방향키·Enter로 답하는 번호 메뉴로 실행하고 Claude 백그라운드 세션을 추가')
+    parser.add_argument('--ask-demo', action='store_true',
+                        help='보드 터미널을 Claude Code의 AskUserQuestion 화면(질문 2개, 둘째는 여러 개 고르기)으로 실행하고 '
+                             '같은 질문 기록이 있는 Claude 백그라운드 세션을 추가')
     parser.add_argument('--live-tools', type=float, metavar='SECONDS',
                         help='작업 중인 세션에 이 간격(초)마다 도구 실행 기록을 하나씩 추가')
     parser.add_argument('--claude-paste-demo', action='store_true',
@@ -271,7 +357,7 @@ def main(argv=None):
         ('codex', '.codex-isolated', '진행 중인 작업 · 실행 중 입력 검증', 'working', 'interactive'),
         ('claude', '.claude', 'Claude · 터미널 입력과 첨부 경로 검증', 'needs_input', 'interactive'),
     ]
-    if args.menu_demo:
+    if args.menu_demo or args.ask_demo:
         # No board terminal until "질문 불러오기" attaches it (promptOpenable).
         sessions.append(('claude', '.claude', 'Claude 백그라운드 · 질문 응답 검증', 'needs_input', 'background'))
     if args.claude_paste_demo:
@@ -285,6 +371,18 @@ def main(argv=None):
                      'account': '검증 계정', 'project': '메시지 검증', 'updatedAt': now - index,
                      'snippet': '모델·SSH 호출 없는 검증용 세션입니다.'})
     fake = FakeNative(rows)
+    if args.ask_demo:
+        # Earlier questions: one answered (a choice and several picks), one declined; then the open one.
+        answered = {'status': 'answered', 'questions': [
+            {**ASK_RECORD['questions'][0], 'answer': '밤 11시에 배포'},
+            {**ASK_RECORD['questions'][1], 'answer': '테스트 전체, 되돌리기 절차'}]}
+        fake.messages[rows[-1]['id']] += [
+            {'role': 'tool', 'text': '질문 · 오늘 배포는 어떻게 할까요?', 'ts': None, 'toolKind': 'question', 'ask': answered},
+            {'role': 'assistant', 'text': '밤 11시에 배포하고 테스트 전체와 되돌리기 절차를 확인하겠습니다.', 'ts': None},
+            {'role': 'tool', 'text': '질문 · 오늘 배포는 어떻게 할까요?', 'ts': None, 'toolKind': 'question',
+             'ask': {**ASK_RECORD, 'status': 'declined'}},
+            {'role': 'user', 'text': '[Request interrupted by user for tool use]', 'ts': None},
+            {'role': 'tool', 'text': '질문 · 오늘 배포는 어떻게 할까요?', 'ts': None, 'toolKind': 'question', 'ask': ASK_RECORD}]
     if args.live_tools:
         threading.Thread(target=fake.add_tool_records, args=(max(args.live_tools, 1.0),), daemon=True).start()
     hosts = [{'name': 'local', 'label': '입력 검증용', 'local': True}]
@@ -326,8 +424,9 @@ def main(argv=None):
             return result
         manager.paste = recorded_paste
     echo ="import sys\nprint('검증용 실제 PTY · 모델 호출 없음',flush=True)\nfor line in sys.stdin:\n print('받은 입력: '+line.rstrip(),flush=True)\n"
-    program = MENU_DEMO if args.menu_demo else echo
-    launch.build_launch = lambda *a, **kw: {'argv': [sys.executable, '-u', '-c', program], 'cwd': str(directory), 'env': {'PATH': os.environ['PATH'], 'LANG': 'en_US.UTF-8'}}
+    program = ASK_DEMO if args.ask_demo else MENU_DEMO if args.menu_demo else echo
+    extra = [json.dumps(ASK_RECORD, ensure_ascii=False)] if args.ask_demo else []
+    launch.build_launch = lambda *a, **kw: {'argv': [sys.executable, '-u', '-c', program, *extra], 'cwd': str(directory), 'env': {'PATH': os.environ['PATH'], 'LANG': 'en_US.UTF-8'}}
     httpd = server.make_server('127.0.0.1', args.port, board, token, terminals=manager, workflow=flow,
                               state_dir=directory, tailscale_user=tailscale_user)
     print(f'메시지 검증용 보드: http://127.0.0.1:{httpd.server_address[1]}/ · 상태 경로: {directory}', flush=True)

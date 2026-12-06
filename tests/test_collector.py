@@ -608,6 +608,43 @@ class MessageTest(unittest.TestCase):
                                ("tool", "TodoWrite", "other")])
         self.assertNotIn("continued", json.dumps(collector.claude_messages(entries)))
 
+    def test_claude_ask_user_question_is_a_question_record_closed_by_its_result(self):
+        def ask(tool_id, questions):
+            return {"type": "assistant", "timestamp": 300, "message": {"content": [
+                {"type": "tool_use", "id": tool_id, "name": "AskUserQuestion", "input": {"questions": questions}}]}}
+        def result(tool_id, answers=None, error=False):
+            entry = {"type": "user", "timestamp": 301, "message": {"content": [
+                {"type": "tool_result", "tool_use_id": tool_id, "content": "합성 결과", **({"is_error": True} if error else {})}]}}
+            if answers is not None:
+                entry["toolUseResult"] = {"questions": [], "answers": answers, "annotations": {}}
+            return entry
+        color = {"header": "색", "question": "무슨 색?", "multiSelect": False,
+                 "options": [{"label": "빨강", "description": "따뜻함"}, {"label": "파랑", "description": "차가움"}]}
+        fruit = {"header": "과일", "question": "어떤 과일들?", "multiSelect": True,
+                 "options": [{"label": "사과"}, {"label": "배", "description": "시원함"}]}
+        rows = collector.claude_messages([ask("toolu_a", [color, fruit])])
+        self.assertEqual([(m["role"], m["text"], m["toolKind"]) for m in rows], [("tool", "질문 · 무슨 색?", "question")])
+        self.assertEqual(rows[0]["ask"], {"status": "open", "questions": [
+            {"header": "색", "question": "무슨 색?", "multiSelect": False,
+             "options": [{"label": "빨강", "description": "따뜻함"}, {"label": "파랑", "description": "차가움"}]},
+            {"header": "과일", "question": "어떤 과일들?", "multiSelect": True,
+             "options": [{"label": "사과", "description": ""}, {"label": "배", "description": "시원함"}]}]})
+        # A result line without the structured answers (seen first), then the one with them.
+        rows = collector.claude_messages([ask("toolu_a", [color, fruit]), result("toolu_a"),
+                                          result("toolu_a", {"무슨 색?": "파랑", "어떤 과일들?": "사과, 배"})])
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["ask"]["status"], "answered")
+        self.assertEqual([q.get("answer") for q in rows[0]["ask"]["questions"]], ["파랑", "사과, 배"])
+        declined = collector.claude_messages([ask("toolu_b", [color]), result("toolu_b", error=True)])
+        self.assertEqual(declined[0]["ask"]["status"], "declined")
+        # Another tool's result, or a malformed question, leaves the plain tool row.
+        self.assertEqual(collector.claude_messages([ask("toolu_c", [color]), result("toolu_x", {})])[0]["ask"]["status"], "open")
+        for bad in ([], [{"question": "질문", "options": []}], [{"question": "", "options": [{"label": "a"}]}], "x", [color] * 5):
+            with self.subTest(bad=bad):
+                row = collector.claude_messages([ask("toolu_d", bad)])[0]
+                self.assertEqual((row["text"], row["toolKind"]), ("AskUserQuestion", "question"))
+                self.assertNotIn("ask", row)
+
     def test_claude_prompt_time_skips_tool_results_and_harness_lines(self):
         entries = [
             {"type": "user", "timestamp": 100, "message": {"content": "첫 질문"}},

@@ -459,10 +459,39 @@ def scrub_payload(value):
     if isinstance(value, list):
         return [scrub_payload(item) for item in value]
     if isinstance(value, dict):
-        # progress: 에이전트 진행 문구(웹 검색어 원문이 들어갈 수 있다).
+        # progress: 에이전트 진행 문구(웹 검색어 원문이 들어갈 수 있다). ask: 대화 기록의 Claude 질문.
         return {key: scrub_text(item) if key in ("text", "title", "snippet", "account", "error", "progress") and isinstance(item, str)
-                else scrub_payload(item) for key, item in value.items()}
+                else scrub_ask(item) if key == "ask" else scrub_payload(item) for key, item in value.items()}
     return value
+
+
+def scrub_ask(ask):
+    """A transcript's AskUserQuestion record (collector.ask_questions) with every text redacted
+    like messages, or None when it is not that shape (an older or foreign host)."""
+    from launch import scrub_text
+    if not isinstance(ask, dict) or ask.get('status') not in ('open', 'answered', 'declined'):
+        return None
+    questions = ask.get('questions')
+    if not isinstance(questions, list) or not 1 <= len(questions) <= 4:
+        return None
+    out = []
+    for question in questions:
+        if (not isinstance(question, dict) or not isinstance(question.get('question'), str)
+                or not isinstance(question.get('options'), list) or not 1 <= len(question['options']) <= 8):
+            return None
+        options = []
+        for option in question['options']:
+            if not isinstance(option, dict) or not isinstance(option.get('label'), str):
+                return None
+            options.append({'label': scrub_text(option['label'][:400]),
+                            'description': scrub_text(str(option.get('description') or '')[:400])})
+        shown = {'header': scrub_text(str(question.get('header') or '')[:400]),
+                 'question': scrub_text(question['question'][:400]),
+                 'multiSelect': question.get('multiSelect') is True, 'options': options}
+        if isinstance(question.get('answer'), str):
+            shown['answer'] = scrub_text(question['answer'][:400])
+        out.append(shown)
+    return {'status': ask['status'], 'questions': out}
 
 
 # A write to a client that already left.

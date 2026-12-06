@@ -447,7 +447,7 @@ CLAUDE_TOOL_KINDS = {
     "Edit": "edit", "MultiEdit": "edit", "Write": "edit", "NotebookEdit": "edit",
     "Read": "read", "NotebookRead": "read",
     "Grep": "search", "Glob": "search", "LS": "search", "WebSearch": "search", "WebFetch": "search",
-    "ToolSearch": "search", "Task": "agent", "Agent": "agent",
+    "ToolSearch": "search", "Task": "agent", "Agent": "agent", "AskUserQuestion": "question",
 }
 CODEX_TOOL_KINDS = {"commandExecution": "command", "fileChange": "edit", "webSearch": "search",
                     "mcpToolCall": "mcp", "dynamicToolCall": "other"}
@@ -458,6 +458,51 @@ def claude_tool_kind(name):
     if name.startswith("mcp__"):
         return "mcp"
     return CLAUDE_TOOL_KINDS.get(name, "other")
+
+
+# Claude Code's AskUserQuestion: 1-4 questions of 2-4 options each. The board keeps a bounded copy
+# so the web can draw it as a choice block; the answer is chosen on the terminal's menu.
+ASK_QUESTIONS, ASK_OPTIONS, ASK_TEXT = 4, 8, 400
+
+
+def ask_questions(args):
+    """AskUserQuestion's questions as [{header, question, multiSelect, options: [{label, description}]}],
+    or None when the input is not that shape."""
+    questions = args.get("questions") if isinstance(args, dict) else None
+    if not isinstance(questions, list) or not 1 <= len(questions) <= ASK_QUESTIONS:
+        return None
+    out = []
+    for item in questions:
+        if not isinstance(item, dict) or not isinstance(item.get("question"), str) or not item["question"].strip():
+            return None
+        options = item.get("options")
+        if not isinstance(options, list) or not 1 <= len(options) <= ASK_OPTIONS:
+            return None
+        shown = []
+        for option in options:
+            if not isinstance(option, dict) or not isinstance(option.get("label"), str) or not option["label"].strip():
+                return None
+            shown.append({"label": option["label"].strip()[:ASK_TEXT],
+                          "description": str(option.get("description") or "").strip()[:ASK_TEXT]})
+        out.append({"header": str(item.get("header") or "").strip()[:ASK_TEXT],
+                    "question": item["question"].strip()[:ASK_TEXT],
+                    "multiSelect": item.get("multiSelect") is True, "options": shown})
+    return out
+
+
+def ask_result(ask, block, entry):
+    """Close an AskUserQuestion row with its tool_result: each question's answer, or declined."""
+    if block.get("is_error"):
+        ask["status"] = "declined"
+        return
+    ask["status"] = "answered"
+    result = entry.get("toolUseResult")
+    answers = result.get("answers") if isinstance(result, dict) else None
+    if isinstance(answers, dict):
+        for question in ask["questions"]:
+            answer = answers.get(question["question"])
+            if isinstance(answer, str):
+                question["answer"] = answer.strip()[:ASK_TEXT]
 
 
 def native_attachments(blocks):
@@ -506,6 +551,7 @@ def claude_rows(entries):
     # Claude Code then records it once more as a plain prompt, which is shown instead.
     queued = []
     dropped = set()
+    asks = {}  # AskUserQuestion rows still waiting for their tool_result, by tool_use id
     for entry in entries:
         kind = entry.get("type")
         content = queued_prompt(entry) if kind == "attachment" else None
@@ -540,8 +586,18 @@ def claude_rows(entries):
                     if shown[0] == "user" and attachment_row is None:
                         attachment_row = out[-1]
             elif block.get("type") == "tool_use":
-                out.append({"role": "tool", "text": tool_summary(block.get("name"), block.get("input")), "ts": ts,
-                            "toolKind": claude_tool_kind(block.get("name"))})
+                questions = ask_questions(block.get("input")) if block.get("name") == "AskUserQuestion" else None
+                if questions:
+                    ask = {"status": "open", "questions": questions}
+                    out.append({"role": "tool", "text": "질문 · " + one_line(questions[0]["question"], 140), "ts": ts,
+                                "toolKind": "question", "ask": ask})
+                    if evidence_id(block.get("id")):
+                        asks[block["id"]] = ask
+                else:
+                    out.append({"role": "tool", "text": tool_summary(block.get("name"), block.get("input")), "ts": ts,
+                                "toolKind": claude_tool_kind(block.get("name"))})
+            elif block.get("type") == "tool_result" and kind == "user" and block.get("tool_use_id") in asks:
+                ask_result(asks[block["tool_use_id"]], block, entry)
         if attached:
             if attachment_row is None:
                 attachment_row = {"role": "user", "text": "[이미지 첨부]" if all(a["kind"] == "image" for a in attached) else "[파일 첨부]", "ts": ts}
