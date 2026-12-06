@@ -309,7 +309,7 @@ class MenuParserTest(unittest.TestCase):
         secret = 'ghp_' + 'a' * 36
         ask = {'status': 'answered', 'questions': [{'header': secret, 'question': '키 ' + secret + '?', 'multiSelect': True,
             'options': [{'label': secret, 'description': secret}], 'answer': secret, 'extra': 'dropped'}], 'more': 1}
-        shown = chat._scrubbed_ask(ask)
+        shown = server.scrub_ask(ask)
         self.assertNotIn(secret, json.dumps(shown))
         self.assertEqual(shown['questions'][0]['options'], [{'label': '[redacted]', 'description': '[redacted]'}])
         self.assertEqual(set(shown), {'status', 'questions'})
@@ -317,7 +317,12 @@ class MenuParserTest(unittest.TestCase):
         for bad in (None, {'status': 'other', 'questions': ask['questions']}, {'status': 'open', 'questions': []},
                     {'status': 'open', 'questions': [{'question': 1, 'options': []}]}):
             with self.subTest(bad=bad):
-                self.assertIsNone(chat._scrubbed_ask(bad))
+                self.assertIsNone(server.scrub_ask(bad))
+        # Every reply that carries transcript rows (state, /api/read) redacts them through scrub_payload.
+        rows = server.scrub_payload({'messages': [{'role': 'tool', 'text': 'x', 'ask': ask},
+                                                  {'role': 'tool', 'text': 'y', 'ask': {'status': 'open', 'questions': 'x'}}]})
+        self.assertEqual(rows['messages'][0]['ask'], shown)
+        self.assertIsNone(rows['messages'][1]['ask'])
 
     def test_answer_lists_and_input_prompts_are_not_menus(self):
         self.assertIsNone(chat.parse_menu(ANSWER_WITH_LIST))
@@ -3719,6 +3724,9 @@ class ChatClaudeTest(unittest.TestCase):
             'fingerprint': chat.parse_menu(ASK_SINGLE)['fingerprint'], 'number': 3, 'numbers': [1, 2]}))
         self.terms.screen = ASK_MULTI
         self.assertIn('여러 개', str(self.refused(1, chat.parse_menu(ASK_MULTI)['fingerprint'], rid='answer-0105')))
+        # The cursor on "Chat about this" (one row below Submit) is not a place keys are counted from.
+        self.terms.screen = ASK_MULTI.replace('❯ 1.', '  1.').replace('  5. Chat', '❯ 5. Chat')
+        self.assertIn('현재 선택 위치', str(self.assertRaisesPrompt(lambda: self.multi([1], rid='answer-0106'))))
         self.assertEqual(len(self.terms.keys), 1)
 
     def assertRaisesPrompt(self, call):

@@ -351,35 +351,6 @@ def choice_mask(numbers):
     return sum(1 << (n - 1) for n in set(numbers))
 
 
-def _scrubbed_ask(ask):
-    """A transcript's AskUserQuestion record (collector.ask_questions) with every text redacted
-    like messages, or None when it is not that shape (an older or foreign host)."""
-    from launch import scrub_text
-    if not isinstance(ask, dict) or ask.get('status') not in ('open', 'answered', 'declined'):
-        return None
-    questions = ask.get('questions')
-    if not isinstance(questions, list) or not 1 <= len(questions) <= 4:
-        return None
-    out = []
-    for question in questions:
-        if (not isinstance(question, dict) or not isinstance(question.get('question'), str)
-                or not isinstance(question.get('options'), list) or not 1 <= len(question['options']) <= 8):
-            return None
-        options = []
-        for option in question['options']:
-            if not isinstance(option, dict) or not isinstance(option.get('label'), str):
-                return None
-            options.append({'label': scrub_text(option['label'][:400]),
-                            'description': scrub_text(str(option.get('description') or '')[:400])})
-        shown = {'header': scrub_text(str(question.get('header') or '')[:400]),
-                 'question': scrub_text(question['question'][:400]),
-                 'multiSelect': question.get('multiSelect') is True, 'options': options}
-        if isinstance(question.get('answer'), str):
-            shown['answer'] = scrub_text(question['answer'][:400])
-        out.append(shown)
-    return {'status': ask['status'], 'questions': out}
-
-
 # Claude Code's AskUserQuestion menu: its options, a free-text "Type something" row, then, below a
 # rule, "Chat about this". A multiSelect question marks each row "[ ]"/"[✔]" and has an unnumbered
 # "Submit" row after the last one. Only this layout lets a rule sit between two options.
@@ -857,10 +828,6 @@ class Chat:
             if windows and claude:
                 message.pop('transcriptAt', None)
                 message.pop('queuedPrompt', None)
-            if 'ask' in message:
-                ask = _scrubbed_ask(message.pop('ask'))
-                if ask:
-                    message['ask'] = ask
             if isinstance(message.get('attachments'), list):
                 from launch import scrub_text
                 message['attachments'] = [{**item, 'name': scrub_text(item['name'])}
@@ -1404,7 +1371,8 @@ class Chat:
         if numbers is not None:
             if menu.get('layout') != 'ask' or not menu['multi'] or not menu.get('submit'):
                 return PROMPT_CHANGED
-            if menu['current'] is None and not menu.get('onSubmit'):
+            # Keys are counted from a marked option or the Submit row; not from "Chat about this".
+            if not menu.get('onSubmit') and 'checked' not in options.get(menu['current'], {}):
                 return '메뉴의 현재 선택 위치를 확인하지 못했습니다. 터미널에서 직접 선택해 주세요.'
             if any(n not in options or 'checked' not in options[n] for n in numbers):
                 return '메뉴에 없는 선택지입니다. 질문을 다시 확인해 주세요.'

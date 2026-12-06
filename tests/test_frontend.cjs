@@ -19478,3 +19478,18 @@ test('menus the web cannot drive show a disabled choice block, and the transcrip
   const declined = vm.runInContext('askChoiceBlocks', f.c.context)({ ...ASK_RECORD, status: 'declined' });
   assert.ok(declined.every((block) => block.status === 'expired'));
 });
+
+test('a choice block whose cursor was unknown becomes answerable once a later read sees the cursor', () => {
+  const prompt = { agent: 'claude', fingerprint: 'b'.repeat(64), current: null, multi: true, layout: 'ask', submit: true, onSubmit: false,
+    terminalId: 'a'.repeat(32), question: '고르세요', options: [{ number: 1, label: '하나', detail: '', checked: false, extra: false },
+      { number: 2, label: 'Type something', detail: '', checked: false, extra: true }, { number: 3, label: 'Chat about this', detail: '', extra: true }] };
+  const f = blockPromptFixture(prompt);
+  assert.ok(findClass(f.card(), 'ab-option').every((node) => node.disabled));
+  f.entry.data = { ...f.entry.data, prompt: { ...prompt, current: 3 } };
+  f.c.renderPrompt(f.s, f.entry.data);
+  assert.ok(findClass(f.card(), 'ab-option').every((node) => node.disabled), 'on "Chat about this" keys cannot be counted');
+  f.entry.data = { ...f.entry.data, prompt: { ...prompt, current: 1 } };
+  f.c.renderPrompt(f.s, f.entry.data);
+  assert.ok(findClass(f.card(), 'ab-option').every((node) => !node.disabled));
+  assert.equal(typeof f.card().chooseNumber, 'function');
+});

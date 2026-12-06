@@ -372,8 +372,17 @@ def main(argv=None):
                      'snippet': '모델·SSH 호출 없는 검증용 세션입니다.'})
     fake = FakeNative(rows)
     if args.ask_demo:
-        fake.messages[rows[-1]['id']].append({'role': 'tool', 'text': '질문 · 오늘 배포는 어떻게 할까요?', 'ts': None,
-                                              'toolKind': 'question', 'ask': ASK_RECORD})
+        # Earlier questions: one answered (a choice and several picks), one declined; then the open one.
+        answered = {'status': 'answered', 'questions': [
+            {**ASK_RECORD['questions'][0], 'answer': '밤 11시에 배포'},
+            {**ASK_RECORD['questions'][1], 'answer': '테스트 전체, 되돌리기 절차'}]}
+        fake.messages[rows[-1]['id']] += [
+            {'role': 'tool', 'text': '질문 · 오늘 배포는 어떻게 할까요?', 'ts': None, 'toolKind': 'question', 'ask': answered},
+            {'role': 'assistant', 'text': '밤 11시에 배포하고 테스트 전체와 되돌리기 절차를 확인하겠습니다.', 'ts': None},
+            {'role': 'tool', 'text': '질문 · 오늘 배포는 어떻게 할까요?', 'ts': None, 'toolKind': 'question',
+             'ask': {**ASK_RECORD, 'status': 'declined'}},
+            {'role': 'user', 'text': '[Request interrupted by user for tool use]', 'ts': None},
+            {'role': 'tool', 'text': '질문 · 오늘 배포는 어떻게 할까요?', 'ts': None, 'toolKind': 'question', 'ask': ASK_RECORD}]
     if args.live_tools:
         threading.Thread(target=fake.add_tool_records, args=(max(args.live_tools, 1.0),), daemon=True).start()
     hosts = [{'name': 'local', 'label': '입력 검증용', 'local': True}]

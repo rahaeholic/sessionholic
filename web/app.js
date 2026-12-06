@@ -4959,7 +4959,7 @@ function renderPrompt(s, data, selected = selectedSession() || null) {
   if (card.dataset.question && card.dataset.question !== question) entry.promptNote = "";
   const blocks = typeof AgentBlocks !== "undefined";
   // A choice block keeps what is picked inside it: a cursor moved in the terminal does not redraw it.
-  const revision = JSON.stringify([question, blocks ? null : prompt?.current, entry.promptChoice?.number, !!entry.promptBusy,
+  const revision = JSON.stringify([question, blocks ? promptAnswerable(prompt) : prompt?.current, entry.promptChoice?.number, !!entry.promptBusy,
     entry.promptNote, receipt?.requestId, receipt?.status, openable, blocks ? promptAsk(prompt, data?.messages) : null]);
   // A question that just appeared (or a different one) must not be missed:
   // the bars come back. Re-renders of the same question leave them alone.
@@ -5107,12 +5107,19 @@ function promptAsk(prompt, messages) {
     options: shown.map((option, at) => ({ number: option.number, label: question.options[at].label,
       detail: question.options[at].description || "" })) };
 }
+// Whether the server can drive this menu from its cursor: one option of a single choice, or for a
+// multiSelect question a marked option or its Submit row (chat._answer_refusal).
+function promptAnswerable(prompt) {
+  if (!prompt) return false;
+  if (prompt.multi !== true) return Number.isInteger(prompt.current);
+  return prompt.layout === "ask" && prompt.submit === true && (prompt.onSubmit === true ||
+    prompt.options.some((option) => option.number === prompt.current && typeof option.checked === "boolean"));
+}
 const choiceMask = (numbers) => numbers.reduce((mask, number) => mask + 2 ** (number - 1), 0);
 function promptBlockNodes(s, entry, card, prompt, receipt, sameRequest, messages) {
   const ask = promptAsk(prompt, messages);
   const multi = prompt.multi === true;
-  const answerable = multi ? prompt.layout === "ask" && prompt.submit === true &&
-    (Number.isInteger(prompt.current) || prompt.onSubmit === true) : Number.isInteger(prompt.current);
+  const answerable = promptAnswerable(prompt);
   const options = ask ? ask.options : prompt.options.filter((option) => !option.extra)
     .map((option) => ({ number: option.number, label: option.label, detail: option.detail || "" }));
   const nodes = [];
@@ -11662,7 +11669,7 @@ function renderMessages(s, messages, error = "", fresh = false, options = {}) {
     // agent: it ends with a message of the user's (one sent from here and not
     // refused or ended included), with tool records, or nothing has been read yet.
     const lastRole = (entry.outbox || []).some(outboxAwaitsAgent) ? "user" : rows.at(-1)?.role;
-    working = !historyNotice && phaseWorking && (!lastRole || lastRole === "user" || lastRole === "tool");
+    working = !historyNotice && phaseWorking && (!lastRole || lastRole === "user" || lastRole === "tool" || lastRole === "ask");
     // Only an exact start (Codex's running turn) is counted; Claude's newest
     // prompt time is an approximation and shows no time.
     list.workingSince = live && live.workingSinceApprox !== true ? live.workingSince ?? null : null;
