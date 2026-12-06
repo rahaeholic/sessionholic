@@ -4957,8 +4957,10 @@ function renderPrompt(s, data, selected = selectedSession() || null) {
   }
   const question = prompt ? prompt.fingerprint : "open";
   if (card.dataset.question && card.dataset.question !== question) entry.promptNote = "";
-  const revision = JSON.stringify([question, prompt?.current, entry.promptChoice?.number, !!entry.promptBusy, entry.promptNote,
-    receipt?.requestId, receipt?.status, openable]);
+  const blocks = typeof AgentBlocks !== "undefined";
+  // A choice block keeps what is picked inside it: a cursor moved in the terminal does not redraw it.
+  const revision = JSON.stringify([question, blocks ? null : prompt?.current, entry.promptChoice?.number, !!entry.promptBusy,
+    entry.promptNote, receipt?.requestId, receipt?.status, openable, blocks ? promptAsk(prompt, data?.messages) : null]);
   // A question that just appeared (or a different one) must not be missed:
   // the bars come back. Re-renders of the same question leave them alone.
   const appeared = card.hidden || card.dataset.question !== question;
@@ -4987,6 +4989,11 @@ function renderPrompt(s, data, selected = selectedSession() || null) {
     }
     // Why the last "질문 불러오기" did not work.
     if (entry.promptNote) nodes.push(el("p", "chat-prompt-note", entry.promptNote));
+    card.replaceChildren(...nodes);
+    return;
+  }
+  if (blocks) {
+    nodes.push(...promptBlockNodes(s, entry, card, prompt, receipt, sameRequest, data?.messages));
     card.replaceChildren(...nodes);
     return;
   }
@@ -5080,6 +5087,75 @@ function renderPrompt(s, data, selected = selectedSession() || null) {
   card.replaceChildren(...nodes);
   if (focusNumber != null) items.get(focusNumber)?.focus?.({ preventScroll: true });
 }
+// The terminal's menu as the common choice block (agent-blocks.js), sent with the same keys and
+// receipt as before. An AskUserQuestion menu takes its header, labels and descriptions from the
+// transcript's question record when the screen shows that very question (a narrow screen wraps
+// long labels); its "Type something" and "Chat about this" rows stay in the terminal.
+function promptAsk(prompt, messages) {
+  if (prompt?.layout !== "ask" || !Array.isArray(messages)) return null;
+  const record = [...messages].reverse().find((message) => message?.ask)?.ask;
+  if (record?.status !== "open" || !Array.isArray(record.questions)) return null;
+  const squash = (text) => String(text || "").replace(/\s+/g, "");
+  const shown = prompt.options.filter((option) => !option.extra);
+  const screen = squash(prompt.question);
+  const index = record.questions.findIndex((question) => screen.endsWith(squash(question.question))
+    && question.options.length === shown.length && !!question.multiSelect === !!prompt.multi
+    && shown.every((option, at) => squash(question.options[at].label).startsWith(squash(option.label))));
+  if (index < 0) return null;
+  const question = record.questions[index];
+  return { index, total: record.questions.length, header: question.header || "", question: question.question,
+    options: shown.map((option, at) => ({ number: option.number, label: question.options[at].label,
+      detail: question.options[at].description || "" })) };
+}
+const choiceMask = (numbers) => numbers.reduce((mask, number) => mask + 2 ** (number - 1), 0);
+function promptBlockNodes(s, entry, card, prompt, receipt, sameRequest, messages) {
+  const ask = promptAsk(prompt, messages);
+  const multi = prompt.multi === true;
+  const answerable = multi ? prompt.layout === "ask" && prompt.submit === true &&
+    (Number.isInteger(prompt.current) || prompt.onSubmit === true) : Number.isInteger(prompt.current);
+  const options = ask ? ask.options : prompt.options.filter((option) => !option.extra)
+    .map((option) => ({ number: option.number, label: option.label, detail: option.detail || "" }));
+  const nodes = [];
+  if (!ask && prompt.question) nodes.push(el("pre", "chat-prompt-question", prompt.question));
+  const title = ask ? [ask.total > 1 ? `질문 ${ask.index + 1}/${ask.total}` : "", ask.header].filter(Boolean).join(" · ") : "";
+  const firstLine = String(prompt.question || "").split("\n").filter((line) => line.trim()).at(-1) || "선택지";
+  const block = { v: 1, type: "choice", id: `prompt-${prompt.fingerprint.slice(0, 16)}`, status: "open",
+    title: title || "질문", question: ask ? ask.question : firstLine.trim(), fallback: ask ? ask.question : firstLine.trim(),
+    options: options.map((option) => ({ id: String(option.number), label: option.label,
+      ...(option.detail ? { effect: option.detail } : {}) })),
+    selected: multi ? prompt.options.filter((option) => option.checked === true && !option.extra).map((option) => String(option.number)) : [],
+    ...(multi ? { multiple: true, min: 1 } : {}), submit_label: multi ? "고른 항목 보내기" : "보내기",
+    ...(ask ? {} : { x_plain: true }) };
+  const disabled = !answerable || !!entry.promptBusy || sameRequest || networkOffline();
+  const box = AgentBlocks.render([block], { disabled, onAction: ({ values }) => {
+    const numbers = (values?.selected || []).map(Number).filter((number) => options.some((option) => option.number === number));
+    if (!numbers.length || entry.promptBusy || card.dataset.question !== prompt.fingerprint) return;
+    haptic("select");
+    promptAction(s, multi ? { action: "answer", fingerprint: prompt.fingerprint, number: choiceMask(numbers), numbers }
+      : { action: "answer", fingerprint: prompt.fingerprint, number: numbers[0] });
+  } });
+  box.className += " chat-prompt-block";
+  nodes.push(box);
+  // A hardware keyboard's 1–9 (promptKeydown) picks the option as a tap would; sending stays a second step.
+  card.chooseNumber = answerable && !sameRequest ? (number) => {
+    const at = options.findIndex((option) => option.number === number);
+    const node = at < 0 || entry.promptBusy ? null : box.querySelectorAll?.(".ab-option")?.[at];
+    if (!node || node.disabled) return false;
+    node.click();
+    return true;
+  } : null;
+  if (!answerable) nodes.push(el("p", "chat-prompt-note", "현재 선택 위치를 확인하지 못했습니다. 터미널에서 선택해 주세요."));
+  else if (prompt.options.some((option) => option.extra)) nodes.push(el("p", "chat-prompt-note", "직접 입력해 답하려면 터미널을 여세요."));
+  if (entry.promptBusy) nodes.push(el("p", "chat-prompt-note", "보내는 중…"));
+  if (sameRequest) {
+    const status = button(receipt.status === "answered" ? "선택 전달됨" : "전달 상태 확인", "primary",
+      () => promptAction(s, { action: "status" }));
+    status.disabled = receipt.status === "answered" || !!entry.promptBusy || networkOffline();
+    nodes.push(status);
+  }
+  if (entry.promptNote) nodes.push(el("p", "chat-prompt-note", entry.promptNote));
+  return nodes;
+}
 async function promptAction(s, body) {
   const entry = chatEntry(s);
   if (entry.promptBusy || !currentChat(entry) || networkOffline()) return;
@@ -5091,13 +5167,15 @@ async function promptAction(s, body) {
   if (action === "status" && !entry.promptRequest) return;
   if (action === "answer") {
     if (!/^[a-f0-9]{64}$/.test(body.fingerprint || "") || !Number.isInteger(body.number)) return;
-    entry.promptRequest = { requestId: requestId(), fingerprint: body.fingerprint, number: body.number, status: "unconfirmed" };
+    entry.promptRequest = { requestId: requestId(), fingerprint: body.fingerprint, number: body.number, status: "unconfirmed",
+      ...(Array.isArray(body.numbers) ? { numbers: body.numbers } : {}) };
     // Keep only the selector and receipt ID, never the question or terminal text.
     persistChatDraft(entry);
   }
   const descriptor = entry.promptRequest;
   const payload = action === "open" ? { action, requestId: requestId() }
-    : { action, requestId: descriptor.requestId, fingerprint: descriptor.fingerprint, number: descriptor.number };
+    : { action, requestId: descriptor.requestId, fingerprint: descriptor.fingerprint, number: descriptor.number,
+      ...(descriptor.numbers ? { numbers: descriptor.numbers } : {}) };
   entry.promptBusy = true;
   entry.promptNote = "";
   // A state read begun before the answer still shows the question: it is not
@@ -10722,7 +10800,7 @@ function openNativeChat(terminal) {
 // record opens once more to its full text. Groups and records are reused
 // across reads, so what is open stays open while a turn adds records.
 const TOOL_KIND_LABELS = { command: "명령", edit: "파일 수정", read: "파일 읽기", search: "검색",
-  mcp: "MCP", agent: "에이전트", other: "기타" };
+  mcp: "MCP", agent: "에이전트", question: "질문", other: "기타" };
 const CLAUDE_TOOL_KINDS = { Bash: "command", BashOutput: "command", KillShell: "command", KillBash: "command",
   Edit: "edit", MultiEdit: "edit", Write: "edit", NotebookEdit: "edit", Read: "read", NotebookRead: "read",
   Grep: "search", Glob: "search", LS: "search", WebSearch: "search", WebFetch: "search", ToolSearch: "search",
@@ -10748,6 +10826,34 @@ function toolItemNode(message) {
   node.setAttribute("aria-expanded", "false");
   node.append(el("span", "tool-item-text", String(message.text || "")));
   return node;
+}
+// Claude's AskUserQuestion in the transcript: its own row (never folded into tool records), drawn
+// as closed choice blocks with what was chosen. While it waits, the question card answers it.
+function askChoiceBlocks(ask) {
+  return ask.questions.map((question, index) => {
+    const options = question.options.map((option, at) => ({ id: String(at), label: option.label,
+      ...(option.description ? { effect: option.description } : {}) }));
+    const picked = ask.status === "answered" && typeof question.answer === "string" ? question.answer : "";
+    const parts = picked ? picked.split(", ") : [];
+    let selected = options.filter((option) => parts.includes(option.label)).map((option) => option.id);
+    if (picked && !selected.length) { options.push({ id: "typed", label: picked }); selected = ["typed"]; }
+    return { v: 1, type: "choice", id: `ask-${index}`, title: question.header || "질문", question: question.question,
+      options, selected, status: ask.status === "answered" ? "answered" : "expired",
+      ...(question.multiSelect ? { multiple: true } : {}), fallback: question.question };
+  });
+}
+function askRecordItem(key, message) {
+  const ask = message.ask;
+  const row = el("article", "msg tool ask-record");
+  if (ask.status === "open" || typeof AgentBlocks === "undefined") {
+    const box = el("div", "ask-record-open");
+    box.append(el("strong", null, ask.status === "open" ? "답을 기다리는 질문" : "질문"));
+    for (const question of ask.questions) box.append(el("p", null, question.question));
+    row.append(box);
+  } else row.append(AgentBlocks.render(askChoiceBlocks(ask), { disabled: true, onAction() {} }));
+  const item = { key, message, row, role: "ask", truncated: false };
+  row.messageItem = item;
+  return item;
 }
 function toolGroupTitle(items) {
   return `도구 실행 ${items.length}개`;
@@ -11432,7 +11538,8 @@ function renderMessages(s, messages, error = "", fresh = false, options = {}) {
   const firstBotPrompt = sessionCategoryOf(s) === "bot" && !conversationOlderOmitted(s, entry);
   const keys = messages.map((message, index) => JSON.stringify([message.role, message.text, message.ts || null,
     attachmentMetadata(message.attachments), message.truncated === true, message.bodyHash || null,
-    message.model || null, message.effort || null, firstBotPrompt && index === 0 && message.role === "user"]));
+    message.model || null, message.effort || null, firstBotPrompt && index === 0 && message.role === "user",
+    message.ask ? JSON.stringify(message.ask) : null]));
   // The server's window drops whole rows at its start (a question or answer
   // with the rows after it, any number at once): the rows on
   // screen are first lined up with the new ones where they overlap most, so
@@ -11459,6 +11566,7 @@ function renderMessages(s, messages, error = "", fresh = false, options = {}) {
     const role = ["user", "assistant", "tool", "system"].includes(message.role) ? message.role : "system";
     const delivered = role === "user" && ["agent", "bot"].includes(sessionCategoryOf(s));
     // A tool record is one line of its group (toolGroupNode), not a row of its own.
+    if (role === "tool" && message.ask) return askRecordItem(key, message);
     if (role === "tool") return { key, message, row: toolItemNode(message), role, truncated: false, kind: toolKindOf(message) };
     const row = el("article", `msg ${role}`);
     if (role !== "system") {

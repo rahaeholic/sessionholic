@@ -84,6 +84,8 @@ PROMPT_KEY_LIMIT = 40
 PROMPT_CHANGED = '질문이 바뀌었거나 웹에서 고를 수 없는 메뉴입니다. 다시 확인해 주세요.'
 PROMPT_NO_TERMINAL = ('이 세션에는 보드가 연결한 터미널이 없어 질문에 답할 수 없습니다. '
                       '실행 중인 터미널에서 직접 선택해 주세요.')
+PROMPT_UNMARKED = ('고른 항목 표시를 화면에서 확인하지 못해 제출하지 않았습니다. '
+                   '같은 선택을 다시 보내지 않으니 터미널에서 표시를 확인하고 제출해 주세요.')
 PROMPT_BUSY = '다른 입력을 전달하고 있습니다. 잠시 뒤 다시 시도해 주세요.'
 TERMINAL_STATE = '보드 터미널 상태를 확인하지 못했습니다. 잠시 뒤 다시 시도해 주세요.'
 # Conversation state reads are shared with clients for this many seconds. While the agent works
@@ -341,13 +343,104 @@ def _indent(line):
     return len(line) - len(line.lstrip())
 
 
+PROMPT_MULTI_LIMIT = 20
+
+
+def choice_mask(numbers):
+    """Option numbers 1..20 as one integer (bit n-1 for option n)."""
+    return sum(1 << (n - 1) for n in set(numbers))
+
+
+def _scrubbed_ask(ask):
+    """A transcript's AskUserQuestion record (collector.ask_questions) with every text redacted
+    like messages, or None when it is not that shape (an older or foreign host)."""
+    from launch import scrub_text
+    if not isinstance(ask, dict) or ask.get('status') not in ('open', 'answered', 'declined'):
+        return None
+    questions = ask.get('questions')
+    if not isinstance(questions, list) or not 1 <= len(questions) <= 4:
+        return None
+    out = []
+    for question in questions:
+        if (not isinstance(question, dict) or not isinstance(question.get('question'), str)
+                or not isinstance(question.get('options'), list) or not 1 <= len(question['options']) <= 8):
+            return None
+        options = []
+        for option in question['options']:
+            if not isinstance(option, dict) or not isinstance(option.get('label'), str):
+                return None
+            options.append({'label': scrub_text(option['label'][:400]),
+                            'description': scrub_text(str(option.get('description') or '')[:400])})
+        shown = {'header': scrub_text(str(question.get('header') or '')[:400]),
+                 'question': scrub_text(question['question'][:400]),
+                 'multiSelect': question.get('multiSelect') is True, 'options': options}
+        if isinstance(question.get('answer'), str):
+            shown['answer'] = scrub_text(question['answer'][:400])
+        out.append(shown)
+    return {'status': ask['status'], 'questions': out}
+
+
+# Claude Code's AskUserQuestion menu: its options, a free-text "Type something" row, then, below a
+# rule, "Chat about this". A multiSelect question marks each row "[ ]"/"[✔]" and has an unnumbered
+# "Submit" row after the last one. Only this layout lets a rule sit between two options.
+ASK_TYPE = re.compile(r'^(?:\[[ xX✓✔]\]\s+)?Type something\.?$')
+ASK_CHAT = 'Chat about this'
+ASK_SUBMIT = re.compile(r'^\s*([❯›▸▶>])?\s*Submit\s*$')
+ASK_CHECK = re.compile(r'^\[([ xX✓✔])\]\s+')
+ASK_TAB_MARK = re.compile('[☐☒]')
+ASK_EXTRA = re.compile(r'^(?:Type something\.?|Chat about this)$')
+
+
+def _ask_lines(lines):
+    """(lines, layout): an AskUserQuestion menu's rule and Submit row blanked out so the general
+    parser reads one menu, with whether a Submit row was there and holds the cursor; (lines, None)
+    for any other screen."""
+    last = next((index for index in range(len(lines) - 1, -1, -1) if lines[index]), None)
+    if last is None:
+        return lines, None
+    chat = next((index for index in range(last, max(last - MENU_TAIL, 0) - 1, -1)
+                 if lines[index] and MENU_OPTION.match(lines[index])), None)
+    if chat is None:
+        # Its "Review your answers" step, drawn shorter than the question before it, leaves
+        # blank rows below "2. Cancel" on a tall screen: they are read as one.
+        texts = [index for index in range(last, -1, -1) if lines[index]][:MENU_TAIL]
+        cancel = next((index for index in texts if MENU_OPTION.match(lines[index])), None)
+        above = next((index for index in range((cancel or 0) - 1, -1, -1) if lines[index]), None)
+        if (cancel is not None and above is not None and MENU_OPTION.match(lines[cancel]).group(4).strip() == 'Cancel'
+                and MENU_OPTION.match(lines[above] or '')
+                and MENU_OPTION.match(lines[above]).group(4).strip() == 'Submit answers'):
+            return lines[:cancel + 1] + [''] + [line for line in lines[cancel + 1:] if line != ''], None
+        return lines, None
+    if MENU_OPTION.match(lines[chat]).group(4).strip() != ASK_CHAT:
+        return lines, None
+    rule = chat - 1
+    while rule >= 0 and lines[rule] == '':
+        rule -= 1
+    if rule < 0 or lines[rule] is not None:
+        return lines, None
+    typed = next((index for index in range(rule - 1, max(rule - 4, 0) - 1, -1)
+                  if lines[index] and MENU_OPTION.match(lines[index])), None)
+    if typed is None or not ASK_TYPE.match(MENU_OPTION.match(lines[typed]).group(4).strip()):
+        return lines, None
+    lines = list(lines)
+    lines[rule] = ''
+    submit = cursor = False
+    for index in range(typed + 1, rule):
+        match = ASK_SUBMIT.match(lines[index] or '')
+        if match:
+            submit, cursor = True, bool(match.group(1))
+            lines[index] = ''
+    return lines, {'submit': submit, 'cursor': cursor}
+
+
 def parse_menu(screen):
     """The numbered selection menu at the bottom of a TUI screen, or None.
 
     Only a block that ends the screen counts, so numbered lists in an answer above
-    the input line are not menus. The fingerprint leaves out the cursor position.
+    the input line are not menus. The fingerprint leaves out the cursor position
+    (and an AskUserQuestion menu's check marks, which the answer itself changes).
     """
-    lines = _screen_lines(screen)
+    lines, ask = _ask_lines(_screen_lines(screen))
     last = next((index for index in range(len(lines) - 1, -1, -1) if lines[index]), None)
     if last is None:
         return None
@@ -427,13 +520,27 @@ def parse_menu(screen):
         rows.append(line[margin:])
         previous = number
     question = '\n'.join(rows)
+    multi = any(o['label'].startswith(MULTI_MARKS) for o in options)
+    if ask:
+        if ask['cursor']:
+            cursors.append(None)  # the cursor is on the Submit row, not an option
+        for option in options:
+            check = ASK_CHECK.match(option['label'])
+            if check:
+                option['label'] = option['label'][check.end():]
+                option['checked'] = check.group(1) != ' '
+            option['extra'] = bool(ASK_EXTRA.match(option['label']))
+    # The tab line's "☐ 과일" turns "☒ 과일" once an option of that question is marked.
+    hashed = ASK_TAB_MARK.sub('☐', question) if ask else question
     fingerprint = hashlib.sha256(json.dumps(
-        [question, [[o['number'], o['label'], o['detail']] for o in options]],
+        [hashed, [[o['number'], o['label'], o['detail']] for o in options]],
         ensure_ascii=False).encode()).hexdigest()
-    return {'question': question, 'options': options,
+    menu = {'question': question, 'options': options,
             'current': cursors[0] if len(cursors) == 1 else None,
-            'multi': any(o['label'].startswith(MULTI_MARKS) for o in options),
-            'fingerprint': fingerprint}
+            'multi': multi, 'fingerprint': fingerprint}
+    if ask:
+        menu.update(layout='ask', submit=ask['submit'], onSubmit=ask['cursor'] and not cursors[:-1])
+    return menu
 
 
 class Chat:
@@ -750,6 +857,10 @@ class Chat:
             if windows and claude:
                 message.pop('transcriptAt', None)
                 message.pop('queuedPrompt', None)
+            if 'ask' in message:
+                ask = _scrubbed_ask(message.pop('ask'))
+                if ask:
+                    message['ask'] = ask
             if isinstance(message.get('attachments'), list):
                 from launch import scrub_text
                 message['attachments'] = [{**item, 'name': scrub_text(item['name'])}
@@ -1239,7 +1350,16 @@ class Chat:
             raise ValueError('선택지 번호가 올바르지 않습니다.')
         if number <= 0:
             raise PromptRejected('메뉴에 없는 선택지입니다. 질문을 다시 확인해 주세요.')
-        return self._answer_prompt(source, request_id, fingerprint, number)
+        numbers = data.get('numbers')
+        if numbers is not None:
+            # A multiSelect question: the chosen option numbers, and as `number` their bit mask
+            # (the receipt's one integer, so a retry with other choices is a different request).
+            if (not isinstance(numbers, list) or not 1 <= len(numbers) <= PROMPT_MULTI_LIMIT
+                    or any(isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= PROMPT_MULTI_LIMIT for n in numbers)
+                    or len(set(numbers)) != len(numbers) or number != choice_mask(numbers)):
+                raise ValueError('선택지 번호가 올바르지 않습니다.')
+            numbers = sorted(numbers)
+        return self._answer_prompt(source, request_id, fingerprint, number, numbers)
 
     def _claude_lock_for(self, source):
         """The input lock of one conversation, made on first use. A listed row (agent id and
@@ -1274,20 +1394,55 @@ class Chat:
         return {'prompt': self._screen_prompt(terminal, source)}
 
     @staticmethod
-    def _answer_refusal(menu, fingerprint, number):
+    def _answer_refusal(menu, fingerprint, number, numbers=None):
         if menu is None or menu['fingerprint'] != fingerprint:
             return PROMPT_CHANGED
+        options = {option['number']: option for option in menu['options']}
+        chosen = numbers if numbers is not None else [number]
+        if menu.get('layout') == 'ask' and any(options.get(n, {}).get('extra') for n in chosen):
+            return '직접 입력이나 대화로 답하기는 터미널에서 선택해 주세요.'
+        if numbers is not None:
+            if menu.get('layout') != 'ask' or not menu['multi'] or not menu.get('submit'):
+                return PROMPT_CHANGED
+            if menu['current'] is None and not menu.get('onSubmit'):
+                return '메뉴의 현재 선택 위치를 확인하지 못했습니다. 터미널에서 직접 선택해 주세요.'
+            if any(n not in options or 'checked' not in options[n] for n in numbers):
+                return '메뉴에 없는 선택지입니다. 질문을 다시 확인해 주세요.'
+            return None
         if menu['multi']:
             return '여러 개를 고르는 메뉴는 웹에서 답할 수 없습니다. 터미널에서 직접 선택해 주세요.'
         if menu['current'] is None:
             return '메뉴의 현재 선택 위치를 확인하지 못했습니다. 터미널에서 직접 선택해 주세요.'
-        if (all(option['number'] != number for option in menu['options'])
+        if (number not in options
                 or abs(number - menu['current']) >= PROMPT_KEY_LIMIT):
             return '메뉴에 없는 선택지입니다. 질문을 다시 확인해 주세요.'
         return None
 
-    def _answer_prompt(self, source, request_id, fingerprint, number):
-        """Move the menu cursor and press Enter, at most once per request id."""
+    @staticmethod
+    def _multi_keys(menu, numbers):
+        """An AskUserQuestion multiSelect menu: Enter on each option whose mark must change (the
+        cursor stays on it), then down to the Submit row below the last marked option."""
+        def move(start, end):
+            return ['Down'] * (end - start) if end > start else ['Up'] * (start - end)
+        marked = [option for option in menu['options'] if 'checked' in option]
+        submit = max(option['number'] for option in marked) + 1
+        position = submit if menu.get('onSubmit') else menu['current']
+        keys = []
+        for option in marked:
+            if option['checked'] != (option['number'] in numbers):
+                keys += move(position, option['number']) + ['Enter']
+                position = option['number']
+        return keys + move(position, submit)
+
+    @staticmethod
+    def _marked_as(menu, fingerprint, numbers):
+        """The same multiSelect menu with exactly `numbers` marked and the cursor on Submit."""
+        return (menu is not None and menu['fingerprint'] == fingerprint and menu.get('onSubmit') is True
+                and sorted(o['number'] for o in menu['options'] if o.get('checked')) == numbers)
+
+    def _answer_prompt(self, source, request_id, fingerprint, number, numbers=None):
+        """Move the menu cursor and press Enter, at most once per request id. A multiSelect
+        question's marks are set first and seen on screen before its Submit row is pressed."""
         def saved():
             receipt = self._prompt_receipt_call('lookup', source, request_id, fingerprint, number)
             if receipt['status'] == 'not_found':
@@ -1312,17 +1467,24 @@ class Chat:
             except (RuntimeError, ValueError, KeyError, OSError):
                 raise PromptRejected('터미널 화면을 확인하지 못해 선택을 보내지 않았습니다. 다시 시도해 주세요.',
                                      code='terminal_unavailable') from None
-            reason = self._answer_refusal(menu, fingerprint, number)
+            reason = self._answer_refusal(menu, fingerprint, number, numbers)
+            if reason is None and numbers is not None and len(self._multi_keys(menu, numbers)) + 1 > PROMPT_KEY_LIMIT:
+                reason = '메뉴에 없는 선택지입니다. 질문을 다시 확인해 주세요.'
             if reason:
                 raise PromptRejected(reason)
             reservation = self._prompt_receipt_call('reserve', source, request_id, fingerprint, number, terminal)
             if not reservation['reserved']:
                 return self._prompt_receipt_view(reservation)
-            current = menu['current']
-            keys = ['Down'] * (number - current) if number > current else ['Up'] * (current - number)
+            if numbers is None:
+                current = menu['current']
+                keys = (['Down'] * (number - current) if number > current else ['Up'] * (current - number)) + ['Enter']
+            else:
+                keys = self._multi_keys(menu, numbers)
+            unmarked = False
             from terminal import InputNotSent
             try:
-                self.workflow.terminals.send_keys(terminal['id'], keys + ['Enter'])
+                if keys:
+                    self.workflow.terminals.send_keys(terminal['id'], keys)
                 sent = True
             except InputNotSent as exc:
                 self._prompt_receipt_call('cancel_not_sent', source, request_id, fingerprint, number, terminal)
@@ -1330,6 +1492,18 @@ class Chat:
                 raise PromptRejected(str(exc), code=code) from None
             except (RuntimeError, OSError, ValueError, KeyError):
                 sent = False  # the keys may or may not have arrived; never press them again
+            if sent and numbers is not None:
+                # Submit only once the screen shows exactly these marks; otherwise leave it to the terminal.
+                try:
+                    if keys:
+                        time.sleep(PROMPT_SETTLE)
+                    marked = self._marked_as(parse_menu(self._capture_terminal(terminal)), fingerprint, numbers)
+                    if marked:
+                        self.workflow.terminals.send_keys(terminal['id'], ['Enter'])
+                    sent = marked
+                    unmarked = not marked
+                except (RuntimeError, OSError, ValueError, KeyError):
+                    sent = False
             after = None
             if sent:
                 time.sleep(PROMPT_SETTLE)
@@ -1340,7 +1514,7 @@ class Chat:
             answered = sent and (after is None or after['fingerprint'] != fingerprint)
             result = {'requestId': request_id, 'number': number,
                       'status': 'answered' if answered else 'unconfirmed',
-                      'reason': None if answered else
+                      'reason': None if answered else PROMPT_UNMARKED if unmarked else
                       '선택이 반영됐는지 화면에서 확인하지 못했습니다. 같은 선택을 다시 보내지 않으니 터미널을 확인해 주세요.',
                       'prompt': self._present(after, terminal, source) if after else None}
             from prompt_receipts import PromptReceiptError

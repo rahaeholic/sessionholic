@@ -79,6 +79,80 @@ CLAUDE_QUESTION = """\
 
 Enter to select · Tab/Arrow keys to navigate · Esc to cancel
 """
+# Claude Code's AskUserQuestion as drawn (synthetic text): two questions, a rule above "Chat about this".
+ASK_SINGLE = """\
+────────────────────────────────────────────────────────────
+←  ☐ 색  ☐ 과일  ✔ Submit  →
+
+무슨 색?
+
+❯ 1. 빨강
+     따뜻함
+  2. 파랑
+     차가움
+  3. Type something.
+────────────────────────────────────────────────────────────
+  4. Chat about this
+
+Enter to select · Tab/Arrow keys to navigate · Esc to cancel
+─────────────────────── 합성 세션 제목 ─
+"""
+# Its multiSelect question on a narrow screen: a long label wraps, Submit is an unnumbered row.
+ASK_MULTI = """\
+────────────────────────────────────────────────────────────
+←  ☒ 색  ☐ 과일  ✔ Submit  →
+
+어떤 과일들?
+
+❯ 1. [ ] 사과와 배를 섞은 아주 긴 이름의 과일 바구니를 새로
+         만들기
+         이틀 걸림
+  2. [ ] 배
+         시원함
+  3. [ ] 귤
+         새콤함
+  4. [ ] Type something
+     Submit
+────────────────────────────────────────────────────────────
+  5. Chat about this
+
+Enter to select · ↑/↓ to navigate · Esc to cancel
+─────────────────────── 합성 세션 제목 ─
+"""
+
+
+def ask_marked(screen, checked, on_submit=True):
+    """ASK_MULTI with these options marked and the cursor on Submit (or kept on option 1)."""
+    for number in checked:
+        screen = screen.replace('%d. [ ]' % number, '%d. [✔]' % number)
+    if checked:
+        screen = screen.replace('☐ 과일', '☒ 과일')  # as Claude Code draws the tab once one is marked
+    if on_submit:
+        screen = screen.replace('❯ 1.', '  1.').replace('     Submit', '❯    Submit')
+    return screen
+
+
+# Its last step, drawn shorter than the question before it on a tall screen.
+ASK_REVIEW = """\
+────────────────────────────────────────────────────────────
+←  ☒ 색  ☒ 과일  ✔ Submit  →
+
+Review your answers
+
+ ● 무슨 색?
+   → 파랑
+
+❯ 1. Submit answers
+  2. Cancel
+
+
+
+
+
+
+
+─────────────────────── 합성 세션 제목 ─
+"""
 CODEX_APPROVAL = """\
 • Ran ls
   └ build
@@ -200,6 +274,50 @@ class MenuParserTest(unittest.TestCase):
                 self.assertTrue(chat.parse_menu(screen)['multi'])
         # The "☐ 방식" header above the options is not an option label.
         self.assertFalse(chat.parse_menu(CLAUDE_QUESTION)['multi'])
+
+    def test_ask_user_question_menu_reads_across_its_rule_and_leaves_extra_rows_out(self):
+        menu = chat.parse_menu(ASK_SINGLE)
+        self.assertEqual(menu['question'], '←  ☐ 색  ☐ 과일  ✔ Submit  →\n\n무슨 색?')
+        self.assertEqual(self.options(menu), [(1, '빨강', '따뜻함'), (2, '파랑', '차가움'),
+                                              (3, 'Type something.', ''), (4, 'Chat about this', '')])
+        self.assertEqual([o['extra'] for o in menu['options']], [False, False, True, True])
+        self.assertEqual((menu['current'], menu['multi'], menu['layout'], menu['submit'], menu['onSubmit']),
+                         (1, False, 'ask', False, False))
+        # Elsewhere a rule still ends a menu.
+        self.assertIsNone(chat.parse_menu(ASK_SINGLE.replace('Chat about this', 'Something else')))
+        self.assertIsNone(chat.parse_menu(ASK_SINGLE.replace('Type something.', 'Other')))
+
+    def test_ask_user_question_multi_select_marks_and_submit_row(self):
+        menu = chat.parse_menu(ASK_MULTI)
+        self.assertEqual(self.options(menu)[:3], [(1, '사과와 배를 섞은 아주 긴 이름의 과일 바구니를 새로', '만들기\n이틀 걸림'),
+                                                  (2, '배', '시원함'), (3, '귤', '새콤함')])
+        self.assertEqual([o.get('checked') for o in menu['options']], [False, False, False, False, None])
+        self.assertEqual((menu['current'], menu['multi'], menu['submit'], menu['onSubmit']), (1, True, True, False))
+        marked = chat.parse_menu(ask_marked(ASK_MULTI, [1, 3]))
+        self.assertEqual([o.get('checked') for o in marked['options']], [True, False, True, False, None])
+        self.assertEqual((marked['current'], marked['onSubmit']), (None, True))
+        # Marks and the cursor are not part of the question: the fingerprint stays while answering.
+        self.assertEqual(marked['fingerprint'], menu['fingerprint'])
+
+    def test_ask_user_question_review_step_reads_past_blank_rows(self):
+        menu = chat.parse_menu(ASK_REVIEW)
+        self.assertEqual(self.options(menu), [(1, 'Submit answers', ''), (2, 'Cancel', '')])
+        self.assertEqual(menu['current'], 1)
+        self.assertNotIn('layout', menu)
+
+    def test_question_records_are_redacted_and_checked_before_the_web_sees_them(self):
+        secret = 'ghp_' + 'a' * 36
+        ask = {'status': 'answered', 'questions': [{'header': secret, 'question': '키 ' + secret + '?', 'multiSelect': True,
+            'options': [{'label': secret, 'description': secret}], 'answer': secret, 'extra': 'dropped'}], 'more': 1}
+        shown = chat._scrubbed_ask(ask)
+        self.assertNotIn(secret, json.dumps(shown))
+        self.assertEqual(shown['questions'][0]['options'], [{'label': '[redacted]', 'description': '[redacted]'}])
+        self.assertEqual(set(shown), {'status', 'questions'})
+        self.assertNotIn('extra', shown['questions'][0])
+        for bad in (None, {'status': 'other', 'questions': ask['questions']}, {'status': 'open', 'questions': []},
+                    {'status': 'open', 'questions': [{'question': 1, 'options': []}]}):
+            with self.subTest(bad=bad):
+                self.assertIsNone(chat._scrubbed_ask(bad))
 
     def test_answer_lists_and_input_prompts_are_not_menus(self):
         self.assertIsNone(chat.parse_menu(ANSWER_WITH_LIST))
@@ -3539,6 +3657,74 @@ class ChatClaudeTest(unittest.TestCase):
         self.terms.rows = []
         self.assertEqual(self.refused(1, rid='answer-0099').code, 'terminal_required')
         self.assertEqual(len(self.terms.keys), 1)
+
+    def multi(self, numbers, rid='answer-0101'):
+        return self.chat.prompt({'source': CLAUDE_REF, 'action': 'answer', 'requestId': rid,
+                                 'fingerprint': chat.parse_menu(ASK_MULTI)['fingerprint'],
+                                 'number': chat.choice_mask(numbers), 'numbers': numbers})
+
+    def test_ask_user_question_single_choice_uses_the_menu_keys_and_keeps_extra_rows_in_the_terminal(self):
+        self.terminal()
+        fingerprint = chat.parse_menu(ASK_SINGLE)['fingerprint']
+        self.terms.screen = ASK_SINGLE
+        for number in (3, 4):
+            with self.subTest(number=number):
+                self.assertIn('터미널에서', str(self.refused(number, fingerprint, rid='answer-%04d' % number)))
+        self.assertEqual(self.terms.keys, [])
+        with patch.object(chat.time, 'sleep'):
+            self.terms.screens = [ASK_SINGLE, ASK_MULTI]
+            result = self.answer(2, fingerprint)
+        self.assertEqual(result['status'], 'answered')
+        self.assertEqual(self.terms.keys, [(TERMINAL_ID, ['Down', 'Enter'])])
+        # The next question comes back as the new menu.
+        self.assertEqual(result['prompt']['fingerprint'], chat.parse_menu(ASK_MULTI)['fingerprint'])
+
+    def test_ask_user_question_multi_select_marks_first_and_submits_only_what_the_screen_shows(self):
+        self.terminal()
+        with patch.object(chat.time, 'sleep'):
+            self.terms.screens = [ASK_MULTI, ask_marked(ASK_MULTI, [1, 3]), ASK_REVIEW]
+            result = self.multi([3, 1])
+        self.assertEqual(result['status'], 'answered')
+        self.assertEqual(result['number'], 0b101)
+        self.assertEqual(self.terms.keys, [(TERMINAL_ID, ['Enter', 'Down', 'Down', 'Enter', 'Down', 'Down']),
+                                           (TERMINAL_ID, ['Enter'])])
+        # A mark already set in the terminal is left alone; from Submit the cursor goes up.
+        self.terms.keys = []
+        with patch.object(chat.time, 'sleep'):
+            self.terms.screens = [ask_marked(ASK_MULTI, [1]), ask_marked(ASK_MULTI, [1, 2]), ASK_REVIEW]
+            self.assertEqual(self.multi([1, 2], rid='answer-0102')['status'], 'answered')
+        self.assertEqual(self.terms.keys, [(TERMINAL_ID, ['Up', 'Up', 'Up', 'Enter', 'Down', 'Down', 'Down']),
+                                           (TERMINAL_ID, ['Enter'])])
+
+    def test_ask_user_question_multi_select_never_submits_unseen_marks_or_repeats(self):
+        self.terminal()
+        with patch.object(chat.time, 'sleep'):
+            self.terms.screens = [ASK_MULTI, ask_marked(ASK_MULTI, [1])]
+            result = self.multi([1, 3])
+        self.assertEqual(result['status'], 'unconfirmed')
+        self.assertEqual(result['reason'], chat.PROMPT_UNMARKED)
+        self.assertEqual(len(self.terms.keys), 1, 'Submit is not pressed')
+        self.terms.screen = ASK_MULTI
+        self.assertEqual(self.multi([1, 3])['status'], 'unconfirmed')
+        self.assertEqual(len(self.terms.keys), 1, 'the same request is never pressed again')
+        for numbers, number in (([1, 1], 1), ([1], 2), ([], 0), ([0], 0), ([True], 1)):
+            with self.subTest(numbers=numbers), self.assertRaises(ValueError):
+                self.chat.prompt({'source': CLAUDE_REF, 'action': 'answer', 'requestId': 'answer-0199',
+                                  'fingerprint': 'a' * 64, 'number': number or 1, 'numbers': numbers})
+        self.terms.screen = ASK_MULTI
+        self.assertIn('터미널에서', str(self.assertRaisesPrompt(lambda: self.multi([4], rid='answer-0103'))))
+        # Numbers for a menu that is not a multiSelect question, or plain numbers for one, are refused.
+        self.terms.screen = ASK_SINGLE
+        self.assertRaisesPrompt(lambda: self.chat.prompt({'source': CLAUDE_REF, 'action': 'answer', 'requestId': 'answer-0104',
+            'fingerprint': chat.parse_menu(ASK_SINGLE)['fingerprint'], 'number': 3, 'numbers': [1, 2]}))
+        self.terms.screen = ASK_MULTI
+        self.assertIn('여러 개', str(self.refused(1, chat.parse_menu(ASK_MULTI)['fingerprint'], rid='answer-0105')))
+        self.assertEqual(len(self.terms.keys), 1)
+
+    def assertRaisesPrompt(self, call):
+        with self.assertRaises(chat.PromptRejected) as caught:
+            call()
+        return caught.exception
 
     def test_keys_refused_by_tmux_may_retry_but_an_unknown_delivery_never_repeats(self):
         self.terminal()
