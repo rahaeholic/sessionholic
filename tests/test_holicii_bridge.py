@@ -29,8 +29,10 @@ class FakeUpstream:
             def handle_one(self):
                 length = int(self.headers.get("Content-Length") or 0)
                 body = self.rfile.read(length) if length else b""
+                content_type = self.headers.get("Content-Type")
                 owner.seen.append({"method": self.command, "path": self.path, "auth": self.headers.get("Authorization"),
-                                   "type": self.headers.get("Content-Type"), "body": json.loads(body) if body else None})
+                                   "type": content_type, "body": json.loads(body) if body and content_type == "application/json" else None,
+                                   "raw": body, "headers": dict(self.headers)})
                 status, value, headers = owner.routes.get((self.command, self.path), (404, {"error": "NOT_FOUND"}, {}))
                 raw = value if isinstance(value, bytes) else json.dumps(value).encode()
                 self.send_response(status)
@@ -260,6 +262,32 @@ class HoliciiBridgeTest(unittest.TestCase):
         self.upstream.route("POST", "/v1/app/messages", {"chatId": CHAT, "requestId": REQUEST, "state": "queued", "duplicate": False})
         self.assertLessEqual(len(("가" * 2666).encode()), holicii_bridge.MAX_TEXT_BYTES)
         self.assertEqual(self.bridge.call("send", {"request_id": REQUEST, "text": "가" * 2666})["chatId"], CHAT)
+
+    def test_attachments_are_enabled_only_on_the_beuring_bridge(self):
+        body = {"request_id": REQUEST, "text": "내용", "attachments": [OTHER]}
+        with self.assertRaises(ValueError):
+            self.bridge.call("send", body)
+        with self.assertRaises(ValueError):
+            self.bridge.call("upload", b"doc", {"X-File-Name": "doc.txt", "X-Upload-Id": OTHER})
+        beuring = HoliciiBridge(self.config, attachments=True)
+        for ids in (None, OTHER, [REQUEST.upper()], [True], [{}], [OTHER, OTHER],
+                    [f"aaaaaaaa-bbbb-4ccc-8ddd-{i:012x}" for i in range(11)]):
+            with self.subTest(ids=ids), self.assertRaises(ValueError):
+                beuring.call("send", {**body, "attachments": ids})
+        self.assertEqual(self.upstream.seen, [])
+
+    def test_attachment_metadata_is_filtered_and_limited(self):
+        row = {"requestId": REQUEST, "attachments": [
+            {"name": "자료.txt", "size": 0, "path": "hidden"},
+            {"name": "x", "size": True}, {"name": "x", "size": -1}, {"name": "x", "size": 1.0},
+            {"name": "", "size": 1}, {"name": "a" * 1025, "size": 1}, {"name": "x", "size": 20 * 1024 * 1024 + 1},
+            {"name": "folder/file.txt", "size": 1}, {"name": "x", "size": "1"},
+            {"name": "끝.txt", "size": 10}, {"name": "제외.txt", "size": 5},
+        ]}
+        self.assertNotIn("attachments", holicii_bridge.clean_message(row))
+        self.assertEqual(holicii_bridge.clean_message(row, attachments=True)["attachments"],
+                         [{"name": "자료.txt", "size": 0}, {"name": "끝.txt", "size": 10}])
+        self.assertNotIn("attachments", holicii_bridge.clean_message({**row, "attachments": [None]}, attachments=True))
 
     def test_stop_forwards_request_id_and_keeps_the_contract_states(self):
         for state in ("stopping", "stopped", "not_running", "final"):
