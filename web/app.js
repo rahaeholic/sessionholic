@@ -16961,6 +16961,9 @@ function updateViewport() {
   syncChromeMode();
   syncCompactSessionLayout();
   keepPromptTextVisible();
+  // 카드 입력칸은 스크롤되는 대화 안에 있다. 키보드가 대화 높이를 줄인 뒤 다시 화면에 넣는다.
+  const field = document.activeElement;
+  if (field?.classList?.contains?.("ab-choice-text")) field.scrollIntoView?.({ block: "nearest" });
   const selected = selectedSession();
   if (selected) resizeChatInput(chatEntry(selected), selected);
   renderJump();

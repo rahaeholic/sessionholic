@@ -126,6 +126,8 @@ python3 scripts/sessionholic.py serve
 
 ## 개발과 검증
 
+공통 블록 v1의 `choice`는 `free_text: true`인 열린 카드에 한 줄짜리 **직접 입력** 칸을 표시합니다. 단일 선택 카드에서는 선택지나 글 중 하나를 보내고, 복수 선택 카드에서는 선택과 글을 함께 보낼 수 있습니다. 조작 형식과 검증 규칙은 [디자인 문서의 선택지 직접 입력 절](DESIGN.md#선택지-직접-입력)을 참고하세요.
+
 ```sh
 python3 -m unittest discover -s tests -v
 node --test tests/test_*.cjs

@@ -10,12 +10,69 @@ import threading
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import agent_blocks_validate
 import holicii_bridge
 from holicii_bridge import HoliciiBridge, HoliciiError
 
 REQUEST = "3f2c1d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
 OTHER = "11111111-2222-4333-8444-555555555555"
 CHAT = "rchat_" + REQUEST
+CHOICES = json.loads((Path(__file__).parent / "agent_blocks/examples/choice.json").read_text(encoding="utf-8"))
+
+
+class ChoiceValidationTest(unittest.TestCase):
+    def test_apply_text_and_selected_and_keep_closed_semantics(self):
+        block = CHOICES[0]
+        for selected, count, answer in (([], 1, "직접 입력: 가"),
+                                        (["air", "keep"], 500, "항공으로 500개 긴급 입고, 그대로 두기 · 직접 입력: " + "가" * 500)):
+            with self.subTest(selected=selected):
+                choice = {**block, "multiple": True, "min": 3, "max": 3}
+                values = {"selected": selected, "text": "  " + "가" * count + " "}
+                self.assertEqual(agent_blocks_validate.apply_action(choice, "submit", values), f"[선택] {block['question']} → {answer}")
+                self.assertEqual((choice["status"], choice["selected"], choice["text"]), ("answered", selected, "가" * count))
+                self.assertEqual(agent_blocks_validate.validate([choice]), [])
+                with self.assertRaisesRegex(ValueError, "^BLOCK_CLOSED$"):
+                    agent_blocks_validate.apply_action(choice, "submit", values)
+        legacy = {key: value for key, value in block.items() if key != "free_text"}
+        self.assertEqual(agent_blocks_validate.apply_action(legacy, "submit", {"selected": ["keep"]}),
+                         f"[선택] {block['question']} → 그대로 두기")
+        self.assertNotIn("text", legacy)
+
+    def test_reject_invalid_text_and_invalid_selections_without_updating_the_block(self):
+        block = CHOICES[0]
+        bad_texts = (None, 3, "", "   ", "가" * 501, "가\n나", "\t가", "가\r", "가\u2028나", "가\u2029나", "\ud800", "가\x7f")
+        cases = [(block, {"selected": [], "text": value}) for value in bad_texts]
+        cases += [(block, {"selected": picked, "text": "직접 답"}) for picked in (None, [[]], ["unknown"], ["air", "air"], ["air", "keep"])]
+        cases += [(choice, {"selected": ["air"], "text": "직접 답"}) for choice in (
+            {key: value for key, value in block.items() if key != "free_text"}, {**block, "free_text": False})]
+        cases += [({**block, "multiple": True, "min": 2}, {"selected": ["air"]}), (block, {"selected": []})]
+        for original, values in cases:
+            with self.subTest(values=values):
+                choice = dict(original)
+                with self.assertRaisesRegex(ValueError, "^VALUES_INVALID$"):
+                    agent_blocks_validate.apply_action(choice, "submit", values)
+                self.assertEqual(choice, original)
+
+    def test_model_blocks_default_recurses_and_only_server_can_record_text(self):
+        base = {key: value for key, value in CHOICES[0].items() if key != "free_text"}
+        off, instant = {**base, "id": "off", "free_text": False}, {**base, "id": "instant", "x_instant": True}
+        tabs = {"id": "tabs", "type": "tabs", "v": 1, "fallback": "탭 선택",
+                "tabs": [{"id": "a", "label": "하나", "blocks": [base, off]},
+                         {"id": "b", "label": "둘", "blocks": [{**base, "id": "on", "free_text": True}]}]}
+        self.assertEqual(agent_blocks_validate.model_blocks_errors([tabs]), [])
+        prepared = agent_blocks_validate.prepare_model_blocks([tabs], "reply-")
+        nested = prepared[0]["tabs"][0]["blocks"]
+        self.assertEqual([choice["free_text"] for choice in nested], [True, False])
+        self.assertIs(prepared[0]["tabs"][1]["blocks"][0]["free_text"], True)
+        self.assertNotIn("free_text", base)
+        self.assertIs(agent_blocks_validate.with_free_text([instant])[0], instant)
+        self.assertNotIn("free_text", instant)
+        for text in ("", "모델이 쓴 글"):
+            self.assertTrue(any("text" in error for error in agent_blocks_validate.model_blocks_errors([{**base, "text": text}])))
+        self.assertEqual(agent_blocks_validate.validate([{**CHOICES[1], "text": "가" * 1000}]), [])
+        self.assertTrue(agent_blocks_validate.validate([{**CHOICES[1], "text": "가" * 1001}]))
+        self.assertTrue(agent_blocks_validate.validate([{**base, "free_text": 1}]))
+        self.assertTrue(agent_blocks_validate.validate([{**base, "v": True}]))
 
 
 class FakeUpstream:
@@ -164,6 +221,12 @@ class HoliciiBridgeTest(unittest.TestCase):
         self.upstream.route("POST", "/v1/app/actions", {"ok": True, "chatId": CHAT, "duplicate": True})
         self.assertEqual(self.bridge.call("action", form), {"chatId": CHAT, "requestId": None, "state": None, "duplicate": True, "ok": True})
         self.assertEqual(self.upstream.seen[-1]["body"], form)
+        answered = CHOICES[1]
+        choice = {**body, "block_id": answered["id"], "action": "submit",
+                  "values": {"selected": answered["selected"], "text": answered["text"]}}
+        self.upstream.route("POST", "/v1/app/actions", {"ok": True, "block": answered})
+        self.assertEqual(self.bridge.call("action", choice)["block"], answered)
+        self.assertEqual(self.upstream.seen[-1]["body"], choice)
         # 돌려준 블록이 검증에 실패하거나 누른 블록이 아니면 block만 뺀다.
         for block in ({**updated, "status": "maybe"}, {**updated, "id": "other"}, "block", {**updated, "v": 2}):
             self.upstream.route("POST", "/v1/app/actions", {"ok": False, "block": block, "requestId": "not-a-uuid", "state": "odd"})

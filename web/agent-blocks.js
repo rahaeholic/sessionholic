@@ -9,7 +9,7 @@
 //   approval·draft        action = 누른 actions[].id
 //   list 줄 버튼          action = items[].actions[].id, values = { item: items[].id }
 //   table 줄 버튼         action = row_actions[].id,     values = { row: 줄 번호(0부터) }
-//   choice                action = "submit",  values = { selected: [options[].id, …] }
+//   choice                action = "submit",  values = { selected: [options[].id, …], text? } (직접 입력은 free_text가 true일 때만)
 //   form                  action = "submit",  values = { <fields[].id>: 값 }  (숫자·슬라이더는 number, 체크는 boolean, 빈 선택 칸은 뺌)
 //   progress              action = "stop"  (v1 서버는 받지 않는다: 화면이 자기 중지 경로로 잇는다)
 //   tasks                 action = "toggle",  values = { item: items[].id, done }
@@ -184,31 +184,54 @@
       else parts.push(stateLine("off", "만료됨 · 보내지 않았습니다"));
       return parts;
     },
-    choice(view, block) {
+    choice(view, block, draft) {
       const parts = [], options = list(block.options).filter((item) => item && typeof item.id === "string");
       const instant = block.x_instant === true, plain = block.x_plain === true;
       if (!plain) head(parts, str(block.title) || "결정 요청", str(block.question));
       const labelOf = (id) => str(options.find((item) => item.id === id)?.label) || id;
       if (block.status !== "open") {
         const picked = list(block.selected).map(labelOf).join(", ");
-        parts.push(block.status === "answered" ? stateLine("ok", picked ? `선택함 · ${picked}` : "선택함") : stateLine("off", "만료됨 · 선택하지 않았습니다"));
+        const text = str(block.text);
+        const answer = ["선택함", picked, text && `직접 입력: ${text}`].filter(Boolean).join(" · ");
+        parts.push(block.status === "answered" ? stateLine("ok", answer) : stateLine("off", "만료됨 · 선택하지 않았습니다"));
         return parts;
       }
       const multiple = block.multiple === true;
       const least = multiple ? Math.max(1, Number.isInteger(block.min) ? block.min : 1) : 1;
       const most = multiple ? (Number.isInteger(block.max) ? block.max : options.length) : 1;
-      const picked = new Set(list(block.selected).filter((id) => options.some((item) => item.id === id)));
       const nodes = new Map(), box = el("div", multiple || block.x_chips === true ? "ab-options ab-chips" : "ab-options");
       box.setAttribute("role", "group"); box.setAttribute("aria-label", str(block.question) || str(block.title) || "선택지");
       const count = el("p", "ab-fine"); count.setAttribute("role", "status");
-      const submit = instant ? null : button(view, str(block.submit_label) || "이대로 진행", "primary", () => emit(view, "submit", { selected: options.filter((item) => picked.has(item.id)).map((item) => item.id) }));
+      const direct = !instant && block.free_text === true ? el("input", "ab-input ab-choice-text") : null;
+      const error = direct && el("p", "ab-error");
+      // API에서 허용하는 앞뒤 공백만 덜어낸다. 탭·줄바꿈은 별도로 검사한다.
+      const directText = () => direct ? direct.value.replace(/^\p{Zs}+|\p{Zs}+$/gu, "") : "";
+      if (direct && draft) direct.value = draft.text;
+      const selected = direct && draft ? draft.selected : block.selected;
+      const picked = new Set(list(selected).filter((id) => options.some((item) => item.id === id)));
+      if (direct && draft && !multiple && directText()) picked.clear();
+      const submit = instant ? null : button(view, str(block.submit_label) || "이대로 진행", "primary", () => {
+        const values = { selected: options.filter((item) => picked.has(item.id)).map((item) => item.id) };
+        const text = directText();
+        if (text) values.text = text;
+        emit(view, "submit", values);
+      });
       function sync() {
         if (instant) return;
+        const text = directText(), minimum = text ? 0 : least;
+        let problem = "";
+        if (direct) {
+          if (/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(direct.value)) problem = "직접 입력은 줄바꿈이나 제어 문자 없이 적어 주세요.";
+          else if ([...text].length > 500) problem = "직접 입력은 500자까지 보낼 수 있어요.";
+          direct.setAttribute("aria-invalid", String(!!problem));
+          error.textContent = problem;
+          error.hidden = !problem;
+        }
         for (const [id, node] of nodes) node.setAttribute("aria-pressed", picked.has(id) ? "true" : "false");
-        submit.abOff = picked.size < least || picked.size > most;
+        submit.abOff = !!problem || picked.size < minimum || picked.size > most;
         submit.disabled = submit.abOff || view.locked || view.ctx.disabled;
         count.textContent = !multiple ? "" : picked.size > most ? `${picked.size}개 선택 · ${most}개까지 고를 수 있어요`
-          : picked.size < least && least > 1 ? `${picked.size}개 선택 · ${least}개 이상 골라 주세요` : `${picked.size}개 선택`;
+          : picked.size < minimum && minimum > 1 ? `${picked.size}개 선택 · ${minimum}개 이상 골라 주세요` : `${picked.size}개 선택`;
         count.hidden = !multiple;
       }
       for (const option of options) {
@@ -220,7 +243,7 @@
         node.addEventListener("click", () => {
           if (instant) { emit(view, "submit", { selected: [option.id] }, "", false); return; }
           if (multiple) { if (picked.has(option.id)) picked.delete(option.id); else picked.add(option.id); }
-          else { picked.clear(); picked.add(option.id); }
+          else { if (direct) direct.value = ""; picked.clear(); picked.add(option.id); }
           sync();
         });
         view.controls.push(node); nodes.set(option.id, node); box.append(node);
@@ -240,6 +263,26 @@
         view.controls.push(input); field.append(input); parts.push(field, box, none);
       } else parts.push(box);
       if (instant) return parts;
+      if (direct) {
+        direct.type = "text";
+        direct.placeholder = "직접 입력";
+        direct.setAttribute("aria-label", "직접 입력");
+        error.id = `ab-choice-error-${++serial}`;
+        error.setAttribute("role", "alert");
+        direct.setAttribute("aria-describedby", error.id);
+        direct.addEventListener("input", () => {
+          if (!multiple && directText()) picked.clear();
+          sync();
+        });
+        direct.addEventListener("keydown", (event) => {
+          if (event.key !== "Enter" || event.isComposing || event.keyCode === 229) return;
+          event.preventDefault();
+          submit.click();
+        });
+        view.controls.push(direct);
+        parts.push(direct, error);
+        view.choiceDraft = () => direct.value ? { text: direct.value, selected: [...picked] } : null;
+      }
       const acts = el("div", "ab-actions"); acts.append(submit);
       parts.push(count, acts);
       sync();
@@ -662,10 +705,12 @@
   // ── 블록 하나 ──
   function fill(view, block) {
     const known = block && typeof block === "object" && Number(block.v) <= VERSION && typeof DRAW[block.type] === "function";
+    const draft = block?.id === view.block?.id ? view.choiceDraft?.() : null;
+    view.choiceDraft = null;
     view.block = block; view.controls = []; view.locked = false;
     let parts = null;
     if (known) {
-      try { parts = DRAW[block.type](view, block); } catch (_) { parts = null; view.controls = []; }  // 모양이 어긋난 블록은 대체 글로
+      try { parts = DRAW[block.type](view, block, draft); } catch (_) { parts = null; view.controls = []; }  // 모양이 어긋난 블록은 대체 글로
     }
     view.node.className = parts ? `agent-block ab-type-${block.type}${block.x_plain === true ? " ab-plain" : ""}` : "agent-block ab-fallback";
     view.node.dataset.block = str(block?.id);
