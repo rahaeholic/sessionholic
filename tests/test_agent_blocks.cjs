@@ -262,7 +262,6 @@ test('직접 입력은 열린 지원 카드에만 있고, 단일 선택과 글�
   assert.equal(input.type, 'text');
   assert.equal(input.placeholder, '직접 입력');
   assert.equal(input.attrs['aria-label'], '직접 입력');
-  assert.equal(input.maxLength, 500);
   input.enter('   ');
   assert.equal(submit.disabled, true);
   input.enter('다음 주에 다시 확인');
@@ -281,6 +280,47 @@ test('직접 입력은 열린 지원 카드에만 있고, 단일 선택과 글�
   AgentBlocks.unlock(box, block.id);
   assert.equal(input.disabled, false);
   assert.equal(input.value, '  다음 주에 다시 확인  ');
+});
+
+test('직접 입력은 공백을 뺀 유니코드 문자 500개까지 그대로 보내고 초과한 글은 남긴다', () => {
+  const block = EXAMPLES.choice[0];
+  for (const text of ['가'.repeat(500), '😀'.repeat(251), '😀'.repeat(500), '가😀'.repeat(250)]) {
+    const { box, events } = draw([block]);
+    const input = byClass(box, 'ab-choice-text')[0];
+    const raw = `\u00a0${text}\u3000`;
+    // 브라우저의 maxlength는 붙여넣은 문자열을 UTF-16 단위로 자른다.
+    input.enter(raw.slice(0, input.maxLength ?? raw.length));
+    assert.equal(input.value, raw);
+    const tooLong = text + '가'.repeat(501 - [...text].length);
+    input.enter(tooLong);
+    assert.equal(input.value, tooLong);
+    assert.equal(input.attrs['aria-invalid'], 'true');
+    assert.equal(button(box, '이대로 진행').disabled, true);
+    input.fire('keydown', { key: 'Enter' });
+    assert.deepEqual(events, []);
+    input.enter(`\t${text}`);
+    assert.equal(input.attrs['aria-invalid'], 'true');
+    input.enter(raw);
+    assert.equal(input.attrs['aria-invalid'], 'false');
+    input.fire('keydown', { key: 'Enter' });
+    assert.deepEqual(events, [{ blockId: block.id, action: 'submit', values: { selected: [], text } }]);
+  }
+});
+
+test('같은 열린 선택지를 갱신할 때 공백 초안과 단일 선택을 보존하고 지원이 꺼지면 입력을 닫는다', () => {
+  const block = EXAMPLES.choice[0];
+  const { box, events, AgentBlocks } = draw([block]);
+  byClass(box, 'ab-option')[0].click();
+  byClass(box, 'ab-choice-text')[0].enter('  ');
+  AgentBlocks.update(box, { ...block, question: '같은 카드의 새 질문' });
+  assert.equal(byClass(box, 'ab-choice-text')[0].value, '  ');
+  assert.equal(byClass(box, 'ab-option')[0].attrs['aria-pressed'], 'true');
+  button(box, '이대로 진행').click();
+  assert.deepEqual(events, [{ blockId: block.id, action: 'submit', values: { selected: ['air'] } }]);
+  AgentBlocks.update(box, { ...block, free_text: false });
+  assert.equal(byClass(box, 'ab-choice-text').length, 0);
+  AgentBlocks.update(box, block);
+  assert.equal(byClass(box, 'ab-choice-text')[0].value, '');
 });
 
 test('복수 선택에 글을 함께 보내면 최소 개수만 완화한다', () => {
@@ -638,6 +678,48 @@ test('홀릭이 창: 직접 입력을 조작 본문에 넣고 확정 거절 뒤�
   assert.equal(after.value, '이번 주 입고는 보류');
   assert.equal(after.disabled, false);
 });
+
+for (const agent of ['holicii', 'beuring']) {
+  test(`${agent} 창: 실패 응답의 열린 choice에서 글·복수 선택을 복원하고 재제출 성공 시 답을 표시한다`, async () => {
+    const block = { ...EXAMPLES.choice[0], multiple: true, min: 2 };
+    let shown = block, attempts = 0;
+    const draft = '  이번 주 입고는 보류  ';
+    const answer = { selected: ['air'], text: draft.trim() };
+    const w = agentWindow({ [`GET /api/${agent}?availability=1`]: { enabled: true },
+      [`GET /api/${agent}/health`]: { ok: true, screen: 'ready' },
+      [`GET /api/${agent}`]: readList,
+      [`GET /api/${agent}/chat?id=${CHAT}&blocks=1`]: () => readChat([shown]),
+      [`POST /api/${agent}/action`]: () => {
+        attempts++;
+        if (attempts === 1) {
+          shown = agent === 'holicii' ? { ...block } : { ...block, question: '다시 확인해 주세요.' };
+          return { ok: false, block: shown };
+        }
+        shown = { ...shown, status: 'answered', ...answer };
+        return { ok: true, block: shown };
+      } }, { agent });
+    await openChat(w, agent);
+    byClass(w.messages, 'ab-option')[0].click();
+    const input = byClass(w.messages, 'ab-choice-text')[0];
+    input.enter(draft);
+    button(w.messages, '이대로 진행').click();
+    assert.equal(input.disabled, true);
+    assert.equal(input.value, draft);
+    await flush();
+    assert.equal(w.status.textContent, '처리되지 않았어요. 카드의 상태를 확인해 주세요.');
+    assert.equal(byClass(w.messages, 'ab-title')[0].textContent, shown.question);
+    const after = byClass(w.messages, 'ab-choice-text')[0];
+    assert.equal(after.value, draft);
+    assert.equal(after.disabled, false);
+    assert.equal(byClass(w.messages, 'ab-option')[0].attrs['aria-pressed'], 'true');
+    after.fire('keydown', { key: 'Enter' });
+    await flush();
+    const posts = w.log.filter((entry) => entry.path === `/api/${agent}/action`);
+    assert.deepEqual(posts.map((entry) => [entry.body.request_id, entry.body.values]), [[ACTION, answer], [SECOND_ACTION, answer]]);
+    assert.equal(byClass(w.messages, 'ab-choice-text').length, 0);
+    assert.ok(w.messages.textContent.includes(`직접 입력: ${answer.text}`));
+  });
+}
 
 for (const echo of ['바뀐 블록', '바뀌지 않은 블록']) {
   test(`홀릭이 창: 할 일 A를 체크한 직후 B를 체크하면 B가 새 요청 ID로 나간다(서버가 ${echo}을 돌려준 경우)`, async () => {
