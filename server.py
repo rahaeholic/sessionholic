@@ -4028,6 +4028,51 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(exc.status, exc.payload)
         return self.send_json(200, scrub_payload(result))
 
+    def upload_beuring(self):
+        from holicii_bridge import MAX_UPLOAD_BYTES, MAX_UPLOAD_NAME, REQUEST_ID, UPLOAD_TIMEOUT
+        # 거절한 업로드의 본문을 다음 요청으로 읽지 않는다.
+        self.close_connection = True
+        if not self.authorized():
+            return self.send_json(401, {"error": "로그인이 필요합니다."})
+        if not hmac.compare_digest(self.headers.get("X-CSRF-Token", "").encode(), self.server.csrf.encode()):
+            return self.send_json(403, {"error": "보안 연결을 갱신한 뒤 다시 시도해 주세요.", "code": "csrf_expired"})
+        lengths = self.headers.get_all("Content-Length") or []
+        if self.headers.get_all("Transfer-Encoding") or len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,12}", lengths[0]):
+            return self.send_json(400, {"error": "파일 전송 크기를 확인해 주세요."})
+        length = int(lengths[0])
+        if length > MAX_UPLOAD_BYTES:
+            return self.send_json(413, {"error": "BODY_TOO_LARGE"})
+        types = self.headers.get_all("Content-Type") or []
+        if len(types) != 1 or types[0].strip().lower() != "application/octet-stream":
+            return self.send_json(415, {"error": "파일 전송 형식을 확인해 주세요."})
+        names = self.headers.get_all("X-File-Name") or []
+        ids = self.headers.get_all("X-Upload-Id") or []
+        if len(names) != 1 or not names[0].isascii() or re.search(r"%(?![0-9a-fA-F]{2})", names[0]):
+            return self.send_json(400, {"error": "파일 이름을 확인해 주세요."})
+        try:
+            name = unquote(names[0], errors="strict")
+        except UnicodeDecodeError:
+            name = ""
+        if not 0 < len(name) <= MAX_UPLOAD_NAME:
+            return self.send_json(400, {"error": "파일 이름을 확인해 주세요."})
+        if len(ids) != 1 or not REQUEST_ID.fullmatch(ids[0]):
+            return self.send_json(400, {"error": "업로드 ID를 확인해 주세요."})
+        if not self.server.beuring_upload_gate.acquire(blocking=False):
+            return self.send_json(503, {"error": "다른 파일을 올리고 있어요. 잠시 뒤 다시 시도해 주세요."})
+        try:
+            self.connection.settimeout(UPLOAD_TIMEOUT)
+            try:
+                body = self.rfile.read(length)
+            except OSError:
+                body = None
+            if body is None or len(body) != length:
+                return self.send_json(400, {"error": "파일을 끝까지 받지 못했어요."})
+            return self.send_holicii("upload", body, {"X-File-Name": names[0], "X-Upload-Id": ids[0]}, agent="beuring")
+        except ValueError as exc:
+            return self.send_json(400, {"error": str(exc)})
+        finally:
+            self.server.beuring_upload_gate.release()
+
     def send_not_modified(self, extra):
         try:
             self.send_response(304)
@@ -4988,6 +5033,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_body(421, b"misdirected", "text/plain; charset=utf-8")
         if not self.origin_allowed():
             return self.send_json(403, {"error": "이 보드에서 요청해 주세요.", **not_started})
+        if path == "/api/beuring/upload":
+            return self.upload_beuring()
         if path == "/api/woni/attachment":
             if not self.authorized():
                 return self.send_json(401, {"error": "로그인이 필요합니다."})
@@ -5599,7 +5646,9 @@ def make_server(bind, port, board, token, terminals=None, workflow=None, state_d
     server.woni_upload_gate = threading.BoundedSemaphore(2)
     from holicii_bridge import HoliciiBridge
     server.holicii = HoliciiBridge(CONFIG_DIR / "holicii.json")
-    server.beuring = HoliciiBridge(CONFIG_DIR / "beuring.json", name="뷰링이", unavailable="BEURING_UNAVAILABLE", health=True)
+    server.beuring = HoliciiBridge(CONFIG_DIR / "beuring.json", name="뷰링이", unavailable="BEURING_UNAVAILABLE",
+                                  health=True, attachments=True)
+    server.beuring_upload_gate = threading.BoundedSemaphore(1)
     from chat import Chat
     server.chat = Chat(board, server.workflow, state_dir)
     server.chat.boot = (server.boot_id, server.boot_at)
