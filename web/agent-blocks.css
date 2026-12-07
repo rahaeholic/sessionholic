@@ -191,7 +191,6 @@ a.ab-row-title { color: var(--accent); text-decoration: none; }
 .chat-prompt-block .ab-option, .chat-prompt-block .ab-btn { min-height: 48px; }
 .chat-prompt-block .ab-chips { flex-direction: column; }
 .chat-prompt-block .ab-chips .ab-option { justify-content: flex-start; padding: 10px 12px; border-radius: var(--radius); }
-.chat-prompt-block .ab-actions { position: sticky; bottom: 0; z-index: 1; background: var(--surface); box-shadow: 0 12px 0 2px var(--surface); }
 .chat-prompt-block .ab-actions .ab-btn { flex: 1; }
 /* 대화 기록의 질문(AskUserQuestion): 도구 묶음에 접지 않고 고른 답을 보인다. */
 .msg.ask-record > .agent-blocks { display: flex; flex-direction: column; gap: 8px; }
