@@ -4920,6 +4920,8 @@ function openContextExcerpt(s, entry, excerpt, message) {
 // second, explicit tap, and the server rechecks the exact menu first.
 const AGENT_NAMES = { claude: "Claude", codex: "Codex" };
 const PROMPT_INLINE_OPTIONS = 4;
+const PROMPT_TEXT_LIMIT = 256;
+const PROMPT_REFUSED = new Set(["prompt_changed", "terminal_unavailable", "terminal_required", "claude_pane_unavailable", "busy"]);
 function promptRequestCopy(request) {
   if (request?.status === "answered") return "선택 전달을 확인했습니다.";
   if (request?.status === "not_found") return "저장된 전달 결과를 찾지 못했습니다. 자동으로 다시 보내지 않습니다. 터미널에서 확인해 주세요.";
@@ -4959,8 +4961,11 @@ function renderPrompt(s, data, selected = selectedSession() || null) {
   if (card.dataset.question && card.dataset.question !== question) entry.promptNote = "";
   const blocks = typeof AgentBlocks !== "undefined";
   // A choice block keeps what is picked inside it: a cursor moved in the terminal does not redraw it.
-  const revision = JSON.stringify([question, blocks ? promptAnswerable(prompt) : prompt?.current, entry.promptChoice?.number, !!entry.promptBusy,
+  const revision = JSON.stringify([question, blocks ? promptAnswerable(prompt) : prompt?.current, prompt?.draft, entry.promptChoice?.number, !!entry.promptBusy,
     entry.promptNote, receipt?.requestId, receipt?.status, openable, blocks ? promptAsk(prompt, data?.messages) : null]);
+  const active = document.activeElement;
+  const focusedText = hasClass(active, "chat-prompt-text-input") && card.dataset.question === question;
+  if (focusedText && active.promptComposing) return;
   // A question that just appeared (or a different one) must not be missed:
   // the bars come back. Re-renders of the same question leave them alone.
   const appeared = card.hidden || card.dataset.question !== question;
@@ -4979,6 +4984,16 @@ function renderPrompt(s, data, selected = selectedSession() || null) {
   const terminal = button("터미널", "chat-prompt-terminal", () => openChatTerminal(s));
   head.append(terminal);
   const nodes = [head];
+  const replace = () => {
+    const start = focusedText ? active.selectionStart : null, end = focusedText ? active.selectionEnd : null;
+    card.replaceChildren(...nodes);
+    if (focusedText) {
+      const next = card.querySelector?.(".chat-prompt-text-input");
+      next?.focus?.({ preventScroll: true });
+      if (start != null) next?.setSelectionRange?.(start, end);
+      keepPromptTextVisible();
+    }
+  };
   if (unresolved) nodes.push(el("p", "chat-prompt-note", promptRequestCopy(receipt)));
   if (!prompt) {
     card.chooseNumber = null;
@@ -4989,12 +5004,13 @@ function renderPrompt(s, data, selected = selectedSession() || null) {
     }
     // Why the last "질문 불러오기" did not work.
     if (entry.promptNote) nodes.push(el("p", "chat-prompt-note", entry.promptNote));
-    card.replaceChildren(...nodes);
+    replace();
     return;
   }
   if (blocks) {
     nodes.push(...promptBlockNodes(s, entry, card, prompt, receipt, sameRequest, data?.messages));
-    card.replaceChildren(...nodes);
+    nodes.push(...promptExtraNodes(s, entry, prompt, sameRequest));
+    replace();
     return;
   }
   if (prompt.question) {
@@ -5002,10 +5018,11 @@ function renderPrompt(s, data, selected = selectedSession() || null) {
     nodes.push(question);
   }
   const selectable = !prompt.multi && Number.isInteger(prompt.current);
+  const choices = prompt.options.filter((option) => !option.extra);
   // A hardware keyboard's 1–9 (promptKeydown): the same choice as a tap,
   // among every option (the sheet's too); false when there is no such one.
   card.chooseNumber = selectable && !sameRequest ? (number) => {
-    const option = prompt.options.find((item) => item.number === number);
+    const option = choices.find((item) => item.number === number);
     if (!option || entry.promptBusy || !currentChat(entry) || card.dataset.question !== prompt.fingerprint) return false;
     if (entry.promptChoice?.number !== option.number) {
       entry.promptChoice = { fingerprint: prompt.fingerprint, number: option.number };
@@ -5018,9 +5035,9 @@ function renderPrompt(s, data, selected = selectedSession() || null) {
   options.setAttribute("role", "radiogroup");
   // A long menu keeps the card short: the first few choices (and the chosen
   // one) inline, every choice in a sheet.
-  const many = selectable && prompt.options.length > PROMPT_INLINE_OPTIONS + 1;
-  const inline = many ? prompt.options.filter((option, index) => index < PROMPT_INLINE_OPTIONS ||
-    option.number === entry.promptChoice?.number) : prompt.options;
+  const many = selectable && choices.length > PROMPT_INLINE_OPTIONS + 1;
+  const inline = many ? choices.filter((option, index) => index < PROMPT_INLINE_OPTIONS ||
+    option.number === entry.promptChoice?.number) : choices;
   const items = new Map();
   for (const [index, option] of inline.entries()) {
     const chosen = entry.promptChoice?.number === option.number;
@@ -5053,10 +5070,10 @@ function renderPrompt(s, data, selected = selectedSession() || null) {
   }
   nodes.push(options);
   if (many) {
-    const all = button(`선택지 ${prompt.options.length}개 모두 보기`, "chat-prompt-more", () => {
+    const all = button(`선택지 ${choices.length}개 모두 보기`, "chat-prompt-more", () => {
       if (entry.promptBusy) return;
       openActionSheet({ eyebrow: "선택지", title: prompt.question ? prompt.question.split("\n")[0] : "선택지를 고르세요",
-        trigger: all, actions: prompt.options.map((option) => ({
+        trigger: all, actions: choices.map((option) => ({
           label: `${option.number}. ${option.label}${entry.promptChoice?.number === option.number ? " · 선택됨" : ""}`,
           run: () => {
             entry.promptChoice = { fingerprint: prompt.fingerprint, number: option.number };
@@ -5072,8 +5089,9 @@ function renderPrompt(s, data, selected = selectedSession() || null) {
   if (!selectable) {
     nodes.push(el("p", "chat-prompt-note", prompt.multi ? "여러 개를 고르는 메뉴는 터미널에서 선택해 주세요."
       : "현재 선택 위치를 확인하지 못했습니다. 터미널에서 선택해 주세요."));
-  } else {
-    const choice = prompt.options.find((option) => option.number === entry.promptChoice?.number);
+  }
+  if (selectable || sameRequest) {
+    const choice = choices.find((option) => option.number === entry.promptChoice?.number);
     const send = button(entry.promptBusy ? "확인 중…" : sameRequest ? receipt.status === "answered" ? "선택 전달됨" : "전달 상태 확인"
       : choice ? `${choice.number}번 보내기` : "선택지를 고르세요", "primary", () => {
       if (sameRequest) return promptAction(s, { action: "status" });
@@ -5083,14 +5101,15 @@ function renderPrompt(s, data, selected = selectedSession() || null) {
     send.disabled = (sameRequest ? receipt.status === "answered" : !choice) || !!entry.promptBusy || networkOffline();
     nodes.push(send);
   }
+  nodes.push(...promptExtraNodes(s, entry, prompt, sameRequest));
   if (entry.promptNote) nodes.push(el("p", "chat-prompt-note", entry.promptNote));
-  card.replaceChildren(...nodes);
-  if (focusNumber != null) items.get(focusNumber)?.focus?.({ preventScroll: true });
+  replace();
+  if (!focusedText && focusNumber != null) items.get(focusNumber)?.focus?.({ preventScroll: true });
 }
 // The terminal's menu as the common choice block (agent-blocks.js), sent with the same keys and
 // receipt as before. An AskUserQuestion menu takes its header, labels and descriptions from the
 // transcript's question record when the screen shows that very question (a narrow screen wraps
-// long labels); its "Type something" and "Chat about this" rows stay in the terminal.
+// long labels); extra rows are handled by the question card.
 function promptAsk(prompt, messages) {
   if (prompt?.layout !== "ask" || !Array.isArray(messages)) return null;
   const record = [...messages].reverse().find((message) => message?.ask)?.ask;
@@ -5114,6 +5133,87 @@ function promptAnswerable(prompt) {
   if (prompt.multi !== true) return Number.isInteger(prompt.current);
   return prompt.layout === "ask" && prompt.submit === true && (prompt.onSubmit === true ||
     prompt.options.some((option) => option.number === prompt.current && typeof option.checked === "boolean"));
+}
+function promptExtraNodes(s, entry, prompt, sameRequest) {
+  if (prompt.agent !== "claude" || prompt.layout !== "ask") return [];
+  const typed = prompt.options.find((option) => option.extra && /^Type something\.?$/.test(option.label));
+  const chat = prompt.options.find((option) => option.extra && option.label === "Chat about this");
+  const locked = !!entry.promptBusy || sameRequest || networkOffline();
+  const nodes = [];
+  const fingerprint = prompt.fingerprint;
+  if (typed && !prompt.multi && Number.isInteger(prompt.current)) {
+    const saved = entry.promptTextDrafts?.get(fingerprint) || "";
+    if (prompt.draft)
+      nodes.push(el("p", "chat-prompt-note", "터미널에 작성 중인 답변이 있습니다. 터미널에서 확인해 주세요."));
+    if (!prompt.draft || saved) {
+      const row = el("div", "chat-prompt-text");
+      const field = el("textarea", "chat-prompt-text-input");
+      field.rows = 1;
+      field.placeholder = "직접 입력";
+      field.setAttribute("aria-label", "직접 입력");
+      field.setAttribute("enterkeyhint", "send");
+      field.value = saved;
+      field.readOnly = locked || !!prompt.draft;
+      const submit = () => {
+        if (field.readOnly || send.disabled || field.promptComposing ||
+            Date.now() - (field.promptCompositionEnded || 0) < 80) return;
+        return promptAction(s, { action: "answer", fingerprint, number: typed.number, text: field.value });
+      };
+      const send = button(entry.promptBusy ? "보내는 중…" : "직접 입력 보내기", "primary", submit);
+      const hint = el("p", "chat-prompt-note");
+      hint.setAttribute("aria-live", "polite");
+      const validate = () => {
+        const text = field.value;
+        const invalid = !!text && (text !== text.trim() || [...text].length > PROMPT_TEXT_LIMIT ||
+          /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(text));
+        send.disabled = field.readOnly || !text || invalid;
+        hint.hidden = !invalid;
+        hint.textContent = invalid ? "앞뒤 공백 없이 한 줄로 256자까지 보낼 수 있습니다." : "";
+      };
+      field.addEventListener("input", () => {
+        (entry.promptTextDrafts ??= new Map()).set(fingerprint, field.value);
+        validate();
+      });
+      field.addEventListener("compositionstart", () => { field.promptComposing = true; });
+      field.addEventListener("compositionend", () => {
+        field.promptComposing = false;
+        field.promptCompositionEnded = Date.now();
+      });
+      field.addEventListener("keydown", (event) => {
+        if (event.key !== "Enter" || event.repeat || event.isComposing || event.keyCode === 229 || field.promptComposing) return;
+        event.preventDefault();
+        submit();
+      });
+      field.addEventListener("focus", () => {
+        syncChromeMode();
+        keepPromptTextVisible();
+      });
+      field.addEventListener("blur", syncChromeMode);
+      validate();
+      row.append(field, send);
+      nodes.push(row, hint);
+    }
+  } else if (typed && prompt.multi) {
+    nodes.push(el("p", "chat-prompt-note", "직접 입력해 답하려면 터미널을 여세요."));
+  }
+  if (chat) {
+    const talk = button("질문 닫고 대화로 답하기", "chat-prompt-more",
+      () => promptAction(s, { action: "answer", fingerprint, number: chat.number }));
+    talk.disabled = locked || !(Number.isInteger(prompt.current) || prompt.multi && prompt.onSubmit);
+    nodes.push(talk);
+  }
+  return nodes;
+}
+function keepPromptTextVisible() {
+  const field = document.activeElement;
+  if (!hasClass(field, "chat-prompt-text-input")) return;
+  const card = $("chat-prompt");
+  if (!card || card.hidden) return;
+  const top = card.getBoundingClientRect().top + card.clientTop;
+  const bounds = field.getBoundingClientRect();
+  const clippedBelow = bounds.bottom - (top + card.clientHeight);
+  if (bounds.top < top) card.scrollTop += bounds.top - top;
+  else if (clippedBelow > 0) card.scrollTop += clippedBelow;
 }
 const choiceMask = (numbers) => numbers.reduce((mask, number) => mask + 2 ** (number - 1), 0);
 function promptBlockNodes(s, entry, card, prompt, receipt, sameRequest, messages) {
@@ -5152,7 +5252,6 @@ function promptBlockNodes(s, entry, card, prompt, receipt, sameRequest, messages
     return true;
   } : null;
   if (!answerable) nodes.push(el("p", "chat-prompt-note", "현재 선택 위치를 확인하지 못했습니다. 터미널에서 선택해 주세요."));
-  else if (prompt.options.some((option) => option.extra)) nodes.push(el("p", "chat-prompt-note", "직접 입력해 답하려면 터미널을 여세요."));
   if (entry.promptBusy) nodes.push(el("p", "chat-prompt-note", "보내는 중…"));
   if (sameRequest) {
     const status = button(receipt.status === "answered" ? "선택 전달됨" : "전달 상태 확인", "primary",
@@ -5182,6 +5281,7 @@ async function promptAction(s, body) {
   const descriptor = entry.promptRequest;
   const payload = action === "open" ? { action, requestId: requestId() }
     : { action, requestId: descriptor.requestId, fingerprint: descriptor.fingerprint, number: descriptor.number,
+      ...(action === "answer" && typeof body.text === "string" ? { text: body.text } : {}),
       ...(descriptor.numbers ? { numbers: descriptor.numbers } : {}) };
   entry.promptBusy = true;
   entry.promptNote = "";
@@ -5197,6 +5297,7 @@ async function promptAction(s, body) {
       if (result.requestId && result.requestId !== descriptor.requestId ||
           result.number != null && result.number !== descriptor.number) throw new Error("선택 전달 확인 번호가 일치하지 않습니다.");
       descriptor.status = ["answered", "unconfirmed", "not_found"].includes(result.status) ? result.status : "unconfirmed";
+      if (descriptor.status === "answered") entry.promptTextDrafts?.delete(descriptor.fingerprint);
       persistChatDraft(entry);
     }
     entry.promptChoice = null;
@@ -5208,6 +5309,11 @@ async function promptAction(s, body) {
   } catch (err) {
     if (belongs() && !err.unauthorized && !err.staleAuth) {
       if (action === "open") entry.promptNote = err.message;
+      if (Object.hasOwn(payload, "text") && (PROMPT_REFUSED.has(err.code) || err.status === 400)) {
+        entry.promptRequest = null;
+        entry.promptNote = err.message;
+        persistChatDraft(entry);
+      }
       if (currentChat(entry)) haptic("error");
     }
   } finally {
@@ -5410,7 +5516,7 @@ function setTyping(typing) {
 function syncChromeMode() {
   // Read first, typing or not: reading it keeps the keyboard's baseline height current (keyboardInset).
   const folds = typingFolds();
-  setTyping(chatTyping() && folds);
+  setTyping((chatTyping() || hasClass(document.activeElement, "chat-prompt-text-input")) && folds);
   const hint = $("tap-hint");
   if (!touchDevice() && hint && !hint.hidden) hint.hidden = true;
 }
@@ -16803,6 +16909,7 @@ function updateViewport() {
   traceKeyboardRoom();
   syncChromeMode();
   syncCompactSessionLayout();
+  keepPromptTextVisible();
   const selected = selectedSession();
   if (selected) resizeChatInput(chatEntry(selected), selected);
   renderJump();

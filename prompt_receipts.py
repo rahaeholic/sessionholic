@@ -85,15 +85,16 @@ def _request(source, request_id):
     return _digest([_identity(source), request_id])
 
 
-def _payload(fingerprint, number):
+def _payload(fingerprint, number, text_hash=None):
     if (not isinstance(fingerprint, str) or not SHA.fullmatch(fingerprint)
-            or type(number) is not int or not 1 <= number <= 2 ** 31 - 1):
+            or type(number) is not int or not 1 <= number <= 2 ** 31 - 1
+            or (text_hash is not None and (not isinstance(text_hash, str) or not SHA.fullmatch(text_hash)))):
         _invalid()
-    return _digest([fingerprint, number])
+    return _digest([fingerprint, number] if text_hash is None else [fingerprint, number, text_hash])
 
 
-def _signature(source, fingerprint, number, terminal):
-    payload = _payload(fingerprint, number)
+def _signature(source, fingerprint, number, terminal, text_hash=None):
+    payload = _payload(fingerprint, number, text_hash)
     if (not isinstance(terminal, dict) or not isinstance(terminal.get('id'), str)
             or not TERMINAL_ID.fullmatch(terminal['id']) or terminal.get('linkConfidence') == 'estimated'):
         _invalid()
@@ -225,11 +226,11 @@ class PromptReceipts:
             raise PromptReceiptError('같은 질문 응답 요청에 다른 선택이나 터미널을 사용할 수 없습니다.',
                                      status=409, code='prompt_request_conflict')
 
-    def lookup(self, source, request_id, fingerprint=None, number=None):
+    def lookup(self, source, request_id, fingerprint=None, number=None, *, text_hash=None):
         key = _request(source, request_id)
         payload = None
         if fingerprint is not None or number is not None:
-            payload = _payload(fingerprint, number)
+            payload = _payload(fingerprint, number, text_hash)
         with self._connection() as connection:
             row = self._read(connection, key) if connection is not None else None
             if row is not None and payload is not None and row[4] != payload:
@@ -237,8 +238,8 @@ class PromptReceipts:
                                          status=409, code='prompt_request_conflict')
         return self._receipt(request_id, row)
 
-    def reserve(self, source, request_id, fingerprint, number, terminal):
-        key, signature = _request(source, request_id), _signature(source, fingerprint, number, terminal)
+    def reserve(self, source, request_id, fingerprint, number, terminal, *, text_hash=None):
+        key, signature = _request(source, request_id), _signature(source, fingerprint, number, terminal, text_hash)
         with self._connection(create=True) as connection:
             connection.execute('BEGIN IMMEDIATE')
             row = self._read(connection, key)
@@ -250,13 +251,13 @@ class PromptReceipts:
                 raise PromptReceiptError('질문 응답 기록 한도에 도달했습니다. 터미널에서 확인해 주세요.',
                                          status=409, code='prompt_receipts_full')
             connection.execute('INSERT INTO receipts VALUES (?,?,?,?,?,?)',
-                               (key, signature, number, 'unconfirmed', 'reserved', _payload(fingerprint, number)))
+                               (key, signature, number, 'unconfirmed', 'reserved', _payload(fingerprint, number, text_hash)))
             connection.execute('COMMIT')
         return {'requestId': request_id, 'status': 'unconfirmed', 'number': number,
                 'reasonCode': 'reserved', 'reserved': True}
 
-    def finish(self, source, request_id, fingerprint, number, terminal, *, status, reason_code=None):
-        key, signature = _request(source, request_id), _signature(source, fingerprint, number, terminal)
+    def finish(self, source, request_id, fingerprint, number, terminal, *, status, reason_code=None, text_hash=None):
+        key, signature = _request(source, request_id), _signature(source, fingerprint, number, terminal, text_hash)
         reason_code = reason_code if reason_code is not None else ('answered' if status == 'answered' else 'delivery_unconfirmed')
         if status not in ('answered', 'unconfirmed') or not isinstance(reason_code, str) or not REASON.fullmatch(reason_code):
             _invalid()
@@ -276,9 +277,9 @@ class PromptReceipts:
             connection.execute('COMMIT')
         return self._receipt(request_id, row)
 
-    def cancel_not_sent(self, source, request_id, fingerprint, number, terminal):
+    def cancel_not_sent(self, source, request_id, fingerprint, number, terminal, *, text_hash=None):
         """Only call after InputNotSent proves that this reservation sent no keys."""
-        key, signature = _request(source, request_id), _signature(source, fingerprint, number, terminal)
+        key, signature = _request(source, request_id), _signature(source, fingerprint, number, terminal, text_hash)
         with self._connection() as connection:
             if connection is None:
                 return False
