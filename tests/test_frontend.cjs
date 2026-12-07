@@ -19643,6 +19643,48 @@ for (const blocks of [true, false]) {
     await status;
     assert.equal(field().value, '');
   });
+
+  test(`Codex question text shares the answer route, while approval stays choices only (${blocks ? 'AgentBlocks' : 'plain card'})`, async () => {
+    const requests = [];
+    const c = client(async (url, opts) => {
+      if (url !== '/api/chat/prompt') return { ok: true, status: 200, json: async () => ({ messages: [] }) };
+      const body = JSON.parse(opts.body);
+      requests.push(body);
+      return { ok: true, status: 200, json: async () => ({ requestId: body.requestId, number: body.number, status: 'answered' }) };
+    }, noChatTimers);
+    if (blocks) vm.runInContext(agentBlocksSource, c.context);
+    const { s, entry } = selectChat(c, { agent: 'codex', id: 'codex-question-session' });
+    c.drawDetail(s);
+    const base = { agent: 'codex', multi: false, current: 1, question: 'Choose an option.',
+      options: [{ number: 1, label: 'Option 1' }, { number: 2, label: 'Option 2' }] };
+    const show = (prompt) => {
+      entry.data = { ...entry.data, prompt, phase: 'needs_input' };
+      c.renderPrompt(s, entry.data);
+    };
+    const card = c.get('chat-prompt');
+    const field = () => findClass(card, 'chat-prompt-text-input')[0];
+    show({ ...base, fingerprint: 'a'.repeat(64), options: [...base.options,
+      { number: 3, label: 'No, and tell Codex what to do differently (esc)' }] });
+    assert.equal(field(), undefined);
+    const layout = 'codexQuestion', first = 'b'.repeat(64), second = 'c'.repeat(64);
+    const options = [...base.options, { number: 3, label: 'None of the above', extra: true }];
+    show({ ...base, layout, options, fingerprint: first, textNumber: 3 });
+    assert.ok(field());
+    assert.doesNotMatch(textOf(card), /None of the above/);
+    field().value = '직접 답변 🐱';
+    field().events.input();
+    await findClass(findClass(card, 'chat-prompt-text')[0], 'primary')[0].events.click();
+    assert.deepEqual([requests[0].action, requests[0].fingerprint, requests[0].number, requests[0].text],
+      ['answer', first, 3, '직접 답변 🐱']);
+    show({ ...base, layout, fingerprint: second, question: 'Share details.', current: null, options: [], textNumber: 1 });
+    assert.equal(card.hidden, false);
+    assert.ok(field());
+    assert.doesNotMatch(textOf(card), /현재 선택 위치를 확인하지 못했습니다/);
+    field().value = '자유 입력';
+    field().events.input();
+    await findClass(findClass(card, 'chat-prompt-text')[0], 'primary')[0].events.click();
+    assert.deepEqual([requests[1].fingerprint, requests[1].number, requests[1].text], [second, 1, '자유 입력']);
+  });
 }
 
 test('a menu on the board terminal is drawn as a choice block and sends the picked number on the second tap', async () => {

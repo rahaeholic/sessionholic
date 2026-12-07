@@ -90,7 +90,7 @@ FORGOTTEN_LIMIT = 1000
 HISTORY_LIMIT = 20000
 SCROLL_LIMIT = 200
 WHEEL_LIMIT = 40
-KEY_NAMES = frozenset(("Up", "Down", "Enter"))
+KEY_NAMES = frozenset(("Up", "Down", "Tab", "Enter"))
 KEY_LIMIT = 40
 # Evaluated by tmux immediately before dispatch. A launcher's own pane PID can
 # stay alive after its foreground Claude child has exited or left the tty.

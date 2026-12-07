@@ -170,6 +170,49 @@ CODEX_APPROVAL = """\
 
   Press enter to confirm or esc to cancel
 """
+# Codex rust-v0.174.0 request_user_input_{options,options_notes_visible,freeform}.snap
+# and approval_overlay__tests__network_exec_prompt.snap, with right padding removed.
+CODEX_QUESTION = """\
+  Question 1/1 (1 unanswered)
+  Choose an option.
+
+  › 1. Option 1           First choice.
+    2. Option 2           Second choice.
+    3. Option 3           Third choice.
+    4. None of the above  Optionally, add details in notes (tab)
+
+  tab to add notes | enter to submit answer | esc to interrupt
+"""
+CODEX_FREEFORM = """\
+  Question 1/1 (1 unanswered)
+  Share details.
+
+  › Type your answer (optional)
+
+
+
+
+  enter to submit answer | esc to interrupt
+"""
+CODEX_NETWORK_APPROVAL = """\
+  Do you want to approve network access to "example.com"?
+
+  Reason: network request blocked
+
+› 1. Yes, just this once (y)
+  2. Yes, and allow this host for this conversation (a)
+  3. Yes, and allow this host in the future (p)
+  4. No, and tell Codex what to do differently (esc)
+
+  Press enter to confirm or esc to cancel
+"""
+
+
+def codex_notes(question, field):
+    return question.split('  tab to add notes', 1)[0] + (
+        f'  › {field}\n\n\n\n\n\n  tab or esc to clear notes | enter to submit answer\n')
+
+
 ANSWER_WITH_LIST = """\
 ● 다음 단계 후보입니다.
 
@@ -255,6 +298,35 @@ class MenuParserTest(unittest.TestCase):
             'Yes, proceed (y)', "Yes, and don't ask again for commands that start with `rm` (p)",
             'No, and tell Codex what to do differently (esc)'])
         self.assertEqual(menu['current'], 1)
+        network = chat.parse_menu(CODEX_NETWORK_APPROVAL)
+        self.assertEqual(network['options'][-1]['label'], 'No, and tell Codex what to do differently (esc)')
+        self.assertNotIn('textNumber', network)
+
+    def test_codex_question_fingerprint_stays_across_cursor_and_notes_changes(self):
+        menu = chat.parse_menu(CODEX_QUESTION)
+        moved = CODEX_QUESTION.replace('› 1.', '  1.').replace('  4.', '› 4.')
+        focused = chat.parse_menu(codex_notes(moved, '\x1b[2mAdd notes\x1b[0m'), text='다른 안')
+        filled = chat.parse_menu(codex_notes(moved, '다른 안'), text='다른 안')
+        self.assertEqual((menu['layout'], menu['current'], menu['textNumber']), ('codexQuestion', 1, 4))
+        self.assertEqual(self.options(menu)[:2], [(1, 'Option 1', 'First choice.'), (2, 'Option 2', 'Second choice.')])
+        self.assertTrue(menu['options'][-1]['extra'])
+        self.assertEqual(focused['current'], 4)
+        self.assertTrue(focused['textReady'])
+        self.assertTrue(filled['textMatches'])
+        self.assertTrue(filled['draft'])
+        self.assertNotIn('다른 안', json.dumps(filled, ensure_ascii=False))
+        self.assertEqual({focused['fingerprint'], filled['fingerprint'], chat.parse_menu(moved)['fingerprint']},
+                         {menu['fingerprint']})
+        for screen in (CODEX_QUESTION.replace('1/1', '2/2'),
+                       CODEX_QUESTION.replace('First choice.', 'Changed description.')):
+            self.assertNotEqual(chat.parse_menu(screen)['fingerprint'], menu['fingerprint'])
+
+    def test_codex_freeform_and_unsupported_footers(self):
+        menu = chat.parse_menu(CODEX_FREEFORM)
+        self.assertEqual((menu['options'], menu['current'], menu['textNumber']), ([], None, 1))
+        self.assertIsNone(chat.parse_menu(CODEX_FREEFORM.replace('enter to submit', '⌃j to submit')))
+        self.assertIsNone(chat.parse_menu(CODEX_QUESTION.replace('tab to add notes', 'option 1/4 | tab to add notes')))
+        self.assertIsNone(chat.parse_menu(CODEX_QUESTION + '\n› Ask Codex to do anything\n'))
 
     def test_cursor_position_is_not_part_of_the_fingerprint(self):
         first = chat.parse_menu(CODEX_APPROVAL)
@@ -1013,6 +1085,82 @@ class ChatTest(unittest.TestCase):
         with self.assertRaises(chat.PromptRejected) as caught:
             self.chat.prompt({'source': REF, 'action': 'open'})
         self.assertEqual(caught.exception.code, 'terminal_required')
+
+    def test_codex_question_text_uses_tab_then_verified_paste_and_receipt(self):
+        terms = self.codex_terminal()
+        terms.screen = CODEX_QUESTION
+        menu = self.chat.prompt({'source': REF, 'action': 'open'})['prompt']
+        moved = CODEX_QUESTION.replace('› 1.', '  1.').replace('  4.', '› 4.')
+        text = '다른 방법으로 진행해 주세요'
+        terms.screens = [CODEX_QUESTION, moved, codex_notes(moved, '\x1b[2mAdd notes\x1b[0m'),
+                         codex_notes(moved, text), '› Ask Codex to do anything\n']
+        payload = {'source': REF, 'action': 'answer', 'fingerprint': menu['fingerprint'],
+                   'number': menu['textNumber'], 'requestId': 'answer-codex-01', 'text': text}
+        with patch.object(chat.time, 'sleep'):
+            result = self.chat.prompt(payload)
+        self.assertEqual(result['status'], 'answered')
+        self.assertEqual(terms.keys, [(CODEX_TERMINAL_ID, keys) for keys in (['Down'] * 3, ['Tab'], ['Enter'])])
+        self.assertEqual(terms.pastes, [(CODEX_TERMINAL_ID, text, False)])
+        before = list(terms.log)
+        self.assertEqual(self.chat.prompt(payload)['status'], 'answered')
+        self.assertEqual(self.chat.prompt({'source': REF, 'action': 'status',
+                                           'requestId': payload['requestId']})['status'], 'answered')
+        with self.assertRaises(chat.PromptRejected):
+            self.chat.prompt({**payload, 'text': '다른 입력'})
+        self.assertEqual(terms.log, before)
+
+    def test_codex_freeform_and_notes_without_other_accept_text(self):
+        text = '첫 번째 줄에   이어지는 답'
+        question = CODEX_QUESTION.replace('    4. None of the above  Optionally, add details in notes (tab)\n', '')
+        for i, (screen, focused, filled, keys) in enumerate((
+            (CODEX_FREEFORM, CODEX_FREEFORM.replace('Type your answer (optional)',
+                '\x1b[2mType your answer (optional)\x1b[0m'),
+             CODEX_FREEFORM.replace('Type your answer (optional)', '첫 번째 줄에\n    이어지는 답'), [['Enter']]),
+            (question, codex_notes(question, '\x1b[2mAdd notes\x1b[0m'), codex_notes(question, text),
+             [['Tab'], ['Enter']]),
+        )):
+            with self.subTest(i=i), patch.object(chat.time, 'sleep'):
+                terms = self.codex_terminal()
+                menu = chat.parse_menu(screen)
+                terms.screens = [screen, *([screen] if i else []), focused, filled, '› Ready\n']
+                result = self.chat.prompt({'source': REF, 'action': 'answer', 'fingerprint': menu['fingerprint'],
+                                           'number': 1, 'requestId': f'answer-codex-free-{i}', 'text': text})
+                self.assertEqual(result['status'], 'answered')
+                self.assertEqual(terms.keys, [(CODEX_TERMINAL_ID, press) for press in keys])
+                self.assertEqual(terms.pastes, [(CODEX_TERMINAL_ID, text, False)])
+
+    def test_codex_text_rejects_approval_stale_wrong_option_and_bad_input(self):
+        terms = self.codex_terminal()
+        terms.screen = CODEX_QUESTION
+        question = chat.parse_menu(CODEX_QUESTION)['fingerprint']
+        payload = {'source': REF, 'action': 'answer', 'fingerprint': question, 'number': 4,
+                   'requestId': 'answer-codex-02', 'text': '직접 입력'}
+        for change in ({'number': 2}, {'fingerprint': '0' * 64}, {'text': 'a\nb'},
+                       {'text': 'x' * 257}, {'text': ' trailing'}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.chat.prompt({**payload, **change})
+        terms.screen = CODEX_NETWORK_APPROVAL
+        with self.assertRaises(chat.PromptRejected):
+            self.chat.prompt({**payload, 'fingerprint': chat.parse_menu(terms.screen)['fingerprint']})
+        self.assertEqual(terms.keys, [])
+        self.assertEqual(terms.pastes, [])
+
+    def test_codex_text_never_submits_a_terminal_draft_or_unverified_paste(self):
+        text = '직접 입력'
+        menu = chat.parse_menu(CODEX_FREEFORM)
+        for i, (focused, pasted) in enumerate((
+            (CODEX_FREEFORM, False),  # The placeholder words are a typed draft, without dim styling.
+            (CODEX_FREEFORM.replace('Type your answer (optional)',
+                                    '\x1b[2mType your answer (optional)\x1b[0m'), True),
+        )):
+            with self.subTest(pasted=pasted), patch.object(chat.time, 'sleep'):
+                terms = self.codex_terminal()
+                terms.screens = [CODEX_FREEFORM, focused, CODEX_FREEFORM.replace('Type your answer (optional)', '다른 값')]
+                payload = {'source': REF, 'action': 'answer', 'fingerprint': menu['fingerprint'],
+                           'number': 1, 'requestId': f'answer-codex-draft-{i}', 'text': text}
+                self.assertEqual(self.chat.prompt(payload)['status'], 'unconfirmed')
+                self.assertEqual(terms.keys, [])
+                self.assertEqual(terms.pastes, [(CODEX_TERMINAL_ID, text, False)] if pasted else [])
 
 
 def wait_for(predicate, timeout=3):

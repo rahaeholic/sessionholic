@@ -369,6 +369,103 @@ ASK_CURSOR_RESET = r'\x1b\[(?:0(?:;[0-9;]+)?|27)m'
 ASK_EMPTY_CURSOR = re.compile(ASK_REVERSE_CELL + 'T' + ASK_CURSOR_RESET + r'ype something\.?(?:\x1b\[[0-9;]*m)*$')
 ASK_TEXT_CURSOR = re.compile(ASK_REVERSE_CELL + ' ' + ASK_CURSOR_RESET + r'(?:\x1b\[[0-9;]*m)*$')
 
+CODEX_QUESTION = re.compile(r'^Question (\d+/\d+)(?: \(\d+ unanswered\))?(?: · auto-resolves in .+)?$')
+CODEX_QUESTION_FOOTER = re.compile(
+    r'^(?:tab to add notes\b|tab or esc to clear notes\b|\S+ to submit (?:answer|all)\b|option \d+/\d+\b)')
+CODEX_QUESTION_HINT = re.compile(r'^(?:\S+ to interrupt\b|←/→ to navigate questions\b|.+ change question\b)')
+CODEX_OTHER = 'None of the above'
+CODEX_OTHER_DETAIL = 'Optionally, add details in notes (tab)'
+
+
+def _codex_question(screen, styled, text):
+    """Read the 0.174 request_user_input overlay. An empty dict means it can't be driven safely."""
+    lines = screen.rstrip().split('\n')
+    footer = next((i for i in range(max(0, len(lines) - MENU_TAIL), len(lines))
+                   if CODEX_QUESTION_FOOTER.match(lines[i].strip())), None)
+    if footer is None:
+        return None
+    header = next((i for i in range(footer - 1, -1, -1) if CODEX_QUESTION.fullmatch(lines[i].strip())), None)
+    if header is None:
+        return None
+    progress = CODEX_QUESTION.fullmatch(lines[header].strip())[1]
+    margin = lines[header][:_indent(lines[header])]
+    if any(row[:_indent(row)] != margin or not (CODEX_QUESTION_FOOTER.match(row.strip())
+           or CODEX_QUESTION_HINT.match(row.strip())) for row in lines[footer:]):
+        return None
+    hints = ' '.join(row.strip() for row in lines[footer:]).replace(' | ', ' ')
+    if hints.startswith('option ') or not re.search(r'\benter to submit (?:answer|all)\b', hints):
+        return {}
+    choosing = hints.startswith('tab to add notes')
+    notes = hints.startswith('tab or esc to clear notes')
+    body = lines[header + 1:footer]
+    editor = None
+    if not choosing:
+        editor = next((i for i in range(len(body) - 1, -1, -1)
+                       if body[i].startswith(margin + '› ') or body[i].rstrip() == margin + '›'), None)
+        if editor is None:
+            return {}
+        field = body[editor:]
+        body = body[:editor]
+    option_rows = []
+    if choosing or notes:
+        for i, row in enumerate(body):
+            match = MENU_OPTION.fullmatch(row.rstrip())
+            if match and match.start(3) == len(margin) + 2 and row.startswith((margin + '› ', margin + '  ')):
+                option_rows.append((i, match))
+        if not option_rows or [int(match[3]) for _, match in option_rows] != list(range(1, len(option_rows) + 1)):
+            return {}
+    question_rows = body[:option_rows[0][0]] if option_rows else body
+    question = '\n'.join(row[len(margin):].rstrip() for row in question_rows).strip()
+    if not question:
+        return {}
+    options, cursors = [], []
+    for i, (start, match) in enumerate(option_rows):
+        stop = option_rows[i + 1][0] if i + 1 < len(option_rows) else len(body)
+        label, *inline = re.split(r' {2,}', match[4], maxsplit=1)
+        detail = '\n'.join(inline + [row.strip() for row in body[start + 1:stop] if row.strip()])
+        number = int(match[3])
+        options.append({'number': number, 'label': label, 'detail': detail})
+        if match[2]:
+            cursors.append(number)
+    if options and len(cursors) != 1:
+        return {}
+    current = cursors[0] if cursors else None
+    other = options[-1] if options else None
+    if other and other['label'] == CODEX_OTHER and ' '.join(other['detail'].split()) == CODEX_OTHER_DETAIL:
+        other['extra'] = True
+    else:
+        other = None
+    fingerprint = hashlib.sha256(json.dumps(
+        ['codexQuestion', progress, question, [[o['number'], o['label'], o['detail']] for o in options]],
+        ensure_ascii=False).encode()).hexdigest()
+    menu = {'layout': 'codexQuestion', 'question': f'Question {progress}\n{question}',
+            'options': options, 'current': current, 'multi': False, 'fingerprint': fingerprint,
+            'textNumber': other['number'] if other else current if options else 1}
+    if editor is not None:
+        placeholder = 'Add notes' if notes else 'Type your answer (optional)'
+        content = field[0][len(margin) + 2:].rstrip()
+        continuation = [row[len(margin) + 2:].rstrip() for row in field[1:] if row.strip()]
+        empty = content == placeholder and not continuation
+        if styled:
+            typed, dim = _typed_after_prompt(styled[header + 1 + editor], details=True)
+            if empty and dim and not typed:
+                menu['textReady'] = True
+            # Spaces hanging off a line wrap may be absent from the pane capture.
+            # Refuse any difference in the visible text before sending Enter.
+            remaining = text
+            for i, part in enumerate([content, *continuation]):
+                if i and not remaining.startswith(part):
+                    remaining, part = remaining.lstrip(' '), part.lstrip(' ')
+                if not remaining.startswith(part):
+                    break
+                remaining = remaining[len(part):]
+            else:
+                if not remaining and typed:
+                    menu['textMatches'] = True
+        if notes or not empty:
+            menu['draft'] = True
+    return menu
+
 
 def _ask_text_matches(rows, text):
     # Claude draws a reverse-video space after the last typed character. The empty
@@ -468,6 +565,9 @@ def parse_menu(screen, *, text=None):
     screen = str(screen or '').replace('\r', '')
     styled = screen.split('\n') if text is not None else ()
     plain = SGR.sub('', screen) if styled else screen
+    codex = _codex_question(plain, styled, text)
+    if codex is not None:
+        return codex or None
     lines, ask = _ask_lines(_screen_lines(plain), plain.split('\n'), styled, text)
     last = next((index for index in range(len(lines) - 1, -1, -1) if lines[index]), None)
     if last is None:
@@ -1390,7 +1490,7 @@ class Chat:
                 raise ValueError('선택지 번호가 올바르지 않습니다.')
             numbers = sorted(numbers)
         text = data.get('text')
-        if 'text' in data and (source['agent'] != 'claude' or numbers is not None
+        if 'text' in data and (source['agent'] not in ('claude', 'codex') or numbers is not None
                 or not isinstance(text, str) or not 1 <= len(text) <= PROMPT_TEXT_LIMIT
                 or text != text.strip() or any(unicodedata.category(c) in ('Cc', 'Cs', 'Zl', 'Zp') for c in text)):
             raise ValueError('직접 입력은 앞뒤 공백 없이 한 줄로 1~256자까지 보낼 수 있습니다.')
@@ -1429,14 +1529,26 @@ class Chat:
         return {'prompt': self._screen_prompt(terminal, source)}
 
     @staticmethod
-    def _answer_refusal(menu, fingerprint, number, numbers=None, *, text=None, chat_choice=False):
+    def _answer_refusal(menu, fingerprint, number, numbers=None, *, agent, text=None, chat_choice=False):
         if menu is None or menu['fingerprint'] != fingerprint:
             return PROMPT_CHANGED
         options = {option['number']: option for option in menu['options']}
         chosen = numbers if numbers is not None else [number]
-        if text is not None:
+        if menu.get('layout') == 'codexQuestion':
+            if agent != 'codex' or menu.get('draft') or numbers is not None:
+                return PROMPT_CHANGED
+            if text is not None:
+                other = options.get(menu['textNumber'], {}).get('extra')
+                if (other and number != menu['textNumber']
+                        or not options and number != menu['textNumber']):
+                    return '이 선택지에는 직접 입력을 보낼 수 없습니다. 질문을 다시 확인해 주세요.'
+                if not options:
+                    return None
+            elif options.get(number, {}).get('extra'):
+                return '이 선택지에는 직접 입력으로 답해 주세요.'
+        elif text is not None:
             option = options.get(number, {})
-            if (menu.get('layout') != 'ask' or menu['multi'] or menu.get('draft')
+            if (agent != 'claude' or menu.get('layout') != 'ask' or menu['multi'] or menu.get('draft')
                     or not option.get('extra') or not ASK_TYPE.fullmatch(option['label'])):
                 return '이 선택지에는 직접 입력을 보낼 수 없습니다. 질문을 다시 확인해 주세요.'
         elif chat_choice and menu['multi']:
@@ -1518,7 +1630,8 @@ class Chat:
                            and menu.get('layout') == 'ask' and any(
                                option['number'] == number and option.get('extra') and option['label'] == ASK_CHAT
                                for option in menu['options']))
-            reason = self._answer_refusal(menu, fingerprint, number, numbers, text=text, chat_choice=chat_choice)
+            reason = self._answer_refusal(menu, fingerprint, number, numbers, agent=source['agent'],
+                                          text=text, chat_choice=chat_choice)
             if reason is None and numbers is not None and len(self._multi_keys(menu, numbers)) + 1 > PROMPT_KEY_LIMIT:
                 reason = '메뉴에 없는 선택지입니다. 질문을 다시 확인해 주세요.'
             if reason:
@@ -1527,7 +1640,10 @@ class Chat:
             if not reservation['reserved']:
                 return self._prompt_receipt_view(reservation)
             staged = text is not None or chat_choice
-            if numbers is None:
+            codex_text = text is not None and menu.get('layout') == 'codexQuestion'
+            if codex_text and not menu['options']:
+                keys = []
+            elif numbers is None:
                 current = menu['current']
                 target = number
                 if chat_choice and menu['multi']:
@@ -1563,7 +1679,11 @@ class Chat:
                 except (RuntimeError, OSError, ValueError, KeyError):
                     sent = False
             if sent and staged:
-                sent = self._submit_ask_row(terminal, fingerprint, number, text, bool(keys))
+                if codex_text:
+                    sent = self._submit_codex_text(terminal, fingerprint, number, text, bool(keys),
+                                                   bool(menu['options']))
+                else:
+                    sent = self._submit_ask_row(terminal, fingerprint, number, text, bool(keys))
             after = None
             if sent:
                 time.sleep(PROMPT_SETTLE)
@@ -1620,6 +1740,36 @@ class Chat:
                 if (not filled or filled['fingerprint'] != fingerprint or filled['current'] != number
                         or not filled.get('textMatches')):
                     return False
+            self.workflow.terminals.send_keys(terminal['id'], ['Enter'])
+            return True
+        except (RuntimeError, OSError, ValueError, KeyError):
+            return False
+
+    def _submit_codex_text(self, terminal, fingerprint, number, text, moved, has_options):
+        """Open notes on the verified option, then paste and submit only into that editor."""
+        def capture():
+            menu = parse_menu(self._capture_terminal(terminal, styled=True), text=text)
+            if (menu and menu['fingerprint'] == fingerprint
+                    and menu['current'] == (number if has_options else None)):
+                return menu
+            return {}
+
+        try:
+            if moved:
+                time.sleep(PROMPT_SETTLE)
+            focused = capture()
+            if has_options:
+                if not focused or focused.get('draft'):
+                    return False
+                self.workflow.terminals.send_keys(terminal['id'], ['Tab'])
+                time.sleep(PROMPT_SETTLE)
+                focused = capture()
+            if not focused.get('textReady'):
+                return False
+            self.workflow.terminals.paste(terminal['id'], text, submit=False)
+            time.sleep(PROMPT_SETTLE)
+            if not capture().get('textMatches'):
+                return False
             self.workflow.terminals.send_keys(terminal['id'], ['Enter'])
             return True
         except (RuntimeError, OSError, ValueError, KeyError):
