@@ -10696,7 +10696,7 @@ test('wide touch screens read like the PC: its text size and 820px column, a pho
   assert.doesNotMatch(wide[1], /--fs-(body|sub):/);
   assert.match(wide[1], /--detail-pad: max\(16px, calc\(\(100% - 820px\) \/ 2\)\);/);
   assert.match(cssBlock(css, ':root')['--detail-pad'], /calc\(\(100% - 820px\) \/ 2\)/, 'the same column as the PC');
-  assert.match(wide[1], /\.chat-prompt \{\s*margin-inline: var\(--detail-pad\);/, 'the question card sits in the same column');
+  assert.match(css, /^\.messages \{[^}]*padding: 8px var\(--detail-pad\) 24px;/m, 'messages and the question share one column');
   const list = css.match(/@media \(pointer: coarse\) and \(min-width: 701px\) and \(max-width: 1023px\) and \(min-height: 521px\) \{([\s\S]*?)\n\}/);
   assert.ok(list);
   assert.match(list[1], /\.layout \{\s*grid-template-columns: clamp\(256px, 33vw, 300px\) minmax\(0, 1fr\);/);
@@ -17741,9 +17741,9 @@ test('터미널 크기는 포커스를 받은 창만 보내고 재포커스 때 
   vm.runInContext('fitTerminal()', c.context); await timers.at(-1).fn(); assert.equal(calls.length, 2);
 });
 
-test('통합 터미널의 작성창·승인 영역은 보이고 raw 작성창은 숨기는 스타일이다', () => {
+test('통합 터미널은 작성창을 유지하고 대화 목록과 질문 카드를 숨긴다', () => {
   const css = styleSheet();
-  assert.match(css, /is-terminal-mode > :not\(\.detail-head\).*:not\(\.chat-composer\):not\(\.chat-prompt\)/);
+  assert.match(css, /is-terminal-mode > :not\(\.detail-head\):not\(\.detail-mode-tabs\):not\(\.detail-terminal-host\):not\(\.chat-composer\):not\(\.continue-disclosure\) \{ display: none !important;/);
   assert.match(css, /has-session-composer \.draft-panel \{ display: none;/);
   assert.doesNotMatch(css, /is-record-mode > \.chat-composer[^}]*display:\s*none/);
 });
@@ -19431,6 +19431,60 @@ const ASK_RECORD = { status: 'open', questions: [
     { label: '사과와 배를 섞은 아주 긴 이름의 과일 바구니를 새로 만들기', description: '이틀 걸림' },
     { label: '배', description: '시원함' }, { label: '귤', description: '새콤함' }] }] };
 
+test('새 질문은 대화 맨 끝에 붙고, 위를 읽는 중이면 질문으로 이동할 때까지 읽던 곳을 유지한다', () => {
+  const c = client(undefined, noChatTimers);
+  const { s, entry } = selectChat(c);
+  c.drawDetail(s);
+  const list = scrollingList(c, { scrollHeight: 3000, clientHeight: 600 });
+  const card = c.get('chat-prompt'), jump = c.get('jump-bottom');
+  const messages = [{ role: 'user', text: '계획을 확인해 주세요' }];
+  entry.data.phase = 'working';
+  c.renderMessages(s, messages);
+  assert.equal(list.children.at(-1), card);
+  assert.match(list.children.at(-2).className, /msg-working/);
+  assert.equal(card.attributes['aria-live'], 'polite');
+  for (const rule of styleSheet().matchAll(/^\.chat-prompt(?:-question)? \{[^}]*\}/gm))
+    assert.doesNotMatch(rule[0], /max-height|overflow-y|overflow\s*:/);
+  const prompt = { agent: 'codex', fingerprint: 'question-1', current: 1, options: [{ number: 1, label: '계속' }] };
+  const show = (question) => {
+    Object.assign(entry.data, { prompt: question, phase: 'needs_input' });
+    c.renderPrompt(s, entry.data);
+  };
+  Object.assign(card, { offsetTop: 3000, offsetHeight: 340 });
+  Object.defineProperty(list, 'scrollHeight', { get: () => card.hidden ? 3000 : card.offsetTop + card.offsetHeight + 24 });
+  assert.equal(list.scrollTop, 2400);
+  show(prompt);
+  assert.equal(list.scrollTop, 2764, '처음 질문이 생기면 목록 끝을 따라간다');
+  assert.equal(jump.hidden, true, '질문이 이미 보인다');
+  card.offsetHeight = 100;
+  list.scrollTop = 2398;
+  c.readingScroll(list);
+  assert.equal(jump.hidden, false, '일반 맨 아래 버튼보다 가까워도 질문이 가려지면 표시한다');
+  assert.equal(jump.textContent, '질문에 답하기 ↓');
+  card.offsetHeight = 340;
+  list.scrollTop = 1600;
+  c.readingScroll(list);
+  show({ ...prompt, fingerprint: 'question-2' });
+  c.renderMessages(s, [...messages, { role: 'assistant', text: '확인이 필요합니다' }]);
+  assert.equal(list.scrollTop, 1600, '질문 지문과 메시지가 바뀌어도 읽던 위치를 유지한다');
+  assert.equal(list.children.at(-1), card);
+  assert.equal(jump.textContent, '질문에 답하기 ↓');
+  assert.equal(jump.attributes['aria-label'], '질문에 답하기');
+  // A tall card cannot fit on screen at once.
+  card.offsetHeight = 1000;
+  jump.events.click();
+  assert.equal(list.scrollTop, 2992, '카드 끝 대신 머리로 이동한다');
+  assert.equal(card.focusCount, 1);
+  assert.equal(jump.textContent, '↓ 새 메시지 1', '카드가 보이면 기존 이동 버튼으로 돌아온다');
+  list.scrollTop = 1600;
+  c.readingScroll(list);
+  show(null);
+  assert.equal(jump.textContent, '↓ 새 메시지 1', '질문이 닫히면 대화의 새 메시지 수를 보여 준다');
+  jump.events.click();
+  assert.equal(list.scrollTop, 2400);
+  assert.equal(jump.hidden, true);
+});
+
 for (const blocks of [true, false]) {
   test(`a Claude free-text answer preserves the draft and avoids IME Enter (${blocks ? 'AgentBlocks' : 'plain card'})`, async () => {
     const requests = [], storage = draftStorage();
@@ -19462,13 +19516,14 @@ for (const blocks of [true, false]) {
     doc.documentElement.style.setProperty = (name, value) => { vars[name] = value; };
     c.updateViewport();
     doc.activeElement = field();
-    Object.assign(card, { scrollTop: 200, clientTop: 1, clientHeight: 75,
+    const list = c.get('messages');
+    Object.assign(list, { scrollTop: 200, scrollHeight: 600, clientTop: 1, clientHeight: 75,
       getBoundingClientRect: () => ({ top: 220, bottom: 297 }) });
     field().getBoundingClientRect = () => ({ top: 274, bottom: 318 });
     viewport.visualViewport.height = 340;
     c.updateViewport();
     assert.equal(vars['--app-height'], '340px');
-    assert.equal(card.scrollTop, 222, 'keyboard resizing scrolls just enough for the complete field');
+    assert.equal(list.scrollTop, 222, 'keyboard resizing scrolls the conversation just enough for the complete field');
     doc.activeElement = null;
     assert.equal(send().disabled, true);
     field().value = '첫 줄\n다음 줄';
@@ -19477,6 +19532,27 @@ for (const blocks of [true, false]) {
     field().events.compositionstart();
     field().value = '2 한글 🐱 "따옴표"';
     field().events.input();
+    const composing = field();
+    composing.selectionStart = 2;
+    composing.selectionEnd = 4;
+    doc.activeElement = composing;
+    const remove = list.removeChild, insert = list.insertBefore;
+    list.removeChild = (child) => {
+      assert.notEqual(child, card, '대화가 다시 그려져도 조합 중인 노드를 떼지 않는다');
+      return remove.call(list, child);
+    };
+    list.insertBefore = (child, before) => {
+      assert.notEqual(child, card, '대화가 다시 그려져도 카드를 옮기지 않는다');
+      return insert.call(list, child, before);
+    };
+    c.renderMessages(s, [{ role: 'user', text: '색을 고르는 중' }]);
+    c.renderMessages(s, [{ role: 'assistant', text: '먼저 새 메시지' }]);
+    assert.equal(list.children.at(-1), card);
+    assert.equal(field(), composing);
+    assert.equal(doc.activeElement, composing);
+    assert.equal(composing.value, '2 한글 🐱 "따옴표"');
+    assert.equal(composing.promptComposing, true);
+    assert.deepEqual([composing.selectionStart, composing.selectionEnd], [2, 4]);
     field().events.keydown({ key: 'Enter', isComposing: true });
     field().events.keydown({ key: 'Enter' });
     assert.equal(requests.length, 0);
@@ -19484,6 +19560,7 @@ for (const blocks of [true, false]) {
     field().promptCompositionEnded = 0;
     let prevented = 0;
     const pointer = (button) => send().events.pointerdown({ button, preventDefault() { prevented++; } });
+    doc.activeElement = null;
     pointer(0);
     doc.activeElement = field();
     pointer(2);

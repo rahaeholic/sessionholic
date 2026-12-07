@@ -5463,19 +5463,13 @@ body.dock-solo .settings-lock { display: flex; }
   .detail-pane.is-reading .detail-head { transition: none; animation: none; }
 }
 
-/* Question / approval card, just above the composer. */
+/* Question / approval card at the end of the conversation. */
 .chat-prompt {
   flex: none;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-height: 55%;
-  margin: 0 12px 8px;
   padding: 12px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  /* A key moving the focus scrolls an option clear of the send kept at the bottom. */
-  scroll-padding-bottom: 72px;
   border: 1px solid var(--accent);
   border-radius: 14px;
   background: var(--surface);
@@ -5502,13 +5496,8 @@ body.dock-solo .settings-lock { display: flex; }
   font-size: var(--fs-sub);
 }
 .chat-prompt-question {
-  /* The question (the command to approve) keeps its height; the card scrolls as a whole. As
-     the card's one shrinkable child it was squeezed to half a line beside many options. */
-  flex-shrink: 0;
-  max-height: 9.5em;
   margin: 0;
   padding: 8px 10px;
-  overflow: auto;
   border-radius: 8px;
   background: var(--fill-soft);
   font-family: inherit;
@@ -5575,17 +5564,6 @@ body.dock-solo .settings-lock { display: flex; }
 }
 .chat-prompt .primary {
   min-height: 44px;
-  /* The question shows whole (the command to approve), so a long one with many options
-     scrolls the card: its send stays at the card's bottom, never scrolled out of sight. */
-  position: sticky;
-  bottom: 0;
-  z-index: 1;
-  /* It stops at the card's 12px padding: the mask covers that strip, so no option shows under it. */
-  box-shadow: 0 12px 0 2px var(--surface), 0 -6px 0 2px var(--surface);
-}
-.chat-prompt .primary:disabled {
-  /* Opaque over the options it may cover while they scroll under it. */
-  background: linear-gradient(var(--fill), var(--fill)), var(--surface);
 }
 .chat-prompt-text {
   display: flex;
@@ -5604,23 +5582,14 @@ body.dock-solo .settings-lock { display: flex; }
   color: var(--label);
   font-size: 16px;
 }
-.chat-prompt .chat-prompt-text .primary {
-  position: static;
-  box-shadow: none;
-}
-
 /* Wide touch screens (tablets) read like the PC: its text size and 820px
    reading column, so an iPad shows as much of a conversation as its screen
    allows (the board's text size setting still enlarges it). Without scrollbars
-   a narrower (portrait) conversation keeps a phone's 16px margins. The question
-   card stays in that column, and the list column leaves the conversation more
+   a narrower (portrait) conversation keeps a phone's 16px margins. The list column leaves the conversation more
    room than a phone has. Phones held sideways (short) keep their own rules. */
 @media (pointer: coarse) and (min-width: 701px) and (min-height: 521px) {
   :root {
     --detail-pad: max(16px, calc((100% - 820px) / 2));
-  }
-  .chat-prompt {
-    margin-inline: var(--detail-pad);
   }
 }
 @media (pointer: coarse) and (min-width: 701px) and (max-width: 1023px) and (min-height: 521px) {
@@ -8137,14 +8106,12 @@ input.switch:focus-visible {
 .launcher-chat-messages { min-height: 0; padding-top: 14px; }
 /* Native choices and their uncertain delivery receipts stay in the chat view.
    The visible terminal already owns that menu and its keyboard controls. */
-#detail.is-terminal-mode #chat-prompt { display: none; }
-.detail-pane.is-terminal-mode > :not(.detail-head):not(.detail-mode-tabs):not(.detail-terminal-host):not(.chat-composer):not(.chat-prompt):not(.continue-disclosure) { display: none !important; }
+.detail-pane.is-terminal-mode > :not(.detail-head):not(.detail-mode-tabs):not(.detail-terminal-host):not(.chat-composer):not(.continue-disclosure) { display: none !important; }
 .session-terminal-empty { height: 100%; min-height: 140px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: 24px; text-align: center; color: var(--label-2); background: var(--t-bg); }
 .session-terminal-empty p { max-width: 420px; line-height: 1.6; margin: 0; color: var(--t-label-2); }
 body.terminal-inline #terminal-screen.has-session-composer .draft-panel { display: none; }
 body.terminal-inline #terminal-screen.has-session-composer .terminal-header .terminal-title-group { display: none; }
 .detail-pane.is-terminal-mode > .chat-composer { flex: none; }
-.detail-pane.is-terminal-mode > .chat-prompt { flex: none; max-height: 32vh; overflow-y: auto; }
 .detail-pane.is-terminal-mode .detail-terminal { display: none; }
 .draft-mode-note { margin: 0 0 6px; color: var(--t-label-2); font-size: var(--fs-cap); }
 body.terminal-inline #terminal-screen { position: relative; inset: auto; z-index: auto; width: 100%; height: 100%; min-height: 0; padding: 0; }

@@ -4767,7 +4767,15 @@ function drawDetail(s) {
   sync.id = "conversation-sync-notice";
   sync.hidden = true;
   sync.setAttribute("role", "status");
-  const jump = button("↓", "jump-bottom", () => scrollMessagesToEnd());
+  const jump = button("↓", "jump-bottom", () => {
+    const question = offscreenPrompt(list);
+    if (!question) return scrollMessagesToEnd();
+    setMessagesScroll(list, question.top - 8);
+    list.pinned = messagesAtEnd(list);
+    list.promptCard.focus({ preventScroll: true });
+    rememberConversationView();
+    renderJump();
+  });
   jump.id = "jump-bottom";
   jump.hidden = true;
   jump.setAttribute("aria-label", "대화 맨 아래로");
@@ -4784,12 +4792,15 @@ function drawDetail(s) {
   hint.setAttribute("role", "status");
   const prompt = el("section", "chat-prompt");
   prompt.id = "chat-prompt";
+  prompt.tabIndex = -1;
   prompt.hidden = true;
   prompt.setAttribute("aria-live", "polite");
+  list.promptCard = prompt;
+  list.append(prompt);
   // 내 질문: between the sync line and the conversation, also in 집중 모드 (not for a bot's chat).
   const bot = sessionCategoryOf(s) === "bot";
   const context = el("details", "work-context"); context.id = "work-context"; context.hidden = true;
-  pane.append(bar, ...(bot ? [] : [context]), sync, ...(bot ? [] : [buildQuestionPin()]), list, jump, hint, prompt,
+  pane.append(bar, ...(bot ? [] : [context]), sync, ...(bot ? [] : [buildQuestionPin()]), list, jump, hint,
     ...(bot ? [botWatchNotice(s)] : [buildChatComposer(s), buildContinuePanel(s)]));
   setChromeVisible(state.chromeVisible);
   renderSessionRelations(s);
@@ -4975,7 +4986,9 @@ function renderPrompt(s, data, selected = selectedSession() || null) {
   const card = $("chat-prompt");
   if (!card || !currentChat(chatEntry(s), selected)) return;
   if (sessionRecordOnly(s)) {
-    card.hidden = true; card.chooseNumber = null; return;
+    card.hidden = true; card.chooseNumber = null;
+    renderJump();
+    return;
   }
   const entry = chatEntry(s);
   const prompt = data?.prompt && Array.isArray(data.prompt.options) && data.prompt.options.length ? data.prompt : null;
@@ -4999,6 +5012,7 @@ function renderPrompt(s, data, selected = selectedSession() || null) {
     entry.promptChoice = null;
     // A note belongs to the question it was written for.
     entry.promptNote = "";
+    renderJump();
     return;
   }
   const question = prompt ? prompt.fingerprint : "open";
@@ -5010,9 +5024,10 @@ function renderPrompt(s, data, selected = selectedSession() || null) {
   const active = document.activeElement;
   const focusedText = hasClass(active, "chat-prompt-text-input") && card.dataset.question === question;
   if (focusedText && active.promptComposing) return;
-  // A question that just appeared (or a different one) must not be missed:
-  // the bars come back. Re-renders of the same question leave them alone.
   const appeared = card.hidden || card.dataset.question !== question;
+  const list = $("messages");
+  // Check before revealing the card, while the end still means the end of the transcript.
+  const follow = appeared && pinnedToEnd(list);
   card.hidden = false;
   card.dataset.question = question;
   if (appeared) revealChrome();
@@ -5037,6 +5052,8 @@ function renderPrompt(s, data, selected = selectedSession() || null) {
       if (start != null) next?.setSelectionRange?.(start, end);
       keepPromptTextVisible();
     }
+    if (follow) keepAtEnd(list);
+    renderJump();
   };
   if (unresolved) nodes.push(el("p", "chat-prompt-note", promptRequestCopy(receipt)));
   if (!prompt) {
@@ -5255,13 +5272,13 @@ function promptExtraNodes(s, entry, prompt, sameRequest) {
 function keepPromptTextVisible() {
   const field = document.activeElement;
   if (!hasClass(field, "chat-prompt-text-input")) return;
-  const card = $("chat-prompt");
-  if (!card || card.hidden) return;
-  const top = card.getBoundingClientRect().top + card.clientTop;
+  const list = $("messages");
+  if (!list?.clientHeight || !list.promptCard || list.promptCard.hidden) return;
+  const top = list.getBoundingClientRect().top + (list.clientTop || 0);
   const bounds = field.getBoundingClientRect();
-  const clippedBelow = bounds.bottom - (top + card.clientHeight);
-  if (bounds.top < top) card.scrollTop += bounds.top - top;
-  else if (clippedBelow > 0) card.scrollTop += clippedBelow;
+  const clippedBelow = bounds.bottom - (top + list.clientHeight);
+  if (bounds.top < top) setMessagesScroll(list, list.scrollTop + bounds.top - top);
+  else if (clippedBelow > 0) setMessagesScroll(list, list.scrollTop + clippedBelow);
 }
 const choiceMask = (numbers) => numbers.reduce((mask, number) => mask + 2 ** (number - 1), 0);
 function promptBlockNodes(s, entry, card, prompt, receipt, sameRequest, messages) {
@@ -5620,17 +5637,25 @@ function scrollMessagesToEnd() {
   } else setMessagesScroll(list, list.scrollHeight);
   renderJump();
 }
+function offscreenPrompt(list) {
+  const card = list.promptCard;
+  if (!card || card.hidden || !list.clientHeight) return null;
+  const box = rowBox(list, card);
+  if (!box?.height) return null;
+  return box.top >= list.scrollTop + list.clientHeight || box.top + box.height <= list.scrollTop ? box : null;
+}
 function renderJump() {
   const list = $("messages");
   const jump = $("jump-bottom");
   if (!list || !jump) return;
   const far = list.scrollHeight - list.scrollTop - list.clientHeight > GESTURE.jumpShowPx;
   const unread = list.unread || 0;
-  jump.hidden = !far && !unread;
-  const label = unread ? `↓ 새 메시지 ${unread}` : "↓";
+  const question = offscreenPrompt(list);
+  jump.hidden = !question && !far && !unread;
+  const label = question ? "질문에 답하기 ↓" : unread ? `↓ 새 메시지 ${unread}` : "↓";
   if (jump.textContent !== label) jump.textContent = label;
-  jump.classList?.toggle?.("has-unread", unread > 0);
-  jump.setAttribute("aria-label", unread ? `새 메시지 ${unread}개, 맨 아래로` : "대화 맨 아래로");
+  jump.classList?.toggle?.("has-unread", !!question || unread > 0);
+  jump.setAttribute("aria-label", question ? "질문에 답하기" : unread ? `새 메시지 ${unread}개, 맨 아래로` : "대화 맨 아래로");
   // Float just above the conversation's bottom edge, whatever the composer height.
   const pane = $("detail");
   if (jump.style && pane?.clientHeight && Number.isFinite(list.offsetTop)) {
@@ -11880,6 +11905,8 @@ function renderMessages(s, messages, error = "", fresh = false, options = {}) {
     desired.unshift(notice);
   }
   desired.push(...tail);
+  // Keep the live card mounted as rows change around it, including during IME composition.
+  if (list.promptCard) desired.push(list.promptCard);
   const sameChildren = list.children.length === desired.length &&
     desired.every((child, index) => list.children[index] === child);
   // While reading back, the first row on screen that stays keeps its place:
