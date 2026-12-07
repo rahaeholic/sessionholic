@@ -4389,10 +4389,14 @@ function restoreConversationView(list) {
   if (!view || !list.conversationRows?.length || !list.clientHeight) return;
   list.pendingView = null;
   list.pinned = view.pinned;
+  if (view.pinned) {
+    stickMessagesToEnd(list);
+    return;
+  }
   const matches = list.conversationRows.filter((item) => item.key === view.anchor);
   const item = matches[Math.max(0, matches.length - 1 - (view.occurrence || 0))];
   const box = item && rowBox(list, item.row);
-  setMessagesScroll(list, view.pinned ? list.scrollHeight : box ? box.top - view.offset : view.top);
+  setMessagesScroll(list, box ? box.top - view.offset : view.top);
 }
 function select(key) {
   const previous = selectedSession(), entry = previous && state.chats.get(chatKey(sourceOf(previous)));
@@ -5269,16 +5273,15 @@ function promptExtraNodes(s, entry, prompt, sameRequest) {
   }
   return nodes;
 }
-function keepPromptTextVisible() {
+function keepPromptTextVisible(list = $("messages")) {
   const field = document.activeElement;
   if (!hasClass(field, "chat-prompt-text-input")) return;
-  const list = $("messages");
   if (!list?.clientHeight || !list.promptCard || list.promptCard.hidden) return;
   const top = list.getBoundingClientRect().top + (list.clientTop || 0);
   const bounds = field.getBoundingClientRect();
   const clippedBelow = bounds.bottom - (top + list.clientHeight);
-  if (bounds.top < top) setMessagesScroll(list, list.scrollTop + bounds.top - top);
-  else if (clippedBelow > 0) setMessagesScroll(list, list.scrollTop + clippedBelow);
+  if (bounds.top < top) setMessagesScroll(list, Math.floor(list.scrollTop + bounds.top - top));
+  else if (clippedBelow > 0) setMessagesScroll(list, Math.ceil(list.scrollTop + clippedBelow));
 }
 const choiceMask = (numbers) => numbers.reduce((mask, number) => mask + 2 ** (number - 1), 0);
 function promptBlockNodes(s, entry, card, prompt, receipt, sameRequest, messages) {
@@ -5427,7 +5430,7 @@ function keepAtEnd(list) {
     renderJump();
     return;
   }
-  setMessagesScroll(list, list.scrollHeight);
+  stickMessagesToEnd(list);
   list.unread = 0;
   renderJump();
 }
@@ -5499,6 +5502,11 @@ function setMessagesScroll(list, top) {
   list.scrollTop = top;
   list.lastScrollTop = list.scrollTop;
 }
+function stickMessagesToEnd(list) {
+  setMessagesScroll(list, list.scrollHeight);
+  // A short keyboard viewport can clip the focused field when it follows the card's end.
+  keepPromptTextVisible(list);
+}
 // Something above the conversation changed height (a notice, the header's text): a reader
 // scrolled back keeps the line being read where it was, as setReading does for the folding
 // header. A pinned list is put back at its end by keepAtEnd.
@@ -5528,7 +5536,7 @@ function setReading(reading, { stickBottom = false } = {}) {
   const chatInput = $("chat-input");
   if (chatInput && chatInput.placeholder !== "후속 메시지 없음") chatInput.placeholder = chatPlaceholder(false);
   if (list && typeof before === "number") {
-    if (stickBottom) list.scrollTop = list.scrollHeight;
+    if (stickBottom) stickMessagesToEnd(list);
     else {
       // The header folding moves the list; shift its scroll by the same amount
       // so the line being read stays exactly where it was.
@@ -5567,7 +5575,7 @@ function setTyping(typing) {
   const from = list?.scrollTop;
   if (typing) pane.classList.add("is-typing");
   else pane.classList.remove("is-typing");
-  if (list && atBottom) setMessagesScroll(list, list.scrollHeight);
+  if (list && atBottom) stickMessagesToEnd(list);
   // Back from typing with no scroll since: exactly the place it had (the shift into the
   // typing layout may have been cut short at the top).
   else if (list && restore !== null) setMessagesScroll(list, restore);
@@ -7658,7 +7666,7 @@ function resizeChatInput(entry, selected = selectedSession() || null) {
   const toggle = $("chat-expand");
   toggle.textContent = height > base + 1 || entry.expanded ? "접기" : "펼치기";
   toggle.setAttribute("aria-expanded", String(height > base + 1 || entry.expanded));
-  if (atBottom && list.clientHeight !== listHeight) setMessagesScroll(list, list.scrollHeight);
+  if (atBottom && list.clientHeight !== listHeight) stickMessagesToEnd(list);
   // A taller composer moves the bottom of the list: the 맨 아래 button sits above it again.
   renderJump();
 }
@@ -11942,7 +11950,7 @@ function renderMessages(s, messages, error = "", fresh = false, options = {}) {
   list.conversationRows = rows;
   const warningHeight = error ? list.conversationError.offsetHeight || 0 : 0;
   const anchorBox = anchor && !stick ? rowBox(list, anchor) : null;
-  if (stick) setMessagesScroll(list, list.scrollHeight);
+  if (stick) stickMessagesToEnd(list);
   else if (anchorBox) setMessagesScroll(list, anchorBox.top - anchorOffset);
   else if (!sameChildren) setMessagesScroll(list, scroll + warningHeight - oldWarningHeight);
   if (!options.readOnly) {

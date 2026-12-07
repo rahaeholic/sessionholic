@@ -19486,6 +19486,55 @@ test('새 질문은 대화 맨 끝에 붙고, 위를 읽는 중이면 질문으�
 });
 
 for (const blocks of [true, false]) {
+  test(`a focused question input stays visible after automatic bottom scrolling (${blocks ? 'AgentBlocks' : 'plain card'})`, () => {
+    const c = client(undefined, noChatTimers);
+    const resize = resizeObservers(c);
+    if (blocks) vm.runInContext(agentBlocksSource, c.context);
+    const { s, entry } = selectChat(c, { agent: 'claude', home: null, id: 'claude-session' });
+    c.drawDetail(s);
+    const list = scrollingList(c, { scrollHeight: 1700, clientHeight: 600 });
+    list.getBoundingClientRect = () => ({ top: 48 });
+    const messages = [{ role: 'user', text: '질문에 답해 주세요' }];
+    c.renderMessages(s, messages, '', true);
+    entry.data.prompt = { agent: 'claude', fingerprint: 'visible-input', layout: 'ask', current: 1, options: [
+      { number: 1, label: '계속' }, { number: 2, label: 'Type something.', extra: true },
+      { number: 3, label: 'Chat about this', extra: true }] };
+    c.renderPrompt(s, entry.data);
+    const field = findClass(c.get('chat-prompt'), 'chat-prompt-text-input')[0];
+    const doc = c.context.document;
+    field.getBoundingClientRect = () => {
+      const top = 48 + list.scrollHeight - 145 - list.scrollTop;
+      return { top, bottom: top + 45 };
+    };
+    doc.activeElement = field;
+    field.events.focus();
+    resize();
+    assert.equal(list.scrollTop, 1100, 'when the field already fits, follow the end');
+    const visible = (step) => {
+      const bounds = field.getBoundingClientRect();
+      assert.ok(bounds.top >= 48 && bounds.bottom <= 48 + list.clientHeight, step);
+      assert.equal(list.pinned, true, 'temporary keyboard clipping does not lose the end preference');
+    };
+    for (const [height, resizeFirst] of [[97, true], [110, false]]) {
+      list.clientHeight = height;
+      c.updateViewport();
+      const redraw = () => {
+        list.scrollHeight += 120;
+        messages.push({ role: 'assistant', text: `새 메시지 ${height}` });
+        c.renderMessages(s, messages);
+      };
+      const steps = resizeFirst ? [resize, redraw] : [redraw, resize];
+      for (const step of steps) {
+        step();
+        visible(`the entire input fits after ${step.name || 'ResizeObserver'} at height ${height}`);
+      }
+    }
+    doc.activeElement = null;
+    list.clientHeight = 600;
+    resize();
+    assert.equal(list.scrollTop, list.scrollHeight - list.clientHeight, 'after blur the conversation returns to its end');
+  });
+
   test(`a Claude free-text answer preserves the draft and avoids IME Enter (${blocks ? 'AgentBlocks' : 'plain card'})`, async () => {
     const requests = [], storage = draftStorage();
     let finish;
