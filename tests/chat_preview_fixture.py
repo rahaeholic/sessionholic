@@ -109,7 +109,7 @@ def draw():
             if i < len(q['options']):
                 rows.append(('       ' if multi else '     ') + q['options'][i]['description'])
         if multi:
-            rows.append(('❯ ' if cursor == len(labels) else '  ') + '   Submit')
+            rows.append(('❯ ' if cursor == len(labels) else '  ') + ('   Submit' if step == len(questions) - 1 else '   Next'))
         rows += ['─' * 50, '  %d. Chat about this' % (len(labels) + 1), '', 'Enter to select · ↑/↓ to navigate · Esc to cancel']
     sys.stdout.write('\n'.join(rows)); sys.stdout.flush()
 
