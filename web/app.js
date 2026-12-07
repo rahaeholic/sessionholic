@@ -12946,12 +12946,13 @@ function terminalInfo(terminal) {
 // nativeSource): that session's board title, a 제목 수정 alias included. A
 // "새 세션" terminal that names no session keeps its launcher label with the
 // time it opened, so several of them stay apart.
-function terminalTitle(terminal, fallback = "열어 둔 터미널") {
+// sessionsOf: a caller naming many terminals at once hands one list read (once) to all of them.
+function terminalTitle(terminal, fallback = "열어 둔 터미널", sessionsOf = allSessions) {
   const info = terminalInfo(terminal);
   if (info.nativeSource?.host) {
     const key = chatKey(info.nativeSource);
-    const session = (isInteractiveClaudeLauncher(info) && listedLauncherClaude(terminal)) ||
-      allSessions().find((s) => chatKey(sourceOf(s)) === key);
+    const session = (isInteractiveClaudeLauncher(info) && listedLauncherClaude(terminal, sessionsOf)) ||
+      sessionsOf().find((s) => chatKey(sourceOf(s)) === key);
     if (session?.title) return terminalEstimated(terminal) ? `${session.title} · 연결 추정` : session.title;
   }
   const title = info.title || fallback;
@@ -13670,7 +13671,7 @@ function isInteractiveClaudeLauncher(info) {
 function pinnedClaudeTerminal(info) {
   return isInteractiveClaudeLauncher(info) && info.linkConfidence === "exact";
 }
-function listedLauncherClaude(terminal) {
+function listedLauncherClaude(terminal, sessionsOf = allSessions) {
   // The terminal carries the transcript ID. Requests must use the collector's listed selector.
   const candidate = (row) => row.kind === "interactive" && !row.recoverySource && !row.nativeSource &&
     terminalMatchesDetail(terminal, row);
@@ -13678,14 +13679,14 @@ function listedLauncherClaude(terminal) {
   if (decision && decision.bootId === snapshot?.bootId && decision.snapshotVersion === snapshot?.version) {
     if (!decision.listedRow) return null;
     const [host, agent, index] = decision.listedRow;
-    const listed = sessionAtListedPosition(allSessions(), decision.listedRow);
+    const listed = sessionAtListedPosition(sessionsOf(), decision.listedRow);
     if (listed) return candidate(listed) ? listed : null;
     const group = snapshot.hosts?.find((item) => item.name === host);
     const row = group?.data?.[agent]?.[index];
     return row?.boardDuplicateOf && candidate({ ...row, host }) ?
       listedSession(group, row, listedSessionKey(group, row), state.selected) : null;
   }
-  const rows = allSessions().filter(candidate);
+  const rows = sessionsOf().filter(candidate);
   for (const { host, row } of listedClaudeAliases()) {
     if (rows.length > 1) return null;
     if (candidate({ ...row, host: host.name }))
@@ -15464,6 +15465,8 @@ function renderTerminals() {
   const direct = alive.filter((terminal) => !connectionTerminal(terminal));
   const connections = alive.filter(connectionTerminal);
   const repeats = duplicateTerminals(direct);
+  let sessions = null;
+  const sessionsOf = () => sessions ||= allSessions();
   // A chip in the list's top row; the rows themselves live in a sheet.
   const chip = $("running-terminals");
   setHidden(chip, !alive.length && !state.terminalsError);
@@ -15474,17 +15477,6 @@ function renderTerminals() {
   setHidden($("running-error"), !state.terminalsError);
   setHidden($("running-refresh"), !state.terminalsError);
   setText($("running-count"), direct.length || connections.length);
-  // The rows are rebuilt only when what they show (and the terminals their buttons hold) changed.
-  const rows = state.terminalTidy ? null : JSON.stringify([alive, alive.map((t) => [terminalTitle(t), targetLabel(terminalInfo(t))]),
-    [...repeats].map(([id, t]) => [id, terminalInfo(t).createdAt]), !!state.showConnections]);
-  if (rows !== null && list.rowsRevision === rows) {
-    if ($("running-tidy")) setHidden($("running-tidy"), !alive.length);
-    renderTerminalMarks();
-    const selected = selectedSession();
-    if (selected) updateChatComposer(chatEntry(selected));
-    return;
-  }
-  list.rowsRevision = rows;
   list.replaceChildren();
   if (state.terminalTidy) {
     if (alive.length || state.terminalTidy.busy) {
@@ -15505,7 +15497,7 @@ function renderTerminals() {
     const labels = el("span", "running-terminal-copy");
     const repeated = repeats.get(terminal.id);
     labels.append(
-      el("strong", "running-terminal-title", terminalTitle(terminal)),
+      el("strong", "running-terminal-title", terminalTitle(terminal, undefined, sessionsOf)),
       el("span", "running-terminal-meta", targetLabel(terminalInfo(terminal))),
     );
     if (repeated) labels.append(el("span", "running-terminal-duplicate",
@@ -15522,7 +15514,7 @@ function renderTerminals() {
     const close = button(copy.action, `running-terminal-close${copy.danger ? " danger-quiet" : ""}`, () => closeTerminal(terminal.id));
     close.dataset.terminalId = terminal.id;
     close.dataset.action = "close";
-    close.setAttribute("aria-label", `${terminalTitle(terminal, "터미널")} ${copy.action}`);
+    close.setAttribute("aria-label", `${terminalTitle(terminal, "터미널", sessionsOf)} ${copy.action}`);
     item.append(node, close);
     list.append(item);
     if (restoreFocus?.id === terminal.id)
