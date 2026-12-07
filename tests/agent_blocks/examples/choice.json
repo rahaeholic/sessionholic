@@ -23,7 +23,24 @@
    }
   ],
   "submit_label": "이대로 진행",
+  "free_text": true,
   "status": "open",
   "fallback": "일본 선크림 재고, 어떻게 할까요? 1) 항공으로 500개 긴급 입고(추천) 2) 광고 예산 30% 줄여 버티기 3) 그대로 두기"
+ },
+ {
+  "id": "ch3",
+  "type": "choice",
+  "v": 1,
+  "question": "이번 주에 어떤 보고서를 준비할까요?",
+  "options": [
+   {"id": "stock", "label": "재고 현황"},
+   {"id": "sales", "label": "판매 추이"}
+  ],
+  "multiple": true,
+  "free_text": true,
+  "status": "answered",
+  "selected": ["stock"],
+  "text": "지난주와 비교해 주세요.",
+  "fallback": "선택함 · 재고 현황 · 직접 입력: 지난주와 비교해 주세요."
  }
 ]

@@ -428,6 +428,9 @@
     "searchable": {
      "type": "boolean"
     },
+    "free_text": {
+     "type": "boolean"
+    },
     "submit_label": {
      "type": "string",
      "maxLength": 30
@@ -444,6 +447,10 @@
      "items": {
       "type": "string"
      }
+    },
+    "text": {
+     "type": "string",
+     "maxLength": 1000
     }
    }
   },

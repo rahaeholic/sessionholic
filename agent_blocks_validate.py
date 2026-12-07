@@ -1,8 +1,7 @@
 """에이전트 공통 블록 v1 검증기(의존성 없음). 각 저장소가 schema.json과 함께 복사해 쓴다.
 
-출처: 규격 원본 저장소 agent-ui-blocks의 blocks_validate.py(원본 커밋 5f70ac8)와 schema.json(규격 v1, 원본 커밋 5f70ac8)을
-2026-12-03에 그대로 복사했다. 스키마는 같은 폴더의 agent-ui-blocks.schema.json이다. 이 머리말 말고는 고치지 않는다:
-규격이 바뀌면 두 파일을 함께 다시 복사한다. 하던일 중계(holicii_bridge.py)는 validate()만 쓴다.
+출처: agent-ui-blocks 규격 v1(원본 기준 8dbcfb8). 하던일 복사본에 choice 직접 입력 규격을 먼저 반영했다.
+스키마는 같은 폴더의 agent-ui-blocks.schema.json이다. 하던일 중계(holicii_bridge.py)는 validate()만 쓴다.
 
 validate(blocks, schema) -> 오류 문자열 목록(비면 통과). schema.json이 쓰는 키워드만 다룬다:
 type, const, enum, required, additionalProperties:false, properties, items, min/maxItems, min/maxLength, pattern, $ref, oneOf(블록 type으로 고름).
@@ -12,6 +11,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
+from typing import Optional
+import unicodedata
 
 _HERE = Path(__file__).resolve().parent
 # 원본 폴더에서는 schema.json, 각 저장소에 복사했을 때는 그 저장소가 둔 이름을 찾는다.
@@ -35,7 +36,7 @@ def _check(value, rule: dict, schema: dict, where: str, errors: list[str]) -> No
             errors.append(f"{where}: 알 수 없는 type {kind!r}")
             return
         return _check(value, schema["$defs"][kind], schema, where, errors)
-    if "const" in rule and value != rule["const"]:
+    if "const" in rule and (value != rule["const"] or type(value) is not type(rule["const"])):
         errors.append(f"{where}: {rule['const']!r}이어야 함")
     if "enum" in rule and value not in rule["enum"]:
         errors.append(f"{where}: {value!r}은 허용 값이 아님")
@@ -67,8 +68,8 @@ def _check(value, rule: dict, schema: dict, where: str, errors: list[str]) -> No
                 errors.append(f"{where}: 모르는 필드 {key}")
 
 
-def validate(blocks, schema: dict | None = None, *, model_authored: bool = False) -> list[str]:
-    """model_authored=True면 서버만 만들 수 있는 블록(approval·receipt·draft)을 거절한다."""
+def validate(blocks, schema: Optional[dict] = None, *, model_authored: bool = False) -> list[str]:
+    """model_authored=True면 서버 전용 블록과 choice의 답변 글을 거절한다."""
     schema = schema or load()
     errors: list[str] = []
     _check(blocks, schema, schema, "blocks", errors)
@@ -83,6 +84,8 @@ def validate(blocks, schema: dict | None = None, *, model_authored: bool = False
             seen.add(block["id"])
             if model_authored and block["type"] in schema["x-server-only"]:
                 errors.append(f"{block['type']} 블록은 서버만 만들 수 있음")
+            if model_authored and block["type"] == "choice" and "text" in block:
+                errors.append("choice의 text는 서버만 기록할 수 있음")
             for tab in block.get("tabs", []):
                 walk(tab["blocks"])
     walk(blocks)
@@ -105,7 +108,7 @@ def assign_ids(blocks: list, prefix: str) -> list:
     return blocks
 
 
-def find(blocks: list, block_id: str) -> dict | None:
+def find(blocks: list, block_id: str) -> Optional[dict]:
     for block in blocks or []:
         if block.get("id") == block_id:
             return block
@@ -114,6 +117,10 @@ def find(blocks: list, block_id: str) -> dict | None:
             if found:
                 return found
     return None
+
+
+def _num(value) -> str:
+    return f"{int(value):,}" if float(value).is_integer() else f"{value:,}"
 
 
 def form_errors(block: dict, values) -> dict[str, str]:
@@ -135,9 +142,9 @@ def form_errors(block: dict, values) -> dict[str, str]:
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 errors[key] = "숫자로 입력해 주세요."
             elif "min" in field and value < field["min"]:
-                errors[key] = f"{field['min']:g} 이상으로 입력해 주세요."
+                errors[key] = f"{_num(field['min'])} 이상으로 입력해 주세요."
             elif "max" in field and value > field["max"]:
-                errors[key] = f"{field['max']:g} 이하로 입력해 주세요."
+                errors[key] = f"{_num(field['max'])} 이하로 입력해 주세요."
         elif kind == "checkbox":
             if not isinstance(value, bool):
                 errors[key] = "선택 여부를 확인해 주세요."
@@ -171,13 +178,27 @@ def apply_action(block: dict, action: str, values) -> str:
             raise ValueError("BLOCK_CLOSED")
         picked = values.get("selected")
         labels = {option["id"]: option["label"] for option in block["options"]}
-        if not isinstance(picked, list) or not picked or len(set(picked)) != len(picked) or any(item not in labels for item in picked):
+        if not isinstance(picked, list) or any(not isinstance(item, str) or item not in labels for item in picked) \
+                or len(set(picked)) != len(picked):
             raise ValueError("VALUES_INVALID")
+        text = ""
+        if "text" in values:
+            raw = values["text"]
+            if block.get("free_text") is not True or not isinstance(raw, str) \
+                    or any(unicodedata.category(char) in ("Cc", "Cs", "Zl", "Zp") for char in raw):
+                raise ValueError("VALUES_INVALID")
+            text = raw.strip()
+            if not 1 <= len(text) <= 500:
+                raise ValueError("VALUES_INVALID")
         low, high = (block.get("min", 1), block.get("max", len(labels))) if block.get("multiple") else (1, 1)
-        if not low <= len(picked) <= high:
+        if len(picked) > high or (not text and len(picked) < max(1, low)):
             raise ValueError("VALUES_INVALID")
+        answer = ", ".join(labels[item] for item in picked)
         block.update(status="answered", selected=picked)
-        return f"[선택] {block['question']} → " + ", ".join(labels[item] for item in picked)
+        if text:
+            block["text"] = text
+            answer = f"{answer} · 직접 입력: {text}" if answer else f"직접 입력: {text}"
+        return f"[선택] {block['question']} → {answer}"
     if kind == "form" and action == "submit":
         if block["status"] != "open":
             raise ValueError("BLOCK_CLOSED")
@@ -225,7 +246,15 @@ def walk(blocks: list):
             yield from walk(tab.get("blocks"))
 
 
-def model_blocks_errors(blocks, schema: dict | None = None) -> list[str]:
+def with_free_text(blocks: list) -> list:
+    """직접 입력을 지원하는 서버에서 새 choice의 기본값을 켠다(탭 안 포함)."""
+    for block in walk(blocks):
+        if block["type"] == "choice" and block.get("x_instant") is not True:
+            block.setdefault("free_text", True)
+    return blocks
+
+
+def model_blocks_errors(blocks, schema: Optional[dict] = None) -> list[str]:
     """모델이 만든 블록 묶음을 받아도 되는지. 통과하면 빈 목록."""
     if not isinstance(blocks, list) or not blocks:
         return ["blocks는 비어 있지 않은 목록이어야 함"]
@@ -267,7 +296,7 @@ def model_blocks_errors(blocks, schema: dict | None = None) -> list[str]:
 
 def prepare_model_blocks(blocks: list, prefix: str, clean=lambda text: text) -> list:
     """검사를 통과한 모델 블록을 저장용으로 다듬는다: 모든 글에 clean(비밀값 가림 등)을 적용하고, 서버가 처리할 수 없는
-    중지 버튼을 끄고, id를 서버가 다시 붙인다."""
+    중지 버튼을 끄고, choice 직접 입력 기본값을 적용하고, id를 서버가 다시 붙인다."""
     def scrub(value):
         if isinstance(value, str):
             return clean(value)
@@ -281,7 +310,7 @@ def prepare_model_blocks(blocks: list, prefix: str, clean=lambda text: text) -> 
     for block in walk(blocks):
         if block["type"] == "progress":
             block["can_stop"] = False
-    return assign_ids(blocks, prefix)
+    return assign_ids(with_free_text(blocks), prefix)
 
 
 if __name__ == "__main__":

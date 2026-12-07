@@ -215,7 +215,10 @@ test('선택지 화면 전용 확장: x_instant는 누르는 즉시 내보내고
 });
 
 test('선택지: 하나 고르기는 고른 뒤에만 보낼 수 있고, 여러 개 고르기는 개수 범위와 찾기를 지킨다', () => {
-  const single = draw(EXAMPLES.choice);
+  const { free_text, ...legacy } = EXAMPLES.choice[0];
+  const single = draw([legacy]);
+  assert.equal(free_text, true);
+  assert.equal(byClass(single.box, 'ab-choice-text').length, 0);
   const options = byClass(single.box, 'ab-option'), submit = button(single.box, '이대로 진행');
   assert.equal(options.length, 3);
   assert.ok(options[0].textContent.includes('추천'));
@@ -245,6 +248,54 @@ test('선택지: 하나 고르기는 고른 뒤에만 보낼 수 있고, 여러 
   assert.ok(chips.every((node) => !node.hidden));
   send.click();
   assert.deepEqual(multi.events, [{ blockId: 'ch2', action: 'submit', values: { selected: ['p2', 'p3', 'p4'] } }]);
+});
+
+test('직접 입력은 열린 지원 카드에만 있고, 단일 선택과 글은 서로 바뀐다', () => {
+  const [block, answered] = EXAMPLES.choice;
+  const disabled = draw([{ ...block, free_text: false }, { ...block, x_instant: true }, { ...block, status: 'expired' }, answered]);
+  assert.equal(byClass(disabled.box, 'ab-choice-text').length, 0);
+  assert.equal(byClass(disabled.box, 'ab-state').at(-1).textContent, '선택함 · 재고 현황 · 직접 입력: 지난주와 비교해 주세요.');
+
+  const { box, events, AgentBlocks } = draw([block]);
+  const input = byClass(box, 'ab-choice-text')[0], submit = button(box, '이대로 진행');
+  const options = byClass(box, 'ab-option');
+  assert.equal(input.type, 'text');
+  assert.equal(input.placeholder, '직접 입력');
+  assert.equal(input.attrs['aria-label'], '직접 입력');
+  assert.equal(input.maxLength, 500);
+  input.enter('   ');
+  assert.equal(submit.disabled, true);
+  input.enter('다음 주에 다시 확인');
+  options[0].click();
+  assert.equal(input.value, '');
+  assert.equal(options[0].attrs['aria-pressed'], 'true');
+  input.enter('  다음 주에 다시 확인  ');
+  assert.ok(options.every((node) => node.attrs['aria-pressed'] === 'false'));
+  input.fire('keydown', { key: 'Enter', isComposing: true });
+  input.fire('keydown', { key: 'Enter', keyCode: 229 });
+  assert.deepEqual(events, []);
+  input.fire('keydown', { key: 'Enter', isComposing: false });
+  assert.deepEqual(events, [{ blockId: 'ch1', action: 'submit', values: { selected: [], text: '다음 주에 다시 확인' } }]);
+  assert.equal(input.disabled, true);
+  assert.equal(input.value, '  다음 주에 다시 확인  ');
+  AgentBlocks.unlock(box, block.id);
+  assert.equal(input.disabled, false);
+  assert.equal(input.value, '  다음 주에 다시 확인  ');
+});
+
+test('복수 선택에 글을 함께 보내면 최소 개수만 완화한다', () => {
+  const block = { ...EXTRA.inputs[0], selected: [], free_text: true, min: 2, max: 2 };
+  const { box, events } = draw([block]);
+  const options = byClass(box, 'ab-option'), submit = button(box, '이 상품에 적용');
+  options[0].click();
+  assert.equal(submit.disabled, true);
+  byClass(box, 'ab-choice-text')[0].enter('우선 한 곳만 적용');
+  assert.equal(submit.disabled, false);
+  options[1].click(); options[2].click();
+  assert.equal(submit.disabled, true);
+  options[1].click(); options[2].click();
+  submit.click();
+  assert.deepEqual(events, [{ blockId: block.id, action: 'submit', values: { selected: [block.options[0].id], text: '우선 한 곳만 적용' } }]);
 });
 
 test('폼: 9종 입력을 그리고 규칙을 화면에서 바로 검사해, 통과해야 보낼 수 있다', () => {
@@ -569,6 +620,24 @@ async function openChat(w, agent = 'holicii') {
   await w.app.check(w.call); w.open.fire('click'); await flush();
   w.nodes[`${agent}-side`].children.find((node) => node.dataset.side === CHAT).click(); await flush();
 }
+
+test('홀릭이 창: 직접 입력을 조작 본문에 넣고 확정 거절 뒤에도 글을 보존한다', async () => {
+  const block = EXAMPLES.choice[0];
+  const w = agentWindow({ 'GET /api/holicii?availability=1': { enabled: true },
+    'GET /api/holicii': { chats: [{ ...listed.chats[0], readThrough: REPLY_AT, attention: null }] },
+    [`GET /api/holicii/chat?id=${CHAT}&blocks=1`]: () => readChat([block]),
+    'POST /api/holicii/action': () => { throw Object.assign(new Error('RYAN_APP_VALUES_INVALID'), { status: 400 }); } });
+  await openChat(w);
+  const input = byClass(w.messages, 'ab-choice-text')[0];
+  input.enter('이번 주 입고는 보류');
+  button(w.messages, '이대로 진행').click();
+  await flush();
+  assert.deepEqual(w.log.find((entry) => entry.path === '/api/holicii/action').body,
+    { request_id: ACTION, chat_id: CHAT, block_id: 'ch1', action: 'submit', values: { selected: [], text: '이번 주 입고는 보류' } });
+  const after = byClass(w.messages, 'ab-choice-text')[0];
+  assert.equal(after.value, '이번 주 입고는 보류');
+  assert.equal(after.disabled, false);
+});
 
 for (const echo of ['바뀐 블록', '바뀌지 않은 블록']) {
   test(`홀릭이 창: 할 일 A를 체크한 직후 B를 체크하면 B가 새 요청 ID로 나간다(서버가 ${echo}을 돌려준 경우)`, async () => {

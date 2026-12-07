@@ -9,7 +9,7 @@
 //   approval·draft        action = 누른 actions[].id
 //   list 줄 버튼          action = items[].actions[].id, values = { item: items[].id }
 //   table 줄 버튼         action = row_actions[].id,     values = { row: 줄 번호(0부터) }
-//   choice                action = "submit",  values = { selected: [options[].id, …] }
+//   choice                action = "submit",  values = { selected: [options[].id, …], text? } (직접 입력은 free_text가 true일 때만)
 //   form                  action = "submit",  values = { <fields[].id>: 값 }  (숫자·슬라이더는 number, 체크는 boolean, 빈 선택 칸은 뺌)
 //   progress              action = "stop"  (v1 서버는 받지 않는다: 화면이 자기 중지 경로로 잇는다)
 //   tasks                 action = "toggle",  values = { item: items[].id, done }
@@ -191,7 +191,9 @@
       const labelOf = (id) => str(options.find((item) => item.id === id)?.label) || id;
       if (block.status !== "open") {
         const picked = list(block.selected).map(labelOf).join(", ");
-        parts.push(block.status === "answered" ? stateLine("ok", picked ? `선택함 · ${picked}` : "선택함") : stateLine("off", "만료됨 · 선택하지 않았습니다"));
+        const text = str(block.text);
+        const answer = ["선택함", picked, text && `직접 입력: ${text}`].filter(Boolean).join(" · ");
+        parts.push(block.status === "answered" ? stateLine("ok", answer) : stateLine("off", "만료됨 · 선택하지 않았습니다"));
         return parts;
       }
       const multiple = block.multiple === true;
@@ -201,14 +203,22 @@
       const nodes = new Map(), box = el("div", multiple || block.x_chips === true ? "ab-options ab-chips" : "ab-options");
       box.setAttribute("role", "group"); box.setAttribute("aria-label", str(block.question) || str(block.title) || "선택지");
       const count = el("p", "ab-fine"); count.setAttribute("role", "status");
-      const submit = instant ? null : button(view, str(block.submit_label) || "이대로 진행", "primary", () => emit(view, "submit", { selected: options.filter((item) => picked.has(item.id)).map((item) => item.id) }));
+      const direct = !instant && block.free_text === true ? el("input", "ab-input ab-choice-text") : null;
+      const directText = () => direct ? direct.value.trim() : "";
+      const submit = instant ? null : button(view, str(block.submit_label) || "이대로 진행", "primary", () => {
+        const values = { selected: options.filter((item) => picked.has(item.id)).map((item) => item.id) };
+        const text = directText();
+        if (text) values.text = text;
+        emit(view, "submit", values);
+      });
       function sync() {
         if (instant) return;
+        const minimum = directText() ? 0 : least;
         for (const [id, node] of nodes) node.setAttribute("aria-pressed", picked.has(id) ? "true" : "false");
-        submit.abOff = picked.size < least || picked.size > most;
+        submit.abOff = picked.size < minimum || picked.size > most;
         submit.disabled = submit.abOff || view.locked || view.ctx.disabled;
         count.textContent = !multiple ? "" : picked.size > most ? `${picked.size}개 선택 · ${most}개까지 고를 수 있어요`
-          : picked.size < least && least > 1 ? `${picked.size}개 선택 · ${least}개 이상 골라 주세요` : `${picked.size}개 선택`;
+          : picked.size < minimum && minimum > 1 ? `${picked.size}개 선택 · ${minimum}개 이상 골라 주세요` : `${picked.size}개 선택`;
         count.hidden = !multiple;
       }
       for (const option of options) {
@@ -220,7 +230,7 @@
         node.addEventListener("click", () => {
           if (instant) { emit(view, "submit", { selected: [option.id] }, "", false); return; }
           if (multiple) { if (picked.has(option.id)) picked.delete(option.id); else picked.add(option.id); }
-          else { picked.clear(); picked.add(option.id); }
+          else { if (direct) direct.value = ""; picked.clear(); picked.add(option.id); }
           sync();
         });
         view.controls.push(node); nodes.set(option.id, node); box.append(node);
@@ -240,6 +250,23 @@
         view.controls.push(input); field.append(input); parts.push(field, box, none);
       } else parts.push(box);
       if (instant) return parts;
+      if (direct) {
+        direct.type = "text";
+        direct.maxLength = 500;
+        direct.placeholder = "직접 입력";
+        direct.setAttribute("aria-label", "직접 입력");
+        direct.addEventListener("input", () => {
+          if (!multiple && directText()) picked.clear();
+          sync();
+        });
+        direct.addEventListener("keydown", (event) => {
+          if (event.key !== "Enter" || event.isComposing || event.keyCode === 229) return;
+          event.preventDefault();
+          submit.click();
+        });
+        view.controls.push(direct);
+        parts.push(direct);
+      }
       const acts = el("div", "ab-actions"); acts.append(submit);
       parts.push(count, acts);
       sync();
