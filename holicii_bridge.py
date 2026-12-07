@@ -1,5 +1,5 @@
 """라이언 전용 에이전트 진입점: 하던일 /api/holicii* 를 홀릭이 issuer v1(/v1/app/*)로, /api/beuring* 를 뷰링이 PC 앱
-프로세스 v1(같은 계약, 라이언 2026-12-02)로 중계한다. 에이전트마다 설정 파일·오류 코드·안내 이름만 다르다.
+프로세스 v1(같은 계약, 라이언 2026-12-02)로 중계한다. 첨부 업로드와 입력 첨부는 뷰링이에서만 연다.
 
 설정 파일 하나(소유자 본인·0600·링크 아님)에 issuer 주소와 토큰을 둔다. 응답은 알려진 칸만 골라 업스트림과 같은
 모양으로 돌려준다(하던일 웹과 라이언원 앱이 같은 JSON을 쓴다). 업스트림 4xx는 그 상태와 코드를 보존하고, 연결
@@ -45,6 +45,10 @@ FILE_KINDS = ("markdown", "text", "csv", "json", "other")
 MAX_FILES = 20
 MAX_FILE_NAME = 180
 MAX_FILE_TEXT = 400000
+MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+MAX_UPLOAD_NAME = 1024
+MAX_ATTACHMENTS = 10
+UPLOAD_TIMEOUT = 60
 
 
 class HoliciiError(Exception):
@@ -126,7 +130,17 @@ def clean_list(result, unavailable=UNAVAILABLE):
                       if isinstance(row, dict) and isinstance(row.get("id"), str) and CHAT_ID.fullmatch(row["id"])]}
 
 
-def clean_message(row):
+def attachment_meta(row):
+    if not isinstance(row, dict):
+        return None
+    name, size = row.get("name"), row.get("size")
+    if not isinstance(name, str) or not 0 < len(name) <= MAX_UPLOAD_NAME or "/" in name or "\\" in name or \
+            type(size) is not int or not 0 <= size <= MAX_UPLOAD_BYTES:
+        return None
+    return {"name": name, "size": size}
+
+
+def clean_message(row, attachments=False):
     item = {"requestId": row["requestId"], "text": text(row.get("text"), 100000), "at": iso(row.get("at")),
             "state": state_of(row.get("state"))}
     if isinstance(row.get("progress"), str) and row["progress"].strip():
@@ -149,16 +163,21 @@ def clean_message(row):
     files = clean_files(row.get("files")) if item["state"] == "completed" else []
     if files:
         item["files"] = files
+    rows = row.get("attachments")
+    if attachments and isinstance(rows, list):
+        cleaned = [meta for meta in map(attachment_meta, rows[:MAX_ATTACHMENTS]) if meta]
+        if cleaned:
+            item["attachments"] = cleaned
     return item
 
 
-def clean_chat(result, chat_id, unavailable=UNAVAILABLE):
+def clean_chat(result, chat_id, unavailable=UNAVAILABLE, attachments=False):
     rows = result.get("messages")
     if result.get("id") != chat_id or not isinstance(rows, list):
         raise HoliciiError(503, unavailable)
     return {"id": chat_id, "title": text(result.get("title"), 200), "state": state_of(result.get("state")),
             "readThrough": iso(result.get("readThrough")), "attention": attention_of(result.get("attention")),
-            "messages": [clean_message(row) for row in rows[:500]
+            "messages": [clean_message(row, attachments) for row in rows[:500]
                          if isinstance(row, dict) and isinstance(row.get("requestId"), str) and REQUEST_ID.fullmatch(row["requestId"])]}
 
 
@@ -224,8 +243,11 @@ def clean_health(result, unavailable=UNAVAILABLE):
             "screen": result.get("screen") if result.get("screen") in SCREENS else "unavailable"}
 
 
-def validate_send(data):
-    if not isinstance(data, dict) or not {"request_id", "text"} <= set(data) or set(data) - {"request_id", "chat_id", "text"}:
+def validate_send(data, attachments=False):
+    allowed = {"request_id", "chat_id", "text"}
+    if attachments:
+        allowed.add("attachments")
+    if not isinstance(data, dict) or not {"request_id", "text"} <= set(data) or set(data) - allowed:
         raise ValueError("업무 내용과 요청 ID를 확인해 주세요.")
     if not isinstance(data["request_id"], str) or not REQUEST_ID.fullmatch(data["request_id"]):
         raise ValueError("요청 ID를 확인해 주세요.")
@@ -237,7 +259,15 @@ def validate_send(data):
     if len(data["text"].strip().encode()) > MAX_TEXT_BYTES:
         raise ValueError("업무 내용이 너무 길어요. 나눠서 보내 주세요.")
     # 본문은 받은 그대로 넘긴다(같은 요청 ID의 재전송이 업스트림에서 같은 요청으로 인정되도록).
-    return {"request_id": data["request_id"], "text": data["text"], **({"chat_id": chat} if chat else {})}
+    body = {"request_id": data["request_id"], "text": data["text"], **({"chat_id": chat} if chat else {})}
+    if "attachments" in data:
+        ids = data["attachments"]
+        if not isinstance(ids, list) or len(ids) > MAX_ATTACHMENTS or \
+                any(not isinstance(ident, str) or not REQUEST_ID.fullmatch(ident) for ident in ids) or \
+                len(set(ids)) != len(ids):
+            raise ValueError("첨부 파일을 다시 선택해 주세요.")
+        body["attachments"] = ids
+    return body
 
 
 def validate_read(data):
@@ -303,9 +333,10 @@ def valid_url(value):
 class HoliciiBridge:
     """에이전트 하나의 중계. 기본값은 홀릭이다(기존 동작 그대로). health=True면 /v1/health 조회를 연다."""
 
-    def __init__(self, config, opener=OPENER, name="홀릭이", unavailable=UNAVAILABLE, health=False):
+    def __init__(self, config, opener=OPENER, name="홀릭이", unavailable=UNAVAILABLE, health=False, attachments=False):
         self.config, self.opener = Path(config), opener
         self.name, self.unavailable, self.health = name, unavailable, health
+        self.attachments = attachments
 
     def settings(self):
         if not self.config.exists():
@@ -342,7 +373,9 @@ class HoliciiBridge:
                 raise ValueError("파일을 다시 선택해 주세요.")
             method, path, body = "GET", "/v1/app/files/%s/%s/%s" % (query["id"], query["request"], query["file"]), None
         elif operation == "send" and not query:
-            method, path, body = "POST", "/v1/app/messages", validate_send(data)
+            method, path, body = "POST", "/v1/app/messages", validate_send(data, self.attachments)
+        elif operation == "upload" and self.attachments and isinstance(data, bytes) and set(query) == {"X-File-Name", "X-Upload-Id"}:
+            method, path, body = "POST", "/v1/app/uploads", data
         elif operation == "read" and not query:
             method, path, body = "POST", "/v1/app/read", validate_read(data)
         elif operation == "stop" and not query:
@@ -354,14 +387,22 @@ class HoliciiBridge:
         else:
             raise ValueError(f"{self.name} 요청을 다시 확인해 주세요.")
         settings = self.settings()
-        if settings is None:
-            raise ValueError(f"{self.name}가 연결되지 않았어요.")
-        result = self.request(settings, method, path, body)
         code = self.unavailable
+        if settings is None:
+            if operation == "upload":
+                raise HoliciiError(503, code)
+            raise ValueError(f"{self.name}가 연결되지 않았어요.")
+        if operation == "upload":
+            result = self.request(settings, method, path, body, upload_headers=query)
+            upload_id, meta = query["X-Upload-Id"], attachment_meta(result)
+            if result.get("id") != upload_id or meta is None or meta["size"] != len(body):
+                raise HoliciiError(503, code)
+            return {"id": upload_id, **meta}
+        result = self.request(settings, method, path, body)
         if operation == "chats":
             return clean_list(result, code)
         if operation == "chat":
-            return clean_chat(result, query["id"], code)
+            return clean_chat(result, query["id"], code, self.attachments)
         if operation == "send":
             return clean_sent(result, body, code)
         if operation == "stop":
@@ -374,15 +415,20 @@ class HoliciiBridge:
             return clean_file(result, query["file"], code)
         return clean_read(result, code)
 
-    def request(self, settings, method, path, body):
+    def request(self, settings, method, path, body, *, upload_headers=None):
         headers = {"Authorization": "Bearer " + settings["token"], "Accept": "application/json"}
         payload = None
-        if body is not None:
+        if upload_headers is not None:
+            payload = body
+            headers.update(upload_headers)
+            headers["Content-Type"] = "application/octet-stream"
+            headers["Content-Length"] = str(len(body))
+        elif body is not None:
             payload = json.dumps(body, ensure_ascii=False).encode()
             headers["Content-Type"] = "application/json"
         request = Request(settings["url"].rstrip("/") + path, data=payload, headers=headers, method=method)
         try:
-            with self.opener.open(request, timeout=15) as response:
+            with self.opener.open(request, timeout=UPLOAD_TIMEOUT if upload_headers is not None else 15) as response:
                 raw = response.read(MAX_RESPONSE + 1)
         except HTTPError as exc:
             code = None
