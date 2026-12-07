@@ -443,11 +443,13 @@
   function labelPane(row, index) {
     const value = row.hooks?.describe();
     const title = value?.title || (row.ref ? "저장한 세션 확인 중" : "빈 창");
-    row.label.textContent = `${index >= 0 ? index + 1 : ""} · ${title}`;
-    row.meta.textContent = value?.route || "";
-    row.meta.hidden = !value?.route;
-    row.title.title = [title, value?.route, index >= 0 ? `Option+${index + 1}로 이동` : "", "끌어서 배치 변경"].filter(Boolean).join("\n");
-    row.title.setAttribute("aria-label", row.title.title);
+    // Each pane reports on every redraw: an unchanged header is left alone, or all panes restyle.
+    const label = `${index >= 0 ? index + 1 : ""} · ${title}`, route = value?.route || "";
+    const hint = [title, route, index >= 0 ? `Option+${index + 1}로 이동` : "", "끌어서 배치 변경"].filter(Boolean).join("\n");
+    if (row.label.textContent !== label) row.label.textContent = label;
+    if (row.meta.textContent !== route) row.meta.textContent = route;
+    if (row.meta.hidden !== !route) row.meta.hidden = !route;
+    if (row.title.title !== hint) { row.title.title = hint; row.title.setAttribute("aria-label", hint); }
   }
   function attach(id, win, childHooks) {
     const row = panes.get(id);
