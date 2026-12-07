@@ -191,6 +191,39 @@ class PromptReceiptsHttpTest(unittest.TestCase):
         self.assertEqual(self.terms.pastes, [(TERMINAL_ID, text, False)])
         self.assertEqual(self.terms.keys[-1], (TERMINAL_ID, ['Enter']))
 
+    def test_text_readback_for_both_footers_and_box_drawing_answers(self):
+        source_text = ASK_CAPTURE['text']
+        for single in (True, False):
+            for text, displayed in ((source_text, source_text), ('───', '───'),
+                                    ('답변───', '답변───'), ('─' * 48, '─' * 40 + '\n     ' + '─' * 8),
+                                    ('───', '──'), ('───', '─── ')):
+                with self.subTest(single=single, text=text, displayed=displayed):
+                    def screen(name):
+                        value = ask_screen(name)
+                        if single:
+                            value = '\n'.join(line for line in value.split('\n') if '✔ Submit' not in line)
+                            value = value.replace('Tab/Arrow keys to navigate', '↑/↓ to navigate')
+                        return value.replace(source_text, displayed)
+
+                    self.fingerprint = chat.parse_menu(screen('before'))['fingerprint']
+                    self.terms.screens = [screen(name) for name in ('before', 'focused-style', 'filled-style', 'next')]
+                    self.terms.pastes.clear()
+                    self.terms.keys.clear()
+                    request_id = f'fixture-render-{single}-{len(text)}-{len(displayed)}'
+                    code, result = self.post('answer', request_id=request_id, number=3, text=text)
+                    matches = displayed.replace('\n     ', '') == text
+                    expected = 'answered' if matches else 'unconfirmed'
+                    self.assertEqual((code, result['status']), (200, expected))
+                    self.assertEqual(self.terms.pastes, [(TERMINAL_ID, text, False)])
+                    keys = [(TERMINAL_ID, ['Down', 'Down'])]
+                    if matches:
+                        keys.append((TERMINAL_ID, ['Enter']))
+                    self.assertEqual(self.terms.keys, keys)
+                    if matches and displayed != source_text:
+                        draft = chat.parse_menu(chat.SGR.sub('', screen('filled-style')))
+                        self.assertTrue(draft['draft'])
+                        self.assertEqual(draft['fingerprint'], self.fingerprint)
+
     def test_text_validation_refuses_wrong_rows_and_controls_before_input(self):
         text = ASK_CAPTURE['text']
         for illegal in (None, '', ' ', '한글\n답변', '한글\r답변', '한글\x1b', '한글\u2028', '한' * 257):

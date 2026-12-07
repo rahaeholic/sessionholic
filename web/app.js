@@ -5160,6 +5160,10 @@ function promptExtraNodes(s, entry, prompt, sameRequest) {
         return promptAction(s, { action: "answer", fingerprint, number: typed.number, text: field.value });
       };
       const send = button(entry.promptBusy ? "보내는 중…" : "직접 입력 보내기", "primary", submit);
+      // Keep the typing layout in place until a tap on Send becomes a click.
+      send.addEventListener("pointerdown", (event) => {
+        if (event.button === 0 && document.activeElement === field) event.preventDefault();
+      });
       const hint = el("p", "chat-prompt-note");
       hint.setAttribute("aria-live", "polite");
       const validate = () => {

@@ -362,7 +362,7 @@ ASK_CHAT = 'Chat about this'
 ASK_SUBMIT = re.compile(r'^\s*([❯›▸▶>])?\s*(?:Submit|Next)\s*$')
 ASK_CHECK = re.compile(r'^\[([ xX✓✔])\]\s+')
 ASK_TAB_MARK = re.compile('[☐☒]')
-ASK_NAVIGATION = 'Enter to select · Tab/Arrow keys to navigate'
+ASK_NAVIGATION = ('Enter to select · Tab/Arrow keys to navigate', 'Enter to select · ↑/↓ to navigate')
 # tmux may emit colour changes between reverse-video and the cursor cell.
 ASK_REVERSE_CELL = r'\x1b\[7m(?:\x1b\[[34]9m)*'
 ASK_CURSOR_RESET = r'\x1b\[(?:0(?:;[0-9;]+)?|27)m'
@@ -392,7 +392,7 @@ def _ask_text_matches(rows, text):
     return not text
 
 
-def _ask_lines(lines, styled=(), text=None):
+def _ask_lines(lines, raw, styled=(), text=None):
     """(lines, layout): an AskUserQuestion menu's rule and Submit row blanked out so the general
     parser reads one menu, with whether a Submit row was there and holds the cursor; (lines, None)
     for any other screen."""
@@ -420,21 +420,26 @@ def _ask_lines(lines, styled=(), text=None):
         rule -= 1
     if rule < 0 or lines[rule] is not None:
         return lines, None
+    has_footer = ' '.join(line.strip() for line in lines[chat + 1:] if line).startswith(ASK_NAVIGATION)
+    column = chat_row.start(3)
     typed = rule - 1
-    row = None
-    while typed >= 0 and lines[typed] is not None:
-        row = MENU_OPTION.match(lines[typed])
-        if row and row.start(3) == chat_row.start(3):
+    while typed >= 0:
+        # The input is drawn without a box. Use its raw rows so a typed box
+        # character is not stripped or mistaken for a divider after wrapping.
+        raw_row = raw[typed]
+        row = (MENU_OPTION.match(raw_row) if has_footer else None) or MENU_OPTION.match(lines[typed] or '')
+        if row and row.start(3) == column:
             break
+        if lines[typed] is None and not (has_footer and _indent(raw_row) > column):
+            return lines, None
         typed -= 1
-    if not row or row.start(3) != chat_row.start(3) or int(row.group(3)) != int(chat_row.group(3)) - 1:
+    if typed < 0 or int(row.group(3)) != int(chat_row.group(3)) - 1:
         return lines, None
     label = row.group(4).strip()
     matches = text is not None and _ask_text_matches(styled[typed:rule], text)
     draft = matches or not ASK_TYPE.match(label)
-    if draft and ((not matches and ASK_CHECK.match(label)) or
-                  not ' '.join(line.strip() for line in lines[chat + 1:] if line).startswith(ASK_NAVIGATION) or
-                  any(not line or _indent(line) <= row.start(3) for line in lines[typed + 1:rule])):
+    if draft and (not has_footer or (not matches and ASK_CHECK.match(label)) or
+                  any(not line.strip() or _indent(line) <= column for line in raw[typed + 1:rule])):
         return lines, None
     lines = list(lines)
     lines[rule] = ''
@@ -460,8 +465,10 @@ def parse_menu(screen, *, text=None):
     the input line are not menus. The fingerprint leaves out the cursor position
     (and an AskUserQuestion menu's check marks, which the answer itself changes).
     """
-    styled = str(screen or '').replace('\r', '').split('\n') if text is not None else ()
-    lines, ask = _ask_lines(_screen_lines(SGR.sub('', str(screen or '')) if styled else screen), styled, text)
+    screen = str(screen or '').replace('\r', '')
+    styled = screen.split('\n') if text is not None else ()
+    plain = SGR.sub('', screen) if styled else screen
+    lines, ask = _ask_lines(_screen_lines(plain), plain.split('\n'), styled, text)
     last = next((index for index in range(len(lines) - 1, -1, -1) if lines[index]), None)
     if last is None:
         return None

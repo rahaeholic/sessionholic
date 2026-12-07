@@ -19482,6 +19482,15 @@ for (const blocks of [true, false]) {
     assert.equal(requests.length, 0);
     field().events.compositionend();
     field().promptCompositionEnded = 0;
+    let prevented = 0;
+    const pointer = (button) => send().events.pointerdown({ button, preventDefault() { prevented++; } });
+    pointer(0);
+    doc.activeElement = field();
+    pointer(2);
+    pointer(0);
+    assert.equal(prevented, 1, 'only a primary press from the focused editor keeps the layout in place');
+    assert.equal(requests.length, 0, 'the press alone does not submit');
+    doc.activeElement = null;
     const sending = send().events.click();
     assert.equal(field().readOnly, true);
     assert.equal(field().value, requests[0].text);
