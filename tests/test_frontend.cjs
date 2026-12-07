@@ -19431,6 +19431,94 @@ const ASK_RECORD = { status: 'open', questions: [
     { label: '사과와 배를 섞은 아주 긴 이름의 과일 바구니를 새로 만들기', description: '이틀 걸림' },
     { label: '배', description: '시원함' }, { label: '귤', description: '새콤함' }] }] };
 
+for (const blocks of [true, false]) {
+  test(`a Claude free-text answer preserves the draft and avoids IME Enter (${blocks ? 'AgentBlocks' : 'plain card'})`, async () => {
+    const requests = [], storage = draftStorage();
+    let finish;
+    const c = client(async (url, opts) => {
+      if (url !== '/api/chat/prompt') return { ok: true, status: 200, json: async () => ({ messages: [] }) };
+      requests.push(JSON.parse(opts.body));
+      return await new Promise((resolve) => { finish = resolve; });
+    }, noChatTimers);
+    c.context.localStorage = storage;
+    if (blocks) vm.runInContext(agentBlocksSource, c.context);
+    const { s, entry } = selectChat(c, { agent: 'claude', home: null, id: 'claude-session' });
+    c.drawDetail(s);
+    const fingerprint = 'd'.repeat(64);
+    const prompt = { agent: 'claude', fingerprint, current: 1, multi: false, layout: 'ask', question: '무슨 색?',
+      options: [{ number: 1, label: '빨강' }, { number: 2, label: '파랑' },
+        { number: 3, label: 'Type something.', extra: true }, { number: 4, label: 'Chat about this', extra: true }] };
+    entry.data = { ...entry.data, prompt, phase: 'needs_input' };
+    c.renderPrompt(s, entry.data);
+    const card = c.get('chat-prompt');
+    const field = () => findClass(card, 'chat-prompt-text-input')[0];
+    const send = () => findClass(findClass(card, 'chat-prompt-text')[0], 'primary')[0];
+    assert.ok(field());
+    assert.doesNotMatch(textOf(card), /직접 입력해 답하려면 터미널|Type something/);
+    const viewport = c.context.window, doc = c.context.document, vars = {};
+    c.context.navigator = { userAgent: 'Android' };
+    Object.assign(viewport, { innerWidth: 393, innerHeight: 820, RyanOneHost: { compact: true },
+      visualViewport: { height: 820, scale: 1 }, matchMedia: q => ({ matches: q === '(max-width: 700px)' }) });
+    doc.documentElement.style.setProperty = (name, value) => { vars[name] = value; };
+    c.updateViewport();
+    doc.activeElement = field();
+    Object.assign(card, { scrollTop: 200, clientTop: 1, clientHeight: 75,
+      getBoundingClientRect: () => ({ top: 220, bottom: 297 }) });
+    field().getBoundingClientRect = () => ({ top: 274, bottom: 318 });
+    viewport.visualViewport.height = 340;
+    c.updateViewport();
+    assert.equal(vars['--app-height'], '340px');
+    assert.equal(card.scrollTop, 222, 'keyboard resizing scrolls just enough for the complete field');
+    doc.activeElement = null;
+    assert.equal(send().disabled, true);
+    field().value = '첫 줄\n다음 줄';
+    field().events.input();
+    assert.equal(send().disabled, true);
+    field().events.compositionstart();
+    field().value = '2 한글 🐱 "따옴표"';
+    field().events.input();
+    field().events.keydown({ key: 'Enter', isComposing: true });
+    field().events.keydown({ key: 'Enter' });
+    assert.equal(requests.length, 0);
+    field().events.compositionend();
+    field().promptCompositionEnded = 0;
+    let prevented = 0;
+    const pointer = (button) => send().events.pointerdown({ button, preventDefault() { prevented++; } });
+    pointer(0);
+    doc.activeElement = field();
+    pointer(2);
+    pointer(0);
+    assert.equal(prevented, 1, 'only a primary press from the focused editor keeps the layout in place');
+    assert.equal(requests.length, 0, 'the press alone does not submit');
+    doc.activeElement = null;
+    const sending = send().events.click();
+    assert.equal(field().readOnly, true);
+    assert.equal(field().value, requests[0].text);
+    assert.equal(requests[0].number, 3);
+    assert.equal(requests[0].fingerprint, fingerprint);
+    assert.equal(JSON.stringify(entry.promptRequest).includes(requests[0].text), false);
+    const saved = () => Array.from({ length: storage.length }, (_, i) => storage.getItem(storage.key(i))).join('');
+    assert.ok(!saved().includes('한글'), 'the receipt saves only selectors');
+    finish({ ok: false, status: 409, json: async () => ({ code: 'prompt_changed', error: '질문을 다시 확인해 주세요.' }) });
+    await sending;
+    assert.equal(field().value, requests[0].text);
+    assert.equal(field().readOnly, false);
+    assert.match(textOf(card), /질문을 다시 확인해 주세요/);
+    const retry = send().events.click();
+    finish({ ok: true, status: 200, json: async () => ({ status: 'unconfirmed', prompt }) });
+    await retry;
+    assert.equal(field().value, requests[0].text);
+    assert.equal(field().readOnly, true);
+    assert.equal(send().disabled, true);
+    const status = c.promptAction(s, { action: 'status' });
+    assert.equal(requests[2].requestId, requests[1].requestId);
+    assert.equal(Object.hasOwn(requests[2], 'text'), false);
+    finish({ ok: true, status: 200, json: async () => ({ status: 'answered' }) });
+    await status;
+    assert.equal(field().value, '');
+  });
+}
+
 test('a menu on the board terminal is drawn as a choice block and sends the picked number on the second tap', async () => {
   const prompt = { agent: 'claude', fingerprint: 'f'.repeat(64), current: 1, multi: false, terminalId: 'a'.repeat(32),
     question: 'Do you want to proceed?', options: [{ number: 1, label: 'Yes', detail: '' }, { number: 2, label: 'No', detail: '' }] };

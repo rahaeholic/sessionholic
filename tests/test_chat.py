@@ -288,7 +288,12 @@ class MenuParserTest(unittest.TestCase):
                          (1, False, 'ask', False, False))
         # Elsewhere a rule still ends a menu.
         self.assertIsNone(chat.parse_menu(ASK_SINGLE.replace('Chat about this', 'Something else')))
-        self.assertIsNone(chat.parse_menu(ASK_SINGLE.replace('Type something.', 'Other')))
+        self.assertIsNone(chat.parse_menu(ASK_SINGLE.replace('Type something.', 'Other')
+                         .replace('Tab/Arrow keys to navigate', 'Pick one')))
+        draft = chat.parse_menu(ASK_SINGLE.replace('Type something.', '작성 중인 답변'))
+        self.assertTrue(draft['draft'])
+        self.assertEqual(draft['fingerprint'], menu['fingerprint'])
+        self.assertEqual(self.options(draft), self.options(menu))
 
     def test_ask_user_question_multi_select_marks_and_submit_row(self):
         menu = chat.parse_menu(ASK_MULTI)
@@ -3678,13 +3683,11 @@ class ChatClaudeTest(unittest.TestCase):
                                  'fingerprint': chat.parse_menu(ASK_MULTI)['fingerprint'],
                                  'number': chat.choice_mask(numbers), 'numbers': numbers})
 
-    def test_ask_user_question_single_choice_uses_the_menu_keys_and_keeps_extra_rows_in_the_terminal(self):
+    def test_ask_user_question_single_choice_uses_the_menu_keys_and_requires_text_for_its_input_row(self):
         self.terminal()
         fingerprint = chat.parse_menu(ASK_SINGLE)['fingerprint']
         self.terms.screen = ASK_SINGLE
-        for number in (3, 4):
-            with self.subTest(number=number):
-                self.assertIn('터미널에서', str(self.refused(number, fingerprint, rid='answer-%04d' % number)))
+        self.assertIn('터미널에서', str(self.refused(3, fingerprint)))
         self.assertEqual(self.terms.keys, [])
         with patch.object(chat.time, 'sleep'):
             self.terms.screens = [ASK_SINGLE, ASK_MULTI]
@@ -3693,6 +3696,26 @@ class ChatClaudeTest(unittest.TestCase):
         self.assertEqual(self.terms.keys, [(TERMINAL_ID, ['Down', 'Enter'])])
         # The next question comes back as the new menu.
         self.assertEqual(result['prompt']['fingerprint'], chat.parse_menu(ASK_MULTI)['fingerprint'])
+
+    def test_chat_about_this_checks_its_cursor_across_single_and_multi_menus(self):
+        self.terminal()
+        for i, (before, number, arrows) in enumerate((
+                (ASK_SINGLE, 4, ['Down'] * 3),
+                (ASK_MULTI, 5, ['Down'] * 5),
+                (ask_marked(ASK_MULTI, [1]), 5, ['Down']))):
+            with self.subTest(before=before), patch.object(chat.time, 'sleep'):
+                focused = before.replace('❯ ', '  ').replace(f'  {number}. Chat', f'❯ {number}. Chat')
+                self.terms.screens = [before, focused, '> ']
+                self.terms.keys.clear()
+                result = self.answer(number, chat.parse_menu(before)['fingerprint'], rid=f'answer-chat-{i}')
+                self.assertEqual((result['status'], result['prompt']), ('answered', None))
+                self.assertEqual(self.terms.keys, [(TERMINAL_ID, arrows), (TERMINAL_ID, ['Enter'])])
+        self.terms.keys.clear()
+        self.terms.screens = [ASK_SINGLE, ASK_MULTI]
+        with patch.object(chat.time, 'sleep'):
+            result = self.answer(4, chat.parse_menu(ASK_SINGLE)['fingerprint'], rid='answer-chat-changed')
+        self.assertEqual(result['status'], 'unconfirmed')
+        self.assertEqual(self.terms.keys, [(TERMINAL_ID, ['Down'] * 3)])
 
     def test_ask_user_question_multi_select_marks_first_and_submits_only_what_the_screen_shows(self):
         self.terminal()

@@ -20,21 +20,31 @@ TERMINAL_ID = 'a' * 32
 MENU = '가짜 테스트 질문\n\n계속 진행할까요?\n\n❯ 1. 예\n  2. 아니오\n'
 NEXT_MENU = '다음 가짜 질문\n\n어떤 결과를 볼까요?\n\n❯ 1. 요약\n  2. 원문\n'
 RID = 'fixture-prompt-integration-001'
+ASK_CAPTURE = json.loads((Path(__file__).parent / 'fixtures' / 'claude-ask-text.json').read_text(encoding='utf-8'))
+
+
+def ask_screen(name):
+    return '\n'.join(ASK_CAPTURE[name])
 
 
 class FixtureTerminals:
     """Only a screen and a fake key counter; no tmux or child processes."""
     def __init__(self, native):
         self.rows = [{'id': TERMINAL_ID, 'alive': True, 'closed': False, 'nativeSource': native}]
-        self.screens, self.keys, self.captures = [], [], []
+        self.screens, self.keys, self.captures, self.pastes = [], [], [], []
         self.keys_error = None
 
     def list(self):
         return copy.deepcopy(self.rows)
 
-    def capture(self, terminal_id):
+    def capture(self, terminal_id, styled=False):
         self.captures.append(terminal_id)
-        return self.screens.pop(0) if self.screens else '> '
+        screen = self.screens.pop(0) if self.screens else '> '
+        return screen if styled else chat.SGR.sub('', screen)
+
+    def paste(self, terminal_id, text, submit=True):
+        self.pastes.append((terminal_id, text, submit))
+        return {'ok': True}
 
     def send_keys(self, terminal_id, keys):
         self.keys.append((terminal_id, list(keys)))
@@ -126,6 +136,108 @@ class PromptReceiptsHttpTest(unittest.TestCase):
             lookup.assert_called_once()
         self.assertEqual(self.terms.keys, [])
         self.assertEqual(self.terms.captures, [])
+
+    def test_text_posts_once_and_returns_the_next_question_from_claude_captures(self):
+        text = ASK_CAPTURE['text']
+        self.fingerprint = chat.parse_menu(ask_screen('before'))['fingerprint']
+        self.terms.screens = [ask_screen(name) for name in ('before', 'focused-style', 'filled-style', 'next')]
+        code, data = self.post('answer', number=3, text=text)
+        self.assertEqual((code, data['status'], data['number']), (200, 'answered', 3))
+        self.assertTrue(data['prompt']['question'].endswith('What size?'))
+        self.assertEqual(self.terms.pastes, [(TERMINAL_ID, text, False)])
+        self.assertEqual(self.terms.keys, [(TERMINAL_ID, ['Down', 'Down']), (TERMINAL_ID, ['Enter'])])
+        self.assertNotIn(text, json.dumps(data, ensure_ascii=False))
+        self.restart_chat()
+        self.assertEqual(self.post('answer', number=3, text=text)[1]['status'], 'answered')
+        self.assertEqual(self.post()[1]['status'], 'answered')
+        for payload in ({'text': text + '!'}, {}):
+            code, data = self.post('answer', number=3, **payload)
+            self.assertEqual((code, data['code']), (409, 'prompt_request_conflict'))
+        self.assertEqual(len(self.terms.pastes), 1)
+        self.assertEqual(len(self.terms.keys), 2)
+        receipt_files = list((self.root / 'prompt-receipts').iterdir())
+        self.assertTrue(receipt_files)
+        for path in receipt_files:
+            self.assertNotIn(text.encode(), path.read_bytes())
+
+    def test_text_never_submits_if_the_field_or_text_is_not_verified(self):
+        text = ASK_CAPTURE['text']
+        self.fingerprint = chat.parse_menu(ask_screen('before'))['fingerprint']
+        for i, (focused, filled, pastes) in enumerate((
+                (ask_screen('next'), ask_screen('filled-style'), 0),
+                (chat.SGR.sub('', ask_screen('focused-style')), ask_screen('filled-style'), 0),
+                (ask_screen('focused-style'), ask_screen('focused-style'), 1),
+                (ask_screen('focused-style'), ask_screen('filled-style').replace('한글', '다른 글'), 1),
+                (ask_screen('focused-style'), ask_screen('filled-style').replace(text, text + ' '), 1),
+                (ask_screen('focused-style'), ask_screen('filled-style').replace('❯', ' '), 1))):
+            with self.subTest(case=i):
+                self.terms.pastes.clear()
+                self.terms.keys.clear()
+                self.terms.screens = [ask_screen('before'), focused, filled]
+                request_id = f'fixture-readback-{i:04d}'
+                code, data = self.post('answer', request_id=request_id, number=3, text=text)
+                self.assertEqual((code, data['status']), (200, 'unconfirmed'))
+                self.assertEqual(self.terms.keys, [(TERMINAL_ID, ['Down', 'Down'])])
+                self.assertEqual(len(self.terms.pastes), pastes)
+                self.assertEqual(self.post('answer', request_id=request_id, number=3, text=text)[1]['status'], 'unconfirmed')
+                self.assertEqual(len(self.terms.pastes), pastes)
+
+    def test_text_readback_matches_visual_wrapping_on_a_narrow_terminal(self):
+        text = ASK_CAPTURE['wrapped-text']
+        self.fingerprint = chat.parse_menu(ask_screen('before'))['fingerprint']
+        self.terms.screens = [ask_screen(name) for name in ('before', 'focused-style', 'wrapped-style', 'next')]
+        code, data = self.post('answer', number=3, text=text)
+        self.assertEqual((code, data['status']), (200, 'answered'))
+        self.assertEqual(self.terms.pastes, [(TERMINAL_ID, text, False)])
+        self.assertEqual(self.terms.keys[-1], (TERMINAL_ID, ['Enter']))
+
+    def test_text_readback_for_both_footers_and_box_drawing_answers(self):
+        source_text = ASK_CAPTURE['text']
+        for single in (True, False):
+            for text, displayed in ((source_text, source_text), ('───', '───'),
+                                    ('답변───', '답변───'), ('─' * 48, '─' * 40 + '\n     ' + '─' * 8),
+                                    ('───', '──'), ('───', '─── ')):
+                with self.subTest(single=single, text=text, displayed=displayed):
+                    def screen(name):
+                        value = ask_screen(name)
+                        if single:
+                            value = '\n'.join(line for line in value.split('\n') if '✔ Submit' not in line)
+                            value = value.replace('Tab/Arrow keys to navigate', '↑/↓ to navigate')
+                        return value.replace(source_text, displayed)
+
+                    self.fingerprint = chat.parse_menu(screen('before'))['fingerprint']
+                    self.terms.screens = [screen(name) for name in ('before', 'focused-style', 'filled-style', 'next')]
+                    self.terms.pastes.clear()
+                    self.terms.keys.clear()
+                    request_id = f'fixture-render-{single}-{len(text)}-{len(displayed)}'
+                    code, result = self.post('answer', request_id=request_id, number=3, text=text)
+                    matches = displayed.replace('\n     ', '') == text
+                    expected = 'answered' if matches else 'unconfirmed'
+                    self.assertEqual((code, result['status']), (200, expected))
+                    self.assertEqual(self.terms.pastes, [(TERMINAL_ID, text, False)])
+                    keys = [(TERMINAL_ID, ['Down', 'Down'])]
+                    if matches:
+                        keys.append((TERMINAL_ID, ['Enter']))
+                    self.assertEqual(self.terms.keys, keys)
+                    if matches and displayed != source_text:
+                        draft = chat.parse_menu(chat.SGR.sub('', screen('filled-style')))
+                        self.assertTrue(draft['draft'])
+                        self.assertEqual(draft['fingerprint'], self.fingerprint)
+
+    def test_text_validation_refuses_wrong_rows_and_controls_before_input(self):
+        text = ASK_CAPTURE['text']
+        for illegal in (None, '', ' ', '한글\n답변', '한글\r답변', '한글\x1b', '한글\u2028', '한' * 257):
+            with self.subTest(illegal=illegal):
+                self.assertEqual(self.post('answer', text=illegal)[0], 400)
+        self.assertEqual(self.post('answer', text=text, numbers=[1])[0], 400)
+        self.terms.screens = [MENU, ask_screen('before'), ask_screen('before')]
+        self.assertEqual(self.post('answer', number=1, text=text)[0], 409)
+        self.fingerprint = chat.parse_menu(ask_screen('before'))['fingerprint']
+        self.assertEqual(self.post('answer', number=1, text=text)[0], 409)
+        self.assertEqual(self.post('answer', number=4, text=text)[0], 409)
+        self.assertEqual(self.terms.keys, [])
+        self.assertEqual(self.terms.pastes, [])
+        self.assertEqual(self.post()[1]['status'], 'not_found')
 
     def test_offline_status_reads_saved_receipt_without_terminal_attach_input_or_native_rpc(self):
         ledger = self.httpd.chat.prompt_receipts

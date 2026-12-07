@@ -5587,6 +5587,27 @@ body.dock-solo .settings-lock { display: flex; }
   /* Opaque over the options it may cover while they scroll under it. */
   background: linear-gradient(var(--fill), var(--fill)), var(--surface);
 }
+.chat-prompt-text {
+  display: flex;
+  flex: none;
+  gap: 8px;
+}
+.chat-prompt-text-input {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  resize: none;
+  padding: 10px;
+  border: 1px solid var(--label-2);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--label);
+  font-size: 16px;
+}
+.chat-prompt .chat-prompt-text .primary {
+  position: static;
+  box-shadow: none;
+}
 
 /* Wide touch screens (tablets) read like the PC: its text size and 820px
    reading column, so an iPad shows as much of a conversation as its screen

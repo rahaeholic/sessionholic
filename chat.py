@@ -10,6 +10,7 @@ import stat
 import sys
 import threading
 import time
+import unicodedata
 import uuid
 
 import instance
@@ -344,6 +345,7 @@ def _indent(line):
 
 
 PROMPT_MULTI_LIMIT = 20
+PROMPT_TEXT_LIMIT = 256
 
 
 def choice_mask(numbers):
@@ -360,10 +362,37 @@ ASK_CHAT = 'Chat about this'
 ASK_SUBMIT = re.compile(r'^\s*([❯›▸▶>])?\s*(?:Submit|Next)\s*$')
 ASK_CHECK = re.compile(r'^\[([ xX✓✔])\]\s+')
 ASK_TAB_MARK = re.compile('[☐☒]')
-ASK_EXTRA = re.compile(r'^(?:Type something\.?|Chat about this)$')
+ASK_NAVIGATION = ('Enter to select · Tab/Arrow keys to navigate', 'Enter to select · ↑/↓ to navigate')
+# tmux may emit colour changes between reverse-video and the cursor cell.
+ASK_REVERSE_CELL = r'\x1b\[7m(?:\x1b\[[34]9m)*'
+ASK_CURSOR_RESET = r'\x1b\[(?:0(?:;[0-9;]+)?|27)m'
+ASK_EMPTY_CURSOR = re.compile(ASK_REVERSE_CELL + 'T' + ASK_CURSOR_RESET + r'ype something\.?(?:\x1b\[[0-9;]*m)*$')
+ASK_TEXT_CURSOR = re.compile(ASK_REVERSE_CELL + ' ' + ASK_CURSOR_RESET + r'(?:\x1b\[[0-9;]*m)*$')
 
 
-def _ask_lines(lines):
+def _ask_text_matches(rows, text):
+    # Claude draws a reverse-video space after the last typed character. The empty
+    # field instead draws its cursor over the placeholder's first character.
+    cursor = ASK_TEXT_CURSOR.search(rows[-1])
+    if not cursor:
+        return False
+    plain = [SGR.sub('', row) for row in (*rows[:-1], rows[-1][:cursor.start()])]
+    label = MENU_OPTION.match(plain[0])
+    if not label:
+        return False
+    column = label.end(3) + 2  # skip the number's dot and the single space drawn by Claude
+    # Word wrapping may consume one space. Long words can also wrap without one.
+    for index, row in enumerate(plain):
+        part = row[column:]
+        if index and not text.startswith(part) and text.startswith(' '):
+            text = text[1:]
+        if not text.startswith(part):
+            return False
+        text = text[len(part):]
+    return not text
+
+
+def _ask_lines(lines, raw, styled=(), text=None):
     """(lines, layout): an AskUserQuestion menu's rule and Submit row blanked out so the general
     parser reads one menu, with whether a Submit row was there and holds the cursor; (lines, None)
     for any other screen."""
@@ -383,36 +412,63 @@ def _ask_lines(lines):
                 and MENU_OPTION.match(lines[above]).group(4).strip() == 'Submit answers'):
             return lines[:cancel + 1] + [''] + [line for line in lines[cancel + 1:] if line != ''], None
         return lines, None
-    if MENU_OPTION.match(lines[chat]).group(4).strip() != ASK_CHAT:
+    chat_row = MENU_OPTION.match(lines[chat])
+    if chat_row.group(4).strip() != ASK_CHAT:
         return lines, None
     rule = chat - 1
     while rule >= 0 and lines[rule] == '':
         rule -= 1
     if rule < 0 or lines[rule] is not None:
         return lines, None
-    typed = next((index for index in range(rule - 1, max(rule - 4, 0) - 1, -1)
-                  if lines[index] and MENU_OPTION.match(lines[index])), None)
-    if typed is None or not ASK_TYPE.match(MENU_OPTION.match(lines[typed]).group(4).strip()):
+    has_footer = ' '.join(line.strip() for line in lines[chat + 1:] if line).startswith(ASK_NAVIGATION)
+    column = chat_row.start(3)
+    typed = rule - 1
+    while typed >= 0:
+        # The input is drawn without a box. Use its raw rows so a typed box
+        # character is not stripped or mistaken for a divider after wrapping.
+        raw_row = raw[typed]
+        row = (MENU_OPTION.match(raw_row) if has_footer else None) or MENU_OPTION.match(lines[typed] or '')
+        if row and row.start(3) == column:
+            break
+        if lines[typed] is None and not (has_footer and _indent(raw_row) > column):
+            return lines, None
+        typed -= 1
+    if typed < 0 or int(row.group(3)) != int(chat_row.group(3)) - 1:
+        return lines, None
+    label = row.group(4).strip()
+    matches = text is not None and _ask_text_matches(styled[typed:rule], text)
+    draft = matches or not ASK_TYPE.match(label)
+    if draft and (not has_footer or (not matches and ASK_CHECK.match(label)) or
+                  any(not line.strip() or _indent(line) <= column for line in raw[typed + 1:rule])):
         return lines, None
     lines = list(lines)
     lines[rule] = ''
     submit = cursor = False
-    for index in range(typed + 1, rule):
-        match = ASK_SUBMIT.match(lines[index] or '')
-        if match:
-            submit, cursor = True, bool(match.group(1))
-            lines[index] = ''
-    return lines, {'submit': submit, 'cursor': cursor}
+    if draft:
+        # Keep the field's identity stable, and never expose a terminal draft as
+        # a selectable label or a detail in the prompt response.
+        lines[typed:rule] = [row.string[:row.start(4)] + 'Type something.'] + [''] * (rule - typed - 1)
+    else:
+        for index in range(typed + 1, rule):
+            match = ASK_SUBMIT.match(lines[index] or '')
+            if match:
+                submit, cursor = True, bool(match.group(1))
+                lines[index] = ''
+    return lines, {'submit': submit, 'cursor': cursor, 'draft': draft, 'textMatches': matches,
+                   'textReady': bool(styled and not draft and ASK_EMPTY_CURSOR.search(styled[typed]))}
 
 
-def parse_menu(screen):
+def parse_menu(screen, *, text=None):
     """The numbered selection menu at the bottom of a TUI screen, or None.
 
     Only a block that ends the screen counts, so numbered lists in an answer above
     the input line are not menus. The fingerprint leaves out the cursor position
     (and an AskUserQuestion menu's check marks, which the answer itself changes).
     """
-    lines, ask = _ask_lines(_screen_lines(screen))
+    screen = str(screen or '').replace('\r', '')
+    styled = screen.split('\n') if text is not None else ()
+    plain = SGR.sub('', screen) if styled else screen
+    lines, ask = _ask_lines(_screen_lines(plain), plain.split('\n'), styled, text)
     last = next((index for index in range(len(lines) - 1, -1, -1) if lines[index]), None)
     if last is None:
         return None
@@ -496,12 +552,12 @@ def parse_menu(screen):
     if ask:
         if ask['cursor']:
             cursors.append(None)  # the cursor is on the Submit row, not an option
-        for option in options:
+        for position, option in enumerate(options):
             check = ASK_CHECK.match(option['label'])
             if check:
                 option['label'] = option['label'][check.end():]
                 option['checked'] = check.group(1) != ' '
-            option['extra'] = bool(ASK_EXTRA.match(option['label']))
+            option['extra'] = position >= len(options) - 2
     # The tab line's "☐ 과일" turns "☒ 과일" once an option of that question is marked.
     hashed = ASK_TAB_MARK.sub('☐', question) if ask else question
     fingerprint = hashlib.sha256(json.dumps(
@@ -512,6 +568,12 @@ def parse_menu(screen):
             'multi': multi, 'fingerprint': fingerprint}
     if ask:
         menu.update(layout='ask', submit=ask['submit'], onSubmit=ask['cursor'] and not cursors[:-1])
+        if ask['draft']:
+            menu['draft'] = True
+        if ask['textMatches']:
+            menu['textMatches'] = True
+        if ask['textReady']:
+            menu['textReady'] = True
     return menu
 
 
@@ -1327,7 +1389,12 @@ class Chat:
                     or len(set(numbers)) != len(numbers) or number != choice_mask(numbers)):
                 raise ValueError('선택지 번호가 올바르지 않습니다.')
             numbers = sorted(numbers)
-        return self._answer_prompt(source, request_id, fingerprint, number, numbers)
+        text = data.get('text')
+        if 'text' in data and (source['agent'] != 'claude' or numbers is not None
+                or not isinstance(text, str) or not 1 <= len(text) <= PROMPT_TEXT_LIMIT
+                or text != text.strip() or any(unicodedata.category(c) in ('Cc', 'Cs', 'Zl', 'Zp') for c in text)):
+            raise ValueError('직접 입력은 앞뒤 공백 없이 한 줄로 1~256자까지 보낼 수 있습니다.')
+        return self._answer_prompt(source, request_id, fingerprint, number, numbers, text)
 
     def _claude_lock_for(self, source):
         """The input lock of one conversation, made on first use. A listed row (agent id and
@@ -1362,12 +1429,21 @@ class Chat:
         return {'prompt': self._screen_prompt(terminal, source)}
 
     @staticmethod
-    def _answer_refusal(menu, fingerprint, number, numbers=None):
+    def _answer_refusal(menu, fingerprint, number, numbers=None, *, text=None, chat_choice=False):
         if menu is None or menu['fingerprint'] != fingerprint:
             return PROMPT_CHANGED
         options = {option['number']: option for option in menu['options']}
         chosen = numbers if numbers is not None else [number]
-        if menu.get('layout') == 'ask' and any(options.get(n, {}).get('extra') for n in chosen):
+        if text is not None:
+            option = options.get(number, {})
+            if (menu.get('layout') != 'ask' or menu['multi'] or menu.get('draft')
+                    or not option.get('extra') or not ASK_TYPE.fullmatch(option['label'])):
+                return '이 선택지에는 직접 입력을 보낼 수 없습니다. 질문을 다시 확인해 주세요.'
+        elif chat_choice and menu['multi']:
+            if menu.get('submit') and (menu.get('onSubmit') or menu['current'] in options):
+                return None
+            return '메뉴의 현재 선택 위치를 확인하지 못했습니다. 터미널에서 직접 선택해 주세요.'
+        elif not chat_choice and menu.get('layout') == 'ask' and any(options.get(n, {}).get('extra') for n in chosen):
             return '직접 입력이나 대화로 답하기는 터미널에서 선택해 주세요.'
         if numbers is not None:
             if menu.get('layout') != 'ask' or not menu['multi'] or not menu.get('submit'):
@@ -1409,11 +1485,13 @@ class Chat:
         return (menu is not None and menu['fingerprint'] == fingerprint and menu.get('onSubmit') is True
                 and sorted(o['number'] for o in menu['options'] if o.get('checked')) == numbers)
 
-    def _answer_prompt(self, source, request_id, fingerprint, number, numbers=None):
+    def _answer_prompt(self, source, request_id, fingerprint, number, numbers=None, text=None):
         """Move the menu cursor and press Enter, at most once per request id. A multiSelect
         question's marks are set first and seen on screen before its Submit row is pressed."""
+        signature = {'text_hash': hashlib.sha256(text.encode()).hexdigest()} if text is not None else {}
+
         def saved():
-            receipt = self._prompt_receipt_call('lookup', source, request_id, fingerprint, number)
+            receipt = self._prompt_receipt_call('lookup', source, request_id, fingerprint, number, **signature)
             if receipt['status'] == 'not_found':
                 return None
             return self._prompt_receipt_view(receipt)
@@ -1436,17 +1514,28 @@ class Chat:
             except (RuntimeError, ValueError, KeyError, OSError):
                 raise PromptRejected('터미널 화면을 확인하지 못해 선택을 보내지 않았습니다. 다시 시도해 주세요.',
                                      code='terminal_unavailable') from None
-            reason = self._answer_refusal(menu, fingerprint, number, numbers)
+            chat_choice = (source['agent'] == 'claude' and text is None and numbers is None and menu is not None
+                           and menu.get('layout') == 'ask' and any(
+                               option['number'] == number and option.get('extra') and option['label'] == ASK_CHAT
+                               for option in menu['options']))
+            reason = self._answer_refusal(menu, fingerprint, number, numbers, text=text, chat_choice=chat_choice)
             if reason is None and numbers is not None and len(self._multi_keys(menu, numbers)) + 1 > PROMPT_KEY_LIMIT:
                 reason = '메뉴에 없는 선택지입니다. 질문을 다시 확인해 주세요.'
             if reason:
                 raise PromptRejected(reason)
-            reservation = self._prompt_receipt_call('reserve', source, request_id, fingerprint, number, terminal)
+            reservation = self._prompt_receipt_call('reserve', source, request_id, fingerprint, number, terminal, **signature)
             if not reservation['reserved']:
                 return self._prompt_receipt_view(reservation)
+            staged = text is not None or chat_choice
             if numbers is None:
                 current = menu['current']
-                keys = (['Down'] * (number - current) if number > current else ['Up'] * (current - number)) + ['Enter']
+                target = number
+                if chat_choice and menu['multi']:
+                    target += 1  # the unnumbered Submit row sits just above Chat about this
+                    current = number if menu['onSubmit'] else target if current == number else current
+                keys = ['Down'] * (target - current) if target > current else ['Up'] * (current - target)
+                if not staged:
+                    keys.append('Enter')
             else:
                 keys = self._multi_keys(menu, numbers)
             unmarked = False
@@ -1456,7 +1545,7 @@ class Chat:
                     self.workflow.terminals.send_keys(terminal['id'], keys)
                 sent = True
             except InputNotSent as exc:
-                self._prompt_receipt_call('cancel_not_sent', source, request_id, fingerprint, number, terminal)
+                self._prompt_receipt_call('cancel_not_sent', source, request_id, fingerprint, number, terminal, **signature)
                 code = 'claude_pane_unavailable' if isinstance(exc, ClaudePaneUnavailable) else 'terminal_unavailable'
                 raise PromptRejected(str(exc), code=code) from None
             except (RuntimeError, OSError, ValueError, KeyError):
@@ -1473,23 +1562,33 @@ class Chat:
                     unmarked = not marked
                 except (RuntimeError, OSError, ValueError, KeyError):
                     sent = False
+            if sent and staged:
+                sent = self._submit_ask_row(terminal, fingerprint, number, text, bool(keys))
             after = None
             if sent:
                 time.sleep(PROMPT_SETTLE)
                 try:
-                    after = parse_menu(self._capture_terminal(terminal))
+                    if text is not None:
+                        screen = self._capture_terminal(terminal, styled=True)
+                        after = parse_menu(screen, text=text)
+                        if after:
+                            after.pop('textMatches', None)
+                            after.pop('textReady', None)
+                    else:
+                        after = parse_menu(self._capture_terminal(terminal))
                 except (RuntimeError, ValueError, KeyError, OSError):
                     sent = False
             answered = sent and (after is None or after['fingerprint'] != fingerprint)
             result = {'requestId': request_id, 'number': number,
                       'status': 'answered' if answered else 'unconfirmed',
                       'reason': None if answered else PROMPT_UNMARKED if unmarked else
+                      '직접 입력 제출을 화면에서 확인하지 못했습니다. 터미널을 확인해 주세요.' if text is not None else
                       '선택이 반영됐는지 화면에서 확인하지 못했습니다. 같은 선택을 다시 보내지 않으니 터미널을 확인해 주세요.',
                       'prompt': self._present(after, terminal, source) if after else None}
             from prompt_receipts import PromptReceiptError
             try:
                 receipt = self.prompt_receipts.finish(source, request_id, fingerprint, number, terminal,
-                    status=result['status'], reason_code='screen_changed' if answered else 'delivery_unconfirmed')
+                    status=result['status'], reason_code='screen_changed' if answered else 'delivery_unconfirmed', **signature)
                 result['reasonCode'] = receipt['reasonCode']
             except (PromptReceiptError, OSError):
                 # The durable reservation still guards this request. Never call a post-send
@@ -1501,10 +1600,35 @@ class Chat:
             turn.release()
             self._forget_state(source)
 
-    def _prompt_receipt_call(self, action, *args):
+    def _submit_ask_row(self, terminal, fingerprint, number, text, moved):
+        """Verify the cursor before pasting, and verify the field before Enter."""
+        try:
+            if moved:
+                time.sleep(PROMPT_SETTLE)
+            if text is None:
+                focused = parse_menu(self._capture_terminal(terminal))
+            else:
+                focused = parse_menu(self._capture_terminal(terminal, styled=True), text=text)
+            if not focused or focused['fingerprint'] != fingerprint or focused['current'] != number:
+                return False
+            if text is not None:
+                if not focused.get('textReady'):
+                    return False
+                self.workflow.terminals.paste(terminal['id'], text, submit=False)
+                time.sleep(PROMPT_SETTLE)
+                filled = parse_menu(self._capture_terminal(terminal, styled=True), text=text)
+                if (not filled or filled['fingerprint'] != fingerprint or filled['current'] != number
+                        or not filled.get('textMatches')):
+                    return False
+            self.workflow.terminals.send_keys(terminal['id'], ['Enter'])
+            return True
+        except (RuntimeError, OSError, ValueError, KeyError):
+            return False
+
+    def _prompt_receipt_call(self, action, *args, **kwargs):
         from prompt_receipts import PromptReceiptError
         try:
-            return getattr(self.prompt_receipts, action)(*args)
+            return getattr(self.prompt_receipts, action)(*args, **kwargs)
         except PromptReceiptError as exc:
             raise PromptRejected(str(exc), exc.status, exc.code) from None
 
