@@ -1200,6 +1200,17 @@ function setClass(node, name, on) {
   if (names.includes(name) === !!on) return;
   node.className = (on ? [...names, name] : names.filter((item) => item !== name)).join(" ");
 }
+// Writes that leave an unchanged value alone: a write of the same value still
+// makes the browser restyle, and every pane redraws on each snapshot.
+function setText(node, value) {
+  if (node && node.textContent !== String(value)) node.textContent = value;
+}
+function setAttr(node, name, value) {
+  if (node && node.getAttribute?.(name) !== value) node.setAttribute?.(name, value);
+}
+function setHidden(node, hidden) {
+  if (node && node.hidden !== !!hidden) node.hidden = !!hidden;
+}
 function hasClass(node, name) {
   return !!node && String(node.className || "").split(/\s+/).includes(name);
 }
@@ -1545,13 +1556,30 @@ function claudeDetailKey(key, row) {
   return "claude-detail:" + JSON.stringify([key, transcript, conversationUUID(transcript) ? null : row.cwd || null,
     ...(row.kind === "background" ? ["background"] : [])]);
 }
+// A host's Claude rows by (home, source id), built once per list read: every card asks
+// whether another row shares its id, and a scan per card was quadratic in the list.
+const claudeRowsById = new WeakMap();
+function claudeRowsSharing(rows, s, identifier) {
+  let index = claudeRowsById.get(rows);
+  if (!index) {
+    index = new Map();
+    for (const other of rows) {
+      const id = sourceOf(other).id;
+      if (!id) continue;
+      const name = JSON.stringify([other.home || ".claude", id]);
+      index.set(name, [...(index.get(name) || []), other]);
+    }
+    claudeRowsById.set(rows, index);
+  }
+  return index.get(JSON.stringify([s.home || ".claude", identifier])) || [];
+}
 function listedSession(host, s, key, following) {
   const row = { ...s, host: host.name, stale: !host.ok };
   if (s.agent === "claude" && s.kind) {
     const identifier = sourceOf(s).id;
-    if (key.startsWith("claude-detail:") || identifier && host.data?.claude?.some((other) =>
-      (other.kind !== s.kind || other.cwd !== s.cwd || other.sessionId !== s.sessionId) &&
-      (other.home || ".claude") === (s.home || ".claude") && sourceOf(other).id === identifier))
+    if (key.startsWith("claude-detail:") || identifier && Array.isArray(host.data?.claude) &&
+      claudeRowsSharing(host.data.claude, s, identifier).some((other) =>
+        other.kind !== s.kind || other.cwd !== s.cwd || other.sessionId !== s.sessionId))
       row.listedKind = s.kind;
   }
   // The list's own phase stands again once it changed since the conversation was read,
@@ -1673,9 +1701,22 @@ function allSessions() {
     const session = { ...row, home: row.agent === "claude" ? undefined : row.home, recoverySource: true };
     out.push(listedSession(host, session, listedSessionKey(host, session), following));
   }
+  // Cards by key and by recovery identity, kept in step with out below: an alias must share
+  // the identity (sameRecoverySource), and a scan of every card per opened session was quadratic.
+  const keyCount = new Map(), atIdentity = new Map();
+  const track = (i, step) => {
+    const s = out[i];
+    keyCount.set(s.key, (keyCount.get(s.key) || 0) + step);
+    const identity = recoveryIdentity(s);
+    if (!identity) return;
+    const at = atIdentity.get(identity) || [];
+    atIdentity.set(identity, step > 0 ? [...at, i].sort((a, b) => a - b) : at.filter((n) => n !== i));
+  };
+  out.forEach((_, i) => track(i, 1));
   for (const session of state.nativeSessions.values()) {
-    if (out.some((s) => s.key === session.key)) continue;
-    const aliases = out.map((value, index) => ({ value, index })).filter(({ value }) =>
+    if (keyCount.get(session.key) > 0) continue;
+    const identity = recoveryIdentity(session);
+    const aliases = (identity ? atIdentity.get(identity) || [] : []).map((i) => ({ value: out[i], index: i })).filter(({ value }) =>
       sameRecoverySource(session, value) && sameRecoverySource(value, session) &&
       (sameClaudeConversation(session, value) || (session.cwd || null) === (value.cwd || null)) &&
       (session.agent !== "claude" || (session.sessionId || null) === (value.sessionId || null)));
@@ -1687,12 +1728,15 @@ function allSessions() {
         key: session.key, cwd: value.cwd, sessionId: session.sessionId,
         nativeSource: session.nativeSource, recoverySource: session.recoverySource,
         phase: value.listedPhase, runtimeKnown: value.listedRuntimeKnown, runtimeReason: value.listedRuntimeReason };
-      out[index] = labeledSession({ ...merged, ...sessionRuntime(merged, session.key, value.fetchedAt, following) });
+      track(aliases[0].index, -1);
+      out[aliases[0].index] = labeledSession({ ...merged, ...sessionRuntime(merged, session.key, value.fetchedAt, following) });
+      track(aliases[0].index, 1);
       continue;
     }
     if (session.recoverySource && out.some((s) => s.boardSource && sameClaudeConversation(session, s))) continue;
     out.push(labeledSession({ ...session,
       ...sessionRuntime(session, session.key, session.fetchedAt, following), account: sessionAccountLabel(session) }));
+    track(out.length - 1, 1);
   }
   return out;
 }
@@ -3701,11 +3745,11 @@ function renderDetailTerminal(s) {
   const box = $("detail-terminal");
   if (!box) return;
   const terminal = terminalForOpenDetail(s);
-  box.hidden = !terminal;
-  const mark = box.querySelector?.(".terminal-mark-label");
-  if (mark) mark.textContent = terminalEstimated(terminal) ? "터미널 연결 추정" : "터미널 열림";
-  box.title = terminalEstimated(terminal) ? "시작 시각으로 추정한 연결입니다. 터미널의 대화가 맞는지 확인해 주세요." : "";
-  $("detail-terminal-open")?.setAttribute("aria-label",
+  setHidden(box, !terminal);
+  setText(box.querySelector?.(".terminal-mark-label"), terminalEstimated(terminal) ? "터미널 연결 추정" : "터미널 열림");
+  const title = terminalEstimated(terminal) ? "시작 시각으로 추정한 연결입니다. 터미널의 대화가 맞는지 확인해 주세요." : "";
+  if (box.title !== title) box.title = title;
+  setAttr($("detail-terminal-open"), "aria-label",
     terminal ? `열린 터미널로 가기: ${terminalTitle(terminal, s.title || "열어 둔 터미널")}` : "열린 터미널로 가기");
 }
 // "터미널로" in the conversation header: the terminal is looked up again on the
@@ -12902,12 +12946,13 @@ function terminalInfo(terminal) {
 // nativeSource): that session's board title, a 제목 수정 alias included. A
 // "새 세션" terminal that names no session keeps its launcher label with the
 // time it opened, so several of them stay apart.
-function terminalTitle(terminal, fallback = "열어 둔 터미널") {
+// sessionsOf: a caller naming many terminals at once hands one list read (once) to all of them.
+function terminalTitle(terminal, fallback = "열어 둔 터미널", sessionsOf = allSessions) {
   const info = terminalInfo(terminal);
   if (info.nativeSource?.host) {
     const key = chatKey(info.nativeSource);
-    const session = (isInteractiveClaudeLauncher(info) && listedLauncherClaude(terminal)) ||
-      allSessions().find((s) => chatKey(sourceOf(s)) === key);
+    const session = (isInteractiveClaudeLauncher(info) && listedLauncherClaude(terminal, sessionsOf)) ||
+      sessionsOf().find((s) => chatKey(sourceOf(s)) === key);
     if (session?.title) return terminalEstimated(terminal) ? `${session.title} · 연결 추정` : session.title;
   }
   const title = info.title || fallback;
@@ -13626,7 +13671,7 @@ function isInteractiveClaudeLauncher(info) {
 function pinnedClaudeTerminal(info) {
   return isInteractiveClaudeLauncher(info) && info.linkConfidence === "exact";
 }
-function listedLauncherClaude(terminal) {
+function listedLauncherClaude(terminal, sessionsOf = allSessions) {
   // The terminal carries the transcript ID. Requests must use the collector's listed selector.
   const candidate = (row) => row.kind === "interactive" && !row.recoverySource && !row.nativeSource &&
     terminalMatchesDetail(terminal, row);
@@ -13634,14 +13679,14 @@ function listedLauncherClaude(terminal) {
   if (decision && decision.bootId === snapshot?.bootId && decision.snapshotVersion === snapshot?.version) {
     if (!decision.listedRow) return null;
     const [host, agent, index] = decision.listedRow;
-    const listed = sessionAtListedPosition(allSessions(), decision.listedRow);
+    const listed = sessionAtListedPosition(sessionsOf(), decision.listedRow);
     if (listed) return candidate(listed) ? listed : null;
     const group = snapshot.hosts?.find((item) => item.name === host);
     const row = group?.data?.[agent]?.[index];
     return row?.boardDuplicateOf && candidate({ ...row, host }) ?
       listedSession(group, row, listedSessionKey(group, row), state.selected) : null;
   }
-  const rows = allSessions().filter(candidate);
+  const rows = sessionsOf().filter(candidate);
   for (const { host, row } of listedClaudeAliases()) {
     if (rows.length > 1) return null;
     if (candidate({ ...row, host: host.name }))
@@ -15416,21 +15461,23 @@ function renderTerminals() {
   const focused = document.activeElement?.dataset;
   const restoreFocus = focused?.terminalId ? { id: focused.terminalId, action: focused.action }
     : focused?.action === "connections" ? { action: "connections" } : null;
-  list.replaceChildren();
   const alive = state.terminals.filter((t) => t.alive !== false && !t.closed);
   const direct = alive.filter((terminal) => !connectionTerminal(terminal));
   const connections = alive.filter(connectionTerminal);
   const repeats = duplicateTerminals(direct);
+  let sessions = null;
+  const sessionsOf = () => sessions ||= allSessions();
   // A chip in the list's top row; the rows themselves live in a sheet.
   const chip = $("running-terminals");
-  chip.hidden = !alive.length && !state.terminalsError;
+  setHidden(chip, !alive.length && !state.terminalsError);
   setClass(chip, "has-error", !!state.terminalsError);
-  chip.setAttribute?.("aria-label", `열린 터미널 ${direct.length}개${connections.length ? `, 세션 연결 ${connections.length}개` : ""}${state.terminalsError ? ", 목록 확인 필요" : ""}`);
+  setAttr(chip, "aria-label", `열린 터미널 ${direct.length}개${connections.length ? `, 세션 연결 ${connections.length}개` : ""}${state.terminalsError ? ", 목록 확인 필요" : ""}`);
   if (chip.hidden && $("terminals-dialog")?.open) closeSheet("terminals-dialog");
-  $("running-error").textContent = state.terminalsError;
-  $("running-error").hidden = !state.terminalsError;
-  $("running-refresh").hidden = !state.terminalsError;
-  $("running-count").textContent = direct.length || connections.length;
+  setText($("running-error"), state.terminalsError || "");
+  setHidden($("running-error"), !state.terminalsError);
+  setHidden($("running-refresh"), !state.terminalsError);
+  setText($("running-count"), direct.length || connections.length);
+  list.replaceChildren();
   if (state.terminalTidy) {
     if (alive.length || state.terminalTidy.busy) {
       if ($("running-tidy")) $("running-tidy").hidden = true;
@@ -15450,7 +15497,7 @@ function renderTerminals() {
     const labels = el("span", "running-terminal-copy");
     const repeated = repeats.get(terminal.id);
     labels.append(
-      el("strong", "running-terminal-title", terminalTitle(terminal)),
+      el("strong", "running-terminal-title", terminalTitle(terminal, undefined, sessionsOf)),
       el("span", "running-terminal-meta", targetLabel(terminalInfo(terminal))),
     );
     if (repeated) labels.append(el("span", "running-terminal-duplicate",
@@ -15467,7 +15514,7 @@ function renderTerminals() {
     const close = button(copy.action, `running-terminal-close${copy.danger ? " danger-quiet" : ""}`, () => closeTerminal(terminal.id));
     close.dataset.terminalId = terminal.id;
     close.dataset.action = "close";
-    close.setAttribute("aria-label", `${terminalTitle(terminal, "터미널")} ${copy.action}`);
+    close.setAttribute("aria-label", `${terminalTitle(terminal, "터미널", sessionsOf)} ${copy.action}`);
     item.append(node, close);
     list.append(item);
     if (restoreFocus?.id === terminal.id)
