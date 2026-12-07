@@ -213,6 +213,19 @@ def codex_notes(question, field):
         f'  › {field}\n\n\n\n\n\n  tab or esc to clear notes | enter to submit answer\n')
 
 
+# Codex rust-v0.174.0 request_user_input_hidden_options_footer.snap, without right padding.
+CODEX_CLIPPED_QUESTION = """\
+  Question 1/1 (1 unanswered)
+  What would you like to do next?
+
+    2. Run tests      Pick a crate and run its tests.
+    3. Review a diff  Summarize or review current changes.
+  › 4. Refactor       Tighten structure and remove dead code.
+
+  option 4/5 | tab to add notes | enter to submit answer | esc to interrupt
+"""
+
+
 ANSWER_WITH_LIST = """\
 ● 다음 단계 후보입니다.
 
@@ -325,8 +338,34 @@ class MenuParserTest(unittest.TestCase):
         menu = chat.parse_menu(CODEX_FREEFORM)
         self.assertEqual((menu['options'], menu['current'], menu['textNumber']), ([], None, 1))
         self.assertIsNone(chat.parse_menu(CODEX_FREEFORM.replace('enter to submit', '⌃j to submit')))
-        self.assertIsNone(chat.parse_menu(CODEX_QUESTION.replace('tab to add notes', 'option 1/4 | tab to add notes')))
         self.assertIsNone(chat.parse_menu(CODEX_QUESTION + '\n› Ask Codex to do anything\n'))
+
+    def test_codex_clipped_options_use_the_visible_numbers_and_verified_cursor(self):
+        screen = CODEX_CLIPPED_QUESTION
+        menu = chat.parse_menu(screen)
+        self.assertEqual([row['number'] for row in menu['options']], [2, 3, 4])
+        self.assertEqual((menu['current'], menu['textNumber'], menu['optionCount']), (4, 4, 5))
+        wrapped = screen.replace('option 4/5 | ', 'option 4/5\n  ')
+        self.assertEqual(chat.parse_menu(wrapped)['fingerprint'], menu['fingerprint'])
+        full_number_range = CODEX_QUESTION.replace('tab to add notes', 'option 1/4 | tab to add notes')
+        self.assertEqual(chat.parse_menu(full_number_range)['textNumber'], 1)
+        for changed in (screen.replace('option 4/5', 'option 3/5'),
+                        screen.replace('option 4/5', 'option 4/3'),
+                        screen.replace('3. Review', '1. Review'), screen.replace('› 4.', '  4.')):
+            self.assertIsNone(chat.parse_menu(changed))
+
+    def test_codex_paste_matching_ignores_only_breakable_whitespace_at_wraps(self):
+        lines = '첫 부분\n    둘째 부분\n    마지막'
+        screen = CODEX_FREEFORM.replace('Type your answer (optional)', lines)
+        for first, second in ((' ', ' '), ('\u3000', ' '), (' \u3000', '\u2003\u3000')):
+            with self.subTest(first=first, second=second):
+                text = f'첫 부분{first}둘째 부분{second}마지막'
+                self.assertTrue(chat.parse_menu(screen, text=text)['textMatches'])
+        for changed in ('첫 부분\u00a0둘째 부분 마지막', '첫 부분\u2007둘째 부분 마지막',
+                        '첫 부분\u202f둘째 부분 마지막', '첫\u3000부분 둘째 부분 마지막',
+                        '첫 부분 둘째 부분 마지막과 나머지'):
+            with self.subTest(changed=changed):
+                self.assertNotIn('textMatches', chat.parse_menu(screen, text=changed))
 
     def test_cursor_position_is_not_part_of_the_fingerprint(self):
         first = chat.parse_menu(CODEX_APPROVAL)
@@ -1128,6 +1167,41 @@ class ChatTest(unittest.TestCase):
                 self.assertEqual(result['status'], 'answered')
                 self.assertEqual(terms.keys, [(CODEX_TERMINAL_ID, press) for press in keys])
                 self.assertEqual(terms.pastes, [(CODEX_TERMINAL_ID, text, False)])
+
+    def test_codex_clipped_question_sends_verified_text_across_changed_option_windows(self):
+        shown = CODEX_CLIPPED_QUESTION
+        focused = codex_notes(shown.replace('  option 4/5 | ', '  '), '\x1b[2mAdd notes\x1b[0m')
+        focused = focused.replace('    2. Run tests      Pick a crate and run its tests.\n', '')
+        focused = focused.replace('  tab or esc', '  option 4/5 | tab or esc')
+        full = shown.replace('    2. Run tests', '    1. Discuss\n    2. Run tests')
+        full = full.replace('  option 4/5 | ', '    5. Ship it\n\n  ')
+        narrow = focused.replace('    3. Review a diff  Summarize or review current changes.\n', '')
+        left, right = '가' * 62, '나' * 62
+        text = f'{left}\u3000{right}'
+        filled = narrow.replace('\x1b[2mAdd notes\x1b[0m', f'{left}\n    {right}')
+        for i, (initial, editor, after, status, pasted, submitted) in enumerate((
+            (shown, focused, '› Ready\n', 'answered', True, True),
+            (full, focused, '› Ready\n', 'answered', True, True),
+            (shown, focused, filled, 'unconfirmed', True, True),
+            (shown, focused.replace('Tighten structure', 'Change structure'), '', 'unconfirmed', False, False),
+            (shown, focused.replace('option 4/5', 'option 4/6'), '', 'unconfirmed', False, False),
+            (shown, focused.replace('Question 1/1', 'Question 2/2'), '', 'unconfirmed', False, False),
+            (shown, focused.replace('  › \x1b[2mAdd notes\x1b[0m\n', ''), '', 'unconfirmed', False, False),
+        )):
+            with self.subTest(i=i), patch.object(chat.time, 'sleep'):
+                terms = self.codex_terminal()
+                terms.screen = initial
+                menu = self.chat.prompt({'source': REF, 'action': 'open'})['prompt']
+                terms.screens = [initial, initial, editor, filled, after]
+                payload = {'source': REF, 'action': 'answer', 'fingerprint': menu['fingerprint'],
+                           'number': 4, 'requestId': f'answer-codex-clipped-{i}', 'text': text}
+                result = self.chat.prompt(payload)
+                self.assertEqual(result['status'], status)
+                self.assertEqual(terms.pastes, [(CODEX_TERMINAL_ID, text, False)] if pasted else [])
+                keys = [['Tab'], ['Enter']] if submitted else [['Tab']]
+                self.assertEqual(terms.keys, [(CODEX_TERMINAL_ID, press) for press in keys])
+                self.assertEqual(self.chat.prompt(payload)['status'], status)
+                self.assertEqual(len(terms.keys), len(keys))
 
     def test_codex_text_rejects_approval_stale_wrong_option_and_bad_input(self):
         terms = self.codex_terminal()

@@ -19684,6 +19684,17 @@ for (const blocks of [true, false]) {
     field().events.input();
     await findClass(findClass(card, 'chat-prompt-text')[0], 'primary')[0].events.click();
     assert.deepEqual([requests[1].fingerprint, requests[1].number, requests[1].text], [second, 1, '자유 입력']);
+
+    const clipped = 'e'.repeat(64);
+    show({ ...base, layout, fingerprint: clipped, current: 4, textNumber: 4, optionCount: 5,
+      options: [{ number: 2, label: 'Run tests' }, { number: 3, label: 'Review a diff' }, { number: 4, label: 'Refactor' }] });
+    assert.equal(card.hidden, false);
+    assert.ok(field());
+    assert.match(textOf(card), /직접 입력은 ‘Refactor’ 선택지에 메모로 전달됩니다/);
+    field().value = '앞부분\u3000뒷부분';
+    field().events.input();
+    await findClass(findClass(card, 'chat-prompt-text')[0], 'primary')[0].events.click();
+    assert.deepEqual([requests[2].fingerprint, requests[2].number, requests[2].text], [clipped, 4, '앞부분\u3000뒷부분']);
   });
 }
 
