@@ -111,9 +111,10 @@ function fixture(saved = null, { mobile = false, search = "" } = {}) {
   nodes.get("session-workspace").append(nodes.get("workspace-primary"), nodes.get("workspace-dividers"), nodes.get("workspace-drop-cue"));
   const document = new Node(); document.body = new Node(); document.createElement = (tag) => new Node(tag);
   document.getElementById = (id) => nodes.get(id); document.querySelector = () => null;
+  const timers = [];
   const window = { document, location: { pathname: "/", search, origin: "https://board.example" }, innerWidth: mobile ? 390 : 1440,
     addEventListener: (key, fn) => document.addEventListener("window:" + key, fn), requestAnimationFrame: () => {},
-    setTimeout: () => 1 };
+    setTimeout: (fn) => timers.push(fn) };
   const prefs = { get: (key, fallback) => preferences.get(key) ?? fallback, set: (key, value) => preferences.set(key, plain(value)) };
   const infos = new Map();
   function app(id, ref = null) {
@@ -143,7 +144,9 @@ function fixture(saved = null, { mobile = false, search = "" } = {}) {
     assert.equal(workspace.attach(id, frame.contentWindow, child), true);
     return { row, frame, child, info: infos.get(id) };
   }
-  return { workspace, nodes, calls, preferences, frames, document, window, app, primary, infos, attach };
+  // Timers wait until a test runs them (runTimers); none fires by itself.
+  const runTimers = () => { for (const fn of timers.splice(0)) fn(); };
+  return { workspace, nodes, calls, preferences, frames, document, window, app, primary, infos, attach, runTimers };
 }
 
 test('시스템 뒤로 가기는 활성 분할창의 열린 시트에만 전달한다', () => {
@@ -389,6 +392,9 @@ test("snapshot reads reuse parent data and concurrent common reads share one req
   assert.equal(f.workspace.attach("p2", {}, second.child), false);
   f.workspace.dataChanged("terminals", { terminals: [{ id: "a".repeat(32) }] });
   assert.equal((await f.workspace.readShared("p2", win, "/api/terminals")).terminals.length, 1);
+  // Each pane redraws in its own task, so typing in one is not held by all of them.
+  assert.ok(!f.calls.some(([name, id]) => name === "refresh" && id === "p2"));
+  f.runTimers();
   assert.ok(f.calls.some(([name, id, kind]) => name === "refresh" && id === "p2" && kind === "terminals"));
 });
 
