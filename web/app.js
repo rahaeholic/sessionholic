@@ -8064,7 +8064,7 @@ function updateChatComposer(entry, selected = selectedSession() || null, { defer
   $("chat-terminal-close").hidden = !openTerminalRow;
   if (openTerminalRow) $("chat-terminal-close").textContent = terminalCloseCopy(openTerminalRow).action;
   const phase = entry.data?.phase;
-  const phaseCopy = phase === "working" ? (entry.source.agent === "codex" ? "작업 중 · 지금 보내도 CLI가 이어서 반영합니다." : "작업 중 · 전달 시점은 연결된 에이전트와 터미널 상태에 따릅니다.") : phase === "needs_input" ? (entry.data?.prompt ? "답변·승인 필요 · 위 카드에서 답해 주세요." : "답변·승인 필요 · 터미널에서 처리해 주세요.") : entry.data?.terminalConnection?.connected && supported ? "터미널에 연결됨 · 실행 상태는 터미널에서 확인하세요." : entry.expanded ? "위의 실제 세션에 메시지를 전달합니다." : "";
+  const phaseCopy = phase === "working" ? (entry.source.agent === "codex" ? "작업 중 · 지금 보내도 CLI가 이어서 반영합니다." : "작업 중 · 전달 시점은 연결된 에이전트와 터미널 상태에 따릅니다.") : phase === "needs_input" ? (promptAnswerable(entry.data?.prompt) ? "답변·승인 필요 · 위 카드에서 답해 주세요." : "답변·승인 필요 · 터미널에서 처리해 주세요.") : entry.data?.terminalConnection?.connected && supported ? "터미널에 연결됨 · 실행 상태는 터미널에서 확인하세요." : entry.expanded ? "위의 실제 세션에 메시지를 전달합니다." : "";
   const budgetNote = state.chatPollCount >= CHAT_POLL_MAX ? CHAT_CHECKS_PAUSED : "";
   // The gate itself says what to do; the status line only adds that a refused
   // message was not sent.

@@ -353,10 +353,11 @@ def choice_mask(numbers):
 
 # Claude Code's AskUserQuestion menu: its options, a free-text "Type something" row, then, below a
 # rule, "Chat about this". A multiSelect question marks each row "[ ]"/"[✔]" and has an unnumbered
-# "Submit" row after the last one. Only this layout lets a rule sit between two options.
+# row after the last one: "Submit" on the last question, "Next" on any question before it.
+# Only this layout lets a rule sit between two options.
 ASK_TYPE = re.compile(r'^(?:\[[ xX✓✔]\]\s+)?Type something\.?$')
 ASK_CHAT = 'Chat about this'
-ASK_SUBMIT = re.compile(r'^\s*([❯›▸▶>])?\s*Submit\s*$')
+ASK_SUBMIT = re.compile(r'^\s*([❯›▸▶>])?\s*(?:Submit|Next)\s*$')
 ASK_CHECK = re.compile(r'^\[([ xX✓✔])\]\s+')
 ASK_TAB_MARK = re.compile('[☐☒]')
 ASK_EXTRA = re.compile(r'^(?:Type something\.?|Chat about this)$')

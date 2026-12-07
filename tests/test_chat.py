@@ -120,6 +120,9 @@ Enter to select · ↑/↓ to navigate · Esc to cancel
 ─────────────────────── 합성 세션 제목 ─
 """
 
+# The same multiSelect question before the last one: its unnumbered row reads "Next", not "Submit".
+ASK_MULTI_NEXT = ASK_MULTI.replace('     Submit', '     Next')
+
 
 def ask_marked(screen, checked, on_submit=True):
     """ASK_MULTI with these options marked and the cursor on Submit (or kept on option 1)."""
@@ -128,7 +131,7 @@ def ask_marked(screen, checked, on_submit=True):
     if checked:
         screen = screen.replace('☐ 과일', '☒ 과일')  # as Claude Code draws the tab once one is marked
     if on_submit:
-        screen = screen.replace('❯ 1.', '  1.').replace('     Submit', '❯    Submit')
+        screen = screen.replace('❯ 1.', '  1.').replace('     Submit', '❯    Submit').replace('     Next', '❯    Next')
     return screen
 
 
@@ -298,6 +301,13 @@ class MenuParserTest(unittest.TestCase):
         self.assertEqual((marked['current'], marked['onSubmit']), (None, True))
         # Marks and the cursor are not part of the question: the fingerprint stays while answering.
         self.assertEqual(marked['fingerprint'], menu['fingerprint'])
+        # Before the last question the row reads "Next"; it is the same Submit row, never an option's detail.
+        first = chat.parse_menu(ASK_MULTI_NEXT)
+        self.assertEqual(self.options(first), self.options(menu))
+        self.assertEqual((first['current'], first['multi'], first['layout'], first['submit'], first['onSubmit']),
+                         (1, True, 'ask', True, False))
+        on_next = chat.parse_menu(ask_marked(ASK_MULTI_NEXT, [2]))
+        self.assertEqual((on_next['current'], on_next['onSubmit'], on_next['fingerprint']), (None, True, first['fingerprint']))
 
     def test_ask_user_question_review_step_reads_past_blank_rows(self):
         menu = chat.parse_menu(ASK_REVIEW)
@@ -3700,6 +3710,17 @@ class ChatClaudeTest(unittest.TestCase):
             self.assertEqual(self.multi([1, 2], rid='answer-0102')['status'], 'answered')
         self.assertEqual(self.terms.keys, [(TERMINAL_ID, ['Up', 'Up', 'Up', 'Enter', 'Down', 'Down', 'Down']),
                                            (TERMINAL_ID, ['Enter'])])
+
+    def test_ask_user_question_multi_select_before_the_last_question_presses_next(self):
+        self.terminal()
+        with patch.object(chat.time, 'sleep'):
+            self.terms.screens = [ASK_MULTI_NEXT, ask_marked(ASK_MULTI_NEXT, [2]), ASK_SINGLE]
+            result = self.multi([2])
+        self.assertEqual(result['status'], 'answered')
+        self.assertEqual(self.terms.keys, [(TERMINAL_ID, ['Down', 'Enter', 'Down', 'Down', 'Down']),
+                                           (TERMINAL_ID, ['Enter'])])
+        # The next question comes back as the new menu.
+        self.assertEqual(result['prompt']['fingerprint'], chat.parse_menu(ASK_SINGLE)['fingerprint'])
 
     def test_ask_user_question_multi_select_never_submits_unseen_marks_or_repeats(self):
         self.terminal()

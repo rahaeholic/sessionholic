@@ -8424,6 +8424,29 @@ test('the composer note: a question waiting beats the receipt note, and an ended
   assert.match(status(), /메뉴가 떠 있어 보내지 않았습니다.*초안과 첨부는 유지/);
 });
 
+test('a question card the web cannot drive never locks the composer and does not point at the card', () => {
+  const c = client(undefined, noChatTimers);
+  const { s, entry } = selectChat(c);
+  wireTree(c, c.buildChatComposer(s));
+  const status = () => c.get('chat-status').textContent;
+  // An AskUserQuestion multiSelect screen whose Submit/Next row was not read (submit: false).
+  const prompt = { agent: 'claude', fingerprint: 'c'.repeat(64), current: 1, multi: true, layout: 'ask', submit: false, onSubmit: false,
+    terminalId: 'a'.repeat(32), question: '고르세요', options: [{ number: 1, label: '하나', detail: '', checked: false, extra: false },
+      { number: 2, label: 'Type something', detail: 'Next', checked: false, extra: true }, { number: 3, label: 'Chat about this', detail: '', extra: true }] };
+  entry.data = { ...entry.data, phase: 'needs_input', prompt };
+  c.updateChatComposer(entry);
+  const input = c.get('chat-input');
+  assert.equal(input.disabled, false);
+  assert.equal(input.readOnly, false);
+  assert.match(status(), /답변·승인 필요 · 터미널에서 처리/);
+  assert.doesNotMatch(status(), /위 카드/);
+  // Once the card can answer it, the note points at the card; the input stays open either way.
+  entry.data = { ...entry.data, prompt: { ...prompt, submit: true } };
+  c.updateChatComposer(entry);
+  assert.match(status(), /위 카드에서 답해/);
+  assert.equal(input.disabled, false);
+});
+
 test('"작업 중" waits only on bubbles still on their way, and a waiting bubble keeps the conversation followed', () => {
   const timers = [];
   const c = client(undefined, { setTimeout: (callback, delay) => { timers.push({ callback, delay }); return timers.length; }, clearTimeout() {} });
