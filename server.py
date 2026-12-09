@@ -5352,7 +5352,7 @@ class Handler(BaseHTTPRequestHandler):
                 payload["code"] = exc.code
             return self.send_json(exc.status, payload)
         except PromptRejected as exc:
-            # No key reached the terminal; "prompt_changed" means read the screen again.
+            # No answer was delivered. The cursor may have moved before the refusal.
             payload = {"error": str(exc), "code": exc.code}
             if exc.code == "claude_pane_unavailable":
                 payload["dispatchState"] = "not_started"

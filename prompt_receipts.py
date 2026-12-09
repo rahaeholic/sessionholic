@@ -2,8 +2,8 @@
 
 The caller resolves identities, checks the current menu and holds its conversation
 lock. It commits reserve() before send_keys(), then finishes outside any database
-transaction. Only an explicit InputNotSent may justify cancel_not_sent(). An
-unconfirmed reservation is never expired or automatically retried.
+transaction. Cancel only when the caller can prove no answer was pasted or submitted.
+An unconfirmed reservation is never expired or automatically retried.
 """
 from contextlib import contextmanager
 import hashlib
@@ -278,7 +278,7 @@ class PromptReceipts:
         return self._receipt(request_id, row)
 
     def cancel_not_sent(self, source, request_id, fingerprint, number, terminal, *, text_hash=None):
-        """Only call after InputNotSent proves that this reservation sent no keys."""
+        """Cancel a reservation only when no answer was pasted or submitted."""
         key, signature = _request(source, request_id), _signature(source, fingerprint, number, terminal, text_hash)
         with self._connection() as connection:
             if connection is None:
