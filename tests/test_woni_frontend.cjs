@@ -982,7 +982,7 @@ test('≡ 메뉴는 화면·최근 흐름 5개·오늘 정리·새로고침·설
   await app.check(call); nodes['woni-open'].click(); await new Promise(setImmediate); await new Promise(setImmediate);
   const dialog = nodes['woni-dialog'], menu = nodes['woni-menu'];
   const sideKeys = () => nodes['woni-side'].children.filter(node => node.dataset?.side).map(node => node.dataset.side);
-  assert.deepEqual(sideKeys(), ['view:chat', 'view:tasks', 'view:notes', 'view:work', 'view:find',
+  assert.deepEqual(sideKeys(), ['view:chat', 'view:tasks', 'view:notes', 'view:work', 'view:judgment', 'view:find',
     'stream:flow-0', 'stream:flow-1', 'stream:flow-2', 'stream:flow-3', 'stream:flow-4', 'streams:all', 'do:today', 'do:refresh', 'do:gideon', 'do:settings']);
   const item = key => nodes['woni-side'].children.find(node => node.dataset?.side === key);
   assert.equal(item('view:chat')['aria-current'], 'page');
@@ -2932,4 +2932,325 @@ test('원이 할 일 응답에 블록이 없으면 조회와 접수 여부에 �
       assert.equal(box().checked, updated.done);
     });
   }
+});
+
+// ── 개발 진행 카드·판단 확인함(라이언원 1.60.54 WoniProgress.kt·JudgmentScreen.kt). 값은 모두 합성이다.
+const kstClock = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', hour: 'numeric', minute: '2-digit', hourCycle: 'h23' });
+function progressFixture(now) {
+  return { progress: { at: now - 60, counts: { decision: 3, working: 1, stalled: 1, done: 4, failed: 1 },
+    recent: { done: 4, findings: 2, cancelled: 0, failed: 1 },
+    decisions: [{ id: 'task-d1', title: '사후 검토 결함 수정 3a(화면)/9 fixture-repo: 합성 결정', reason: '고를 것', since: now - 3 * 3600 },
+      { id: 'task-d2', title: '둘째 결정', reason: '', since: now - 600 }, { id: 'task-d3', title: '셋째 결정', reason: '', since: null }],
+    working: [{ id: 'task-w1', title: '합성 작업', reason: '검토 중', last_progress_at: now - 300,
+      eta: { label: '보통 작업', samples: 20, median_minutes: 30, p25_minutes: 15, p75_minutes: 50, started_at: now - 18 * 60, at: now + 12 * 60 + 20 } }],
+    stalled: [{ id: 'task-s1', title: '합성 멈춤', reason: '확인 중', last_progress_at: now - 5 * 3600 }] } };
+}
+
+test('작업 현황 맨 위 개발 진행 카드: 숫자 넷·내 결정 2건·작업 중 예상 끝·멈춘 듯·24시간 줄, 행을 누르면 그 기디언 작업을 연다', async () => {
+  const now = Date.now() / 1000, gets = [];
+  const call = async (url, options) => {
+    if (url.includes('availability')) return { enabled: true };
+    if (options?.method === 'POST') return {};
+    gets.push(url);
+    if (url === '/api/woni/progress') return progressFixture(now);
+    if (url.startsWith('/api/woni/judgment-queue')) return { day: '2026-12-09', total: 5, cards: [], recent: { total: 5, companyCounts: { 합성회사: 3, 개인: 2 }, newYesterday: 1 },
+      pastTotal: 0, companies: [], principleProposals: [{ id: '0f0f0f0f-1234-4abc-8def-0123456789ab', text: '합성 원칙', reason: '', misses: 1, at: now, replay: { n: 6, before: 3, after: 5 }, smallSample: false }] };
+    if (url.includes('/activity')) return { running: [], recent: [] };
+    return { chats: [] };
+  };
+  const opened = [];
+  const { nodes, app } = fixture(call, new Map(), undefined, { SessionholicGideon: { openTask: id => opened.push(id) } });
+  await app.check(call); nodes['woni-open'].click(); await settle();
+  // 대화 화면에서는 읽지 않는다(4초 새로고침에 SSH·기디언 동기화를 매달지 않는다).
+  assert.ok(!gets.includes('/api/woni/progress'));
+  nodes['woni-work-tab'].click(); await settle(); await settle();
+  assert.equal(gets.filter(url => url === '/api/woni/progress').length, 1);
+  assert.ok(gets.some(url => url === '/api/woni/judgment-queue?grouped=1&bucket=recent&limit=0'));
+  const card = nodes['woni-work'].children.find(node => node.className === 'woni-progress');
+  assert.equal(card.hidden, false);
+  assert.equal(nodes['woni-work'].children[0], card);  // 앱처럼 맨 위
+  const all = walk(card, () => true).map(node => node.textContent);
+  const counts = byClass(card, 'woni-progress-count').map(textOf);
+  assert.deepEqual(counts, ['3내 결정', '1작업 중', '1멈춘 듯', '4/1끝남/실패']);
+  assert.deepEqual(byClass(card, 'woni-progress-count').map(node => node.dataset.strong || ''), ['true', '', 'true', 'true']);
+  assert.match(byClass(card, 'woni-progress-counts')[0]['aria-label'], /지난 24시간 끝남 4 실패 1/);
+  const rows = byClass(card, 'agent-row');
+  // 내 결정은 오래된 순 2건만, 나머지는 '더 보기'. 사후 검토 머리말은 떼고 보여 준다.
+  assert.deepEqual(rows.map(row => row.children[0].textContent), ['합성 결정', '둘째 결정', '합성 작업', '합성 멈춤']);
+  assert.equal(rows[0].children[1].textContent, '고를 것 · 3시간째 기다림');
+  assert.ok(buttonOf(card, '1건 더 보기'));
+  const eta = `${kstClock.format(new Date((now + 12 * 60 + 20) * 1000))}쯤 끝날 듯 (약 12분 남음)`;
+  assert.equal(rows[2].children[1].textContent, `검토 중 · 18분째 · 보통 30분 · ${eta}`);
+  assert.deepEqual([rows[3].dataset.state, rows[3].dataset.warn], ['wait', 'true']);
+  assert.equal(rows[3].children[1].textContent, '‘확인 중’이지만 5시간째 진전이 없어요');
+  assert.ok(all.includes('지난 24시간 · 끝남 4 · 고칠 게 남음 2 · 취소 0 · 실패 1'));
+  // 판단 확인 들머리: 회사별 수는 받은 이름 그대로(많은 순), 원칙 수정안 대기 수.
+  const judgment = nodes['woni-work'].children.find(node => node.className === 'woni-judgment-entry');
+  assert.deepEqual(judgment.children.map(node => node.textContent), ['확인할 판단 5건', '합성회사 3 · 개인 2', '원칙 수정안 1건이 승인을 기다려요']);
+  // 기디언 화면이 없는 보드에서는 열 수 없다고 알린다. 있으면 그 작업을 연다.
+  rows[2].click();
+  assert.deepEqual(opened, []);
+  assert.match(nodes['woni-notice'].textContent, /기디언을 열 수 없어요/);
+  // 30초 안의 다시 그리기는 다시 읽지 않는다.
+  await app.progressEta('task-w1');
+  assert.equal(gets.filter(url => url === '/api/woni/progress').length, 1);
+  const lines = await app.progressEta('task-w1');
+  assert.equal(lines.headline, eta);
+  assert.equal(lines.elapsed, '18분째 · 보통 30분');
+  assert.match(lines.basis, /^근거: 지난 보통 작업 20건\(자동 사후 검토 제외\)이 끝나기까지 걸린 시간의 중간값 30분\. 절반은 15~50분 사이였어요\./);
+  assert.equal(await app.progressEta('task-s1'), null);  // 멈춘 일에는 예상 끝이 없다
+  assert.equal(await app.progressEta('../x'), null);
+  // 잠그면 카드와 숫자를 비운다.
+  app.lock();
+  assert.equal(card.hidden, true);
+  assert.deepEqual(judgment.children.map(node => node.textContent), ['판단 확인']);
+  assert.equal(await app.progressEta('task-w1'), null);
+});
+
+test('진행 카드: 표본이 없는 작업은 예상 끝 없이, 보통보다 오래 걸리면 그만큼 더 걸린다고, 끝남 수를 못 읽으면 –로 보여 준다', async () => {
+  const now = Date.now() / 1000;
+  const view = { progress: { at: now, counts: { decision: 0, working: 2, stalled: 0, done: null, failed: null }, recent: null, decisions: [], stalled: [],
+    working: [{ id: 'task-a', title: '늦은 작업', reason: '', last_progress_at: now,
+      eta: { label: '작은 작업', samples: 9, median_minutes: 12, p25_minutes: 7, p75_minutes: 19, started_at: now - 40 * 60, at: now - 28 * 60 } },
+      { id: 'task-b', title: '표본 없음', reason: '진행 중', last_progress_at: now }] } };
+  const call = async (url) => {
+    if (url.includes('availability')) return { enabled: true };
+    if (url === '/api/woni/progress') return view;
+    if (url.startsWith('/api/woni/judgment-queue')) throw Object.assign(new Error('x'), { status: 409 });
+    if (url.includes('/activity')) return { running: [], recent: [] };
+    return { chats: [] };
+  };
+  const { nodes, app } = fixture(call);
+  await app.check(call); nodes['woni-open'].click(); await settle();
+  nodes['woni-work-tab'].click(); await settle(); await settle();
+  const card = nodes['woni-work'].children.find(node => node.className === 'woni-progress');
+  assert.deepEqual(byClass(card, 'woni-progress-count').map(textOf), ['0내 결정', '2작업 중', '0멈춘 듯', '–끝남/실패']);
+  const rows = byClass(card, 'agent-row');
+  assert.equal(rows[0].children[1].textContent, '40분째 · 보통 12분 · 보통보다 28분 더 걸리고 있어요');
+  assert.equal(rows[1].children[1].textContent, '진행 중');
+  assert.ok(!walk(card, () => true).some(node => /지난 24시간 ·/.test(node.textContent)));
+  // 판단 수를 못 읽어도 들머리는 그대로 들어갈 수 있다.
+  assert.equal(textOf(nodes['woni-work'].children.find(node => node.className === 'woni-judgment-entry')), '판단 확인');
+});
+
+function judgmentFixture(overrides = {}) {
+  const proposal = { id: '0f0f0f0f-1234-4abc-8def-0123456789ab', text: '합성 원칙', reason: '합성 이유', misses: 2, at: 1, replay: { n: 6, before: 3, after: 5 }, smallSample: true };
+  const card = { id: 'a'.repeat(32), text: '합성 판단', company: '합성회사', day: '2026-12-09', oldestDay: '2026-12-01', size: 2,
+    memberIds: ['a'.repeat(32), 'b'.repeat(32)], evidence: { source: 'summary', sourceId: 'note-1', evidenceId: 'e'.repeat(32), quote: '합성 근거', at: 1 } };
+  return { day: '2026-12-09', total: 3, cards: [card], recent: { total: 3, companyCounts: { 합성회사: 3 }, newYesterday: 0 }, pastTotal: 1,
+    companies: ['합성회사', '개인'], principleProposals: [proposal], ...overrides };
+}
+
+async function openJudgment(call) {
+  const env = fixture(call);
+  await env.app.check(call); env.nodes['woni-open'].click(); await settle();
+  env.nodes['woni-work-tab'].click(); await settle(); await settle();
+  env.nodes['woni-work'].children.find(node => node.className === 'woni-judgment-entry').click();
+  await settle(); await settle();
+  env.box = () => env.nodes['woni-main'].children.find(node => node.className === 'woni-panel woni-judgment');
+  return env;
+}
+
+test('판단 확인함: 원칙 수정안·목록 고르기·묶인 판단 한 장을 보여 주고, 맞아요는 묶음마다 요청 ID를 따로 보낸다', async () => {
+  const posts = [], gets = [];
+  let page = judgmentFixture();
+  const call = async (url, options) => {
+    if (url.includes('availability')) return { enabled: true };
+    if (options?.method === 'POST') {
+      posts.push([url, JSON.parse(JSON.stringify(options.body))]);
+      if (url === '/api/woni/learned-memory') return { id: options.body.id, saved: true };
+      return {};
+    }
+    gets.push(url);
+    if (url.startsWith('/api/woni/judgment-queue')) return page;
+    if (url === '/api/woni/progress') return { progress: null };
+    if (url.includes('/activity')) return { running: [], recent: [] };
+    return { chats: [] };
+  };
+  const { nodes, box } = await openJudgment(call);
+  assert.equal(box().hidden, false);
+  assert.equal(nodes['woni-work'].hidden, true);
+  assert.equal(gets.at(-1), '/api/woni/judgment-queue?grouped=1&bucket=recent&company=&days=0&limit=1');
+  const texts = walk(box(), () => true).map(node => node.textContent);
+  for (const text of ['원칙으로 올릴까요?', '원이가 틀린 예측 2건에서 만든 원칙안', '합성 원칙', '과거 선택 6건으로 다시 채점: 3 → 5, 새로 틀린 것 없음',
+    '아직 표본이 적어요', '처리 0건 · 남은 3건', '합성회사', '2건 같은 판단 · 2026-12-01 ~ 2026-12-09', '합성 판단', '“합성 근거”']) assert.ok(texts.includes(text), text);
+  const selects = walk(box(), node => node.className === 'woni-select');
+  assert.deepEqual(selects[0].children.map(node => node.textContent), ['전체 회사', '합성회사', '개인']);
+  assert.deepEqual(selects[1].children.map(node => node.textContent), ['최근 14일', '최근 7일']);
+  // 근거 펼치기 → 기록 요약 원문 열기는 그 노트를 열고, 뒤로 가면 판단 확인으로 돌아온다.
+  buttonOf(box(), '근거 펼치기').click();
+  assert.equal(buttonOf(box(), '근거 접기')['aria-expanded'], 'true');
+  assert.ok(buttonOf(box(), '기록 요약 원문 열기'));
+  // 맞아요: 묶인 두 판단에 같은 결정을, 서로 다른 요청 ID로.
+  page = judgmentFixture({ total: 1, cards: [] });
+  buttonOf(box(), '맞아요').click(); await settle(); await settle(); await settle();
+  assert.deepEqual(posts, [
+    ['/api/woni/learned-memory', { requestId: 'request-123456-0', id: 'a'.repeat(32), change: 'confirm', text: '' }],
+    ['/api/woni/learned-memory', { requestId: 'request-123456-1', id: 'b'.repeat(32), change: 'confirm', text: '' }]]);
+  const after = walk(box(), () => true).map(node => node.textContent);
+  assert.ok(after.includes('처리 1건 · 남은 1건'));
+  assert.ok(after.includes('남은 판단이 없어요'));
+  assert.equal(nodes['woni-notice'].textContent, '판단을 저장했어요.');
+  // 지난 판단으로 바꾸면 기간 고르기가 바뀌고 그 목록을 읽는다.
+  buttonOf(box(), '지난 판단').click(); await settle(); await settle();
+  assert.equal(gets.at(-1), '/api/woni/judgment-queue?grouped=1&bucket=past&company=&days=0&limit=1');
+  assert.deepEqual(walk(box(), node => node.className === 'woni-select')[1].children.map(node => node.textContent), ['전체 기간', '최근 30일', '최근 90일']);
+  const period = walk(box(), node => node.className === 'woni-select')[1];
+  period.value = '30'; period.listeners.change(); await settle(); await settle();
+  assert.equal(gets.at(-1), '/api/woni/judgment-queue?grouped=1&bucket=past&company=&days=30&limit=1');
+});
+
+test('판단 저장 결과를 모르면 저장된 것은 두고 남은 것만 같은 요청 ID로 다시 보내고, 거절은 이유를 보여 주고 놓아 준다', async () => {
+  const posts = [];
+  let failNext = 'unknown';
+  const call = async (url, options) => {
+    if (url.includes('availability')) return { enabled: true };
+    if (options?.method === 'POST') {
+      posts.push([url, JSON.parse(JSON.stringify(options.body))]);
+      if (options.body.id === 'b'.repeat(32) && failNext === 'unknown') { failNext = ''; throw Object.assign(new Error('원이에 연결하지 못했어요.'), { status: 409 }); }
+      if (failNext === 'refuse') throw Object.assign(new Error('판단 카드가 바뀌었어요. 다시 확인해 주세요'), { status: 400 });
+      if (url === '/api/woni/judgment-queue') return { day: options.body.day, snoozed: 1 };
+      return { id: options.body.id, saved: true };
+    }
+    if (url.startsWith('/api/woni/judgment-queue')) return judgmentFixture();
+    if (url === '/api/woni/progress') return { progress: null };
+    if (url.includes('/activity')) return { running: [], recent: [] };
+    return { chats: [] };
+  };
+  const { nodes, box } = await openJudgment(call);
+  // 고쳐요: 빈 글로는 저장하지 못하고, 적은 글을 그대로 보낸다.
+  buttonOf(box(), '고쳐요').click();
+  const save = buttonOf(box(), '교정 저장');
+  assert.equal(save.disabled, true);
+  const field = walk(box(), node => node.className === 'woni-judgment-text')[0];
+  field.value = '고친 합성 판단'; field.listeners.input();
+  buttonOf(box(), '교정 저장').disabled = false;
+  buttonOf(box(), '교정 저장').click(); await settle(); await settle();
+  assert.deepEqual(posts.map(([, body]) => [body.id, body.change, body.text, body.requestId]), [
+    ['a'.repeat(32), 'correct', '고친 합성 판단', 'request-123456-0'], ['b'.repeat(32), 'correct', '고친 합성 판단', 'request-123456-1']]);
+  const error = byClass(box(), 'woni-judgment-error')[0];
+  assert.equal(textOf(error.children[0]), '저장 결과를 확인하지 못했어요. 같은 판단을 다시 시도할 수 있어요.');
+  // 결과를 모르는 동안 다른 판단 버튼은 막는다.
+  assert.equal(buttonOf(box(), '맞아요').disabled, true);
+  posts.length = 0;
+  buttonOf(box(), '같은 판단 다시 시도').click(); await settle(); await settle(); await settle();
+  assert.deepEqual(posts.map(([, body]) => [body.id, body.requestId]), [['b'.repeat(32), 'request-123456-1']]);
+  assert.equal(byClass(box(), 'woni-judgment-error').length, 0);
+  // 거절(400): 원이의 이유를 보여 주고 다시 누를 수 있게 놓아 준다.
+  failNext = 'refuse'; posts.length = 0;
+  buttonOf(box(), '나중에').click(); await settle(); await settle(); await settle();
+  assert.deepEqual(posts.map(([url, body]) => [url, body]).slice(0, 1), [['/api/woni/judgment-queue', { day: '2026-12-09', id: 'a'.repeat(32) }]]);
+  assert.equal(textOf(byClass(box(), 'woni-judgment-error')[0].children[0]), '판단 카드가 바뀌었어요. 다시 확인해 주세요');
+  assert.equal(buttonOf(box(), '같은 판단 다시 시도'), undefined);
+  assert.equal(buttonOf(box(), '맞아요').disabled, false);
+});
+
+test('원칙 수정안은 누른 결정만 보내고, 거절 이유와 결과 불명을 구분해 보여 준 뒤 목록을 다시 읽는다', async () => {
+  const posts = [];
+  let reads = 0, answer = 'ok';
+  const call = async (url, options) => {
+    if (url.includes('availability')) return { enabled: true };
+    if (options?.method === 'POST') {
+      posts.push([url, JSON.parse(JSON.stringify(options.body))]);
+      if (answer === 'refuse') throw Object.assign(new Error('이미 결정한 수정안이에요'), { status: 400 });
+      if (answer === 'unknown') throw Object.assign(new Error('원이에 연결하지 못했어요.'), { status: 409 });
+      return { id: options.body.id, status: options.body.approved ? 'approved' : 'rejected' };
+    }
+    if (url.startsWith('/api/woni/judgment-queue')) { reads++; return judgmentFixture(); }
+    if (url === '/api/woni/progress') return { progress: null };
+    if (url.includes('/activity')) return { running: [], recent: [] };
+    return { chats: [] };
+  };
+  const { nodes, box } = await openJudgment(call);
+  const before = reads;
+  buttonOf(box(), '원칙에 넣기').click(); await settle(); await settle();
+  assert.deepEqual(posts, [['/api/woni/principle-proposal', { id: '0f0f0f0f-1234-4abc-8def-0123456789ab', approved: true }]]);
+  assert.equal(nodes['woni-notice'].textContent, '원칙에 넣었어요.');
+  assert.ok(reads > before);
+  answer = 'refuse';
+  buttonOf(box(), '넣지 않기').click(); await settle(); await settle();
+  assert.equal(posts.at(-1)[1].approved, false);
+  assert.ok(walk(box(), () => true).some(node => node.textContent === '이미 결정한 수정안이에요'));
+  answer = 'unknown';
+  buttonOf(box(), '넣지 않기').click(); await settle(); await settle();
+  assert.ok(walk(box(), () => true).some(node => node.textContent === '결정 결과를 확인하지 못했어요. 목록을 새로고침해 주세요.'));
+});
+
+test('판단 근거의 원문 열기: 메일·Slack은 https 링크만 새 창으로, 원이 대화는 대화로, 기록은 노트로 열고 판단 확인으로 돌아온다', async () => {
+  let evidence = { source: 'slack', sourceId: 'slack-1', evidenceId: '', quote: '합성', at: 1, sourceUrl: 'https://example.invalid/archives/1' };
+  const call = async (url) => {
+    if (url.includes('availability')) return { enabled: true };
+    if (url.startsWith('/api/woni/judgment-queue')) return judgmentFixture({ cards: [{ ...judgmentFixture().cards[0], size: 1, memberIds: ['a'.repeat(32)], evidence }] });
+    if (url.startsWith('/api/woni/note')) return { id: 'note-1', title: '합성 노트', text: '본문' };
+    if (url === '/api/woni/progress') return { progress: null };
+    if (url.includes('/activity')) return { running: [], recent: [] };
+    return { chats: [] };
+  };
+  const { nodes, box } = await openJudgment(call);
+  buttonOf(box(), '근거 펼치기').click();
+  const link = byClass(box(), 'woni-source-link')[0];
+  assert.deepEqual([link.href, link.target, link.rel, link.textContent], ['https://example.invalid/archives/1', '_blank', 'noopener noreferrer', 'Slack 원문 열기']);
+  evidence = { ...evidence, source: 'summary', sourceId: 'note-1', sourceUrl: undefined };
+  buttonOf(box(), '목록 새로고침')?.click();
+  const side = nodes['woni-side'];
+  walk(side, node => node.dataset?.side === 'view:judgment')[0].click(); await settle(); await settle();
+  // 같은 판단이면 펼친 근거는 그대로 둔다.
+  assert.ok(buttonOf(box(), '근거 접기'));
+  assert.equal(byClass(box(), 'woni-source-link').length, 0);
+  buttonOf(box(), '기록 요약 원문 열기').click(); await settle(); await settle();
+  assert.equal(nodes['woni-notes'].hidden, false);
+  const back = walk(nodes['woni-notes'], node => node.className === 'woni-back' && node.textContent === '판단 확인')[0];
+  assert.ok(back);
+  back.click(); await settle();
+  assert.equal(box().hidden, false);
+  assert.equal(nodes['woni-notes'].hidden, true);
+});
+
+test('저장 결과를 모르는 판단은 목록 새로고침 뒤에도 다시 시도할 수 있고 같은 요청 ID로 보낸다', async () => {
+  const posts = [];
+  let unknown = true;
+  const call = async (url, options) => {
+    if (url.includes('availability')) return { enabled: true };
+    if (options?.method === 'POST') {
+      posts.push(JSON.parse(JSON.stringify(options.body)));
+      if (unknown) throw Object.assign(new Error('원이에 연결하지 못했어요.'), { status: 409 });
+      return { id: options.body.id, saved: true };
+    }
+    if (url.startsWith('/api/woni/judgment-queue')) return judgmentFixture();
+    if (url === '/api/woni/progress') return { progress: null };
+    if (url.includes('/activity')) return { running: [], recent: [] };
+    return { chats: [] };
+  };
+  const { box } = await openJudgment(call);
+  buttonOf(box(), '맞아요').click(); await settle(); await settle();
+  assert.deepEqual(posts.map(body => body.requestId), ['request-123456-0']);
+  buttonOf(box(), '목록 새로고침').click(); await settle(); await settle();
+  assert.equal(textOf(byClass(box(), 'woni-judgment-error')[0].children[0]), '저장 결과를 확인하지 못했어요. 같은 판단을 다시 시도할 수 있어요.');
+  unknown = false;
+  buttonOf(box(), '같은 판단 다시 시도').click(); await settle(); await settle(); await settle();
+  assert.deepEqual(posts.map(body => [body.id, body.requestId]), [['a'.repeat(32), 'request-123456-0'], ['a'.repeat(32), 'request-123456-0'], ['b'.repeat(32), 'request-123456-1']]);
+  assert.equal(byClass(box(), 'woni-judgment-error').length, 0);
+  assert.equal(buttonOf(box(), '맞아요').disabled, false);
+});
+
+test('녹취 근거는 그 구간과 앞뒤 문맥을 판단 카드 안에서 바로 보여 준다', async () => {
+  const gets = [];
+  const evidence = { source: 'transcript', sourceId: 'rec-1', evidenceId: 'seg-2', quote: '합성 발화', at: 1 };
+  const call = async (url) => {
+    if (url.includes('availability')) return { enabled: true };
+    gets.push(url);
+    if (url.startsWith('/api/woni/judgment-queue')) return judgmentFixture({ cards: [{ ...judgmentFixture().cards[0], size: 1, memberIds: ['a'.repeat(32)], evidence }] });
+    if (url.startsWith('/api/woni/transcript')) return { id: 'seg-2', text: '합성 발화', context: [
+      { id: 'seg-1', speaker: '화자 1', text: '앞 발화' }, { id: 'seg-2', speaker: '화자 2', text: '합성 발화' }, { id: 'seg-3', speaker: '화자 1', text: '뒤 발화' }] };
+    if (url === '/api/woni/progress') return { progress: null };
+    if (url.includes('/activity')) return { running: [], recent: [] };
+    return { chats: [] };
+  };
+  const { box } = await openJudgment(call);
+  buttonOf(box(), '근거 펼치기').click();
+  assert.ok(buttonOf(box(), '녹취 원문 열기'));
+  buttonOf(box(), '녹취 앞뒤 보기').click(); await settle(); await settle();
+  assert.equal(gets.at(-1), '/api/woni/transcript?id=rec-1&evidenceId=seg-2&context=1');
+  const lines = byClass(box(), 'woni-judgment-passage')[0].children;
+  assert.deepEqual(lines.map(node => [node.textContent, node.className || '']), [['화자 1 · 앞 발화', ''], ['화자 2 · 합성 발화', 'is-target'], ['화자 1 · 뒤 발화', '']]);
 });

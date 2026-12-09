@@ -111,3 +111,35 @@ class WoniHTTPTest(unittest.TestCase):
         self.httpd.woni.call.side_effect = RuntimeError('원이에 연결하지 못했어요. Air15 연결을 확인해 주세요.')
         self.assertEqual(self.request('POST', '/api/woni/action', data)[0].status, 409)
 
+    def test_progress_and_judgment_reads_require_login_and_forward_only_their_query(self):
+        self.httpd.woni = SimpleNamespace(call=Mock(return_value={'progress': None, 'cards': []}))
+        paths = {'/api/woni/progress': ('progress', {}),
+                 '/api/woni/judgment-queue?grouped=1&bucket=recent&company=%ED%95%A9%EC%84%B1&days=0&limit=1':
+                     ('judgment-queue', {'grouped': '1', 'bucket': 'recent', 'company': '합성', 'days': '0', 'limit': '1'})}
+        for path in paths:
+            self.assertEqual(self.request('GET', path, authenticated=False)[0].status, 401)
+        self.httpd.woni.call.assert_not_called()
+        for path, (operation, query) in paths.items():
+            response, _ = self.request('GET', path, csrf=False)
+            self.assertEqual(response.status, 200, path)
+            self.httpd.woni.call.assert_called_with(operation=operation, query=query)
+
+    def test_judgment_writes_need_csrf_and_forward_body_with_their_own_operation(self):
+        bodies = {'judgment-queue': {'day': '2026-12-09', 'id': 'a' * 32},
+                  'learned-memory': {'requestId': 'fixture-request-1', 'id': 'a' * 32, 'change': 'confirm', 'text': ''},
+                  'principle-proposal': {'id': '0f0f0f0f-1234-4abc-8def-0123456789ab', 'approved': False}}
+        for operation, data in bodies.items():
+            path = '/api/woni/' + operation
+            with self.subTest(operation=operation):
+                self.httpd.woni = SimpleNamespace(call=Mock(return_value={'ok': 1}))
+                self.assertEqual(self.request('POST', path, data, authenticated=False)[0].status, 401)
+                self.assertEqual(self.request('POST', path, data, csrf=False)[0].status, 403)
+                self.assertEqual(self.request('POST', path, data, extra={'Origin': 'https://example.invalid'})[0].status, 403)
+                self.httpd.woni.call.assert_not_called()
+                self.assertEqual(self.request('POST', path, data)[0].status, 200)
+                self.httpd.woni.call.assert_called_with(data, operation=operation)
+                # 확정 거절은 400(새로 누를 수 있다), 결과 불명은 409(같은 요청으로만 다시 보낸다).
+                self.httpd.woni.call.side_effect = ValueError('판단 카드가 바뀌었어요')
+                self.assertEqual(self.request('POST', path, data)[0].status, 400)
+                self.httpd.woni.call.side_effect = RuntimeError('원이에 연결하지 못했어요. Air15 연결을 확인해 주세요.')
+                self.assertEqual(self.request('POST', path, data)[0].status, 409)

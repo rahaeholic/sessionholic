@@ -4497,7 +4497,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json(200, scrub_payload(self.server.woni.call()))
                 if url.path in ("/api/woni/activity", "/api/woni/chat", "/api/woni/worker-result", "/api/woni/tasks",
                                 "/api/woni/notes", "/api/woni/note", "/api/woni/transcript",
-                                "/api/woni/chats", "/api/woni/chat-search", "/api/woni/streams"):
+                                "/api/woni/chats", "/api/woni/chat-search", "/api/woni/streams",
+                                "/api/woni/progress", "/api/woni/judgment-queue"):
                     operation = url.path.rsplit("/", 1)[-1]
                     result = scrub_payload(self.server.woni.call(operation=operation, query=query))
                     if operation in ("chat-search", "streams") and isinstance(result, dict):
@@ -5143,6 +5144,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, scrub_payload(self.server.woni.call(data, operation="read")))
             if path == "/api/woni/task-status":
                 return self.send_json(200, scrub_payload(self.server.woni.call(data, operation="task-status")))
+            if path in ("/api/woni/judgment-queue", "/api/woni/learned-memory", "/api/woni/principle-proposal"):
+                # 판단 확인함(나중에·교정)과 원칙 수정안 결정. 확정 거절은 400, 결과 불명은 409(같은 요청으로만 다시 보낸다).
+                return self.send_json(200, scrub_payload(self.server.woni.call(data, operation=path.rsplit("/", 1)[-1])))
             if path == "/api/woni/action":
                 # 원이 답의 공통 블록 조작. 확정 거절은 400, 결과 불명(전달됐을 수 있음)은 409로 나간다(원이 쓰기와 같은 규칙).
                 return self.send_json(200, scrub_payload(self.server.woni.call(data, operation="action")))

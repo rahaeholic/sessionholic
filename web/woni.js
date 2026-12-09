@@ -17,6 +17,13 @@
   let sendRejection = "", restoredDecisionId = null;
   const rejectedDrafts = new Map();
   let enabled = false, focusId = null;
+  // 개발 진행(/api/woni/progress)과 판단 확인함(/api/woni/judgment-queue)의 화면 상태. 둘 다 그 화면이 열려 있을 때만 읽는다.
+  let progress = null, progressError = "", progressAt = 0, progressGen = 0, progressLoading = null, progressKey = null;
+  let judgmentSummary = null, proposalCount = 0, judgmentSummaryAt = 0, judgmentSummaryGen = 0, judgmentEntryKey = null;
+  let judgmentPast = false, judgmentCompany = "", judgmentDays = 0, judgmentPage = null, judgmentLoading = false, judgmentReadError = "";
+  let judgmentGen = 0, judgmentCompleted = 0, judgmentProcessedFrom = 0, judgmentPending = null, judgmentSaving = false, judgmentSaveError = "";
+  let judgmentExpanded = false, judgmentForm = null, principleSaving = null, principleError = "", judgmentKey = null;
+  let judgmentPassage = null;  // 녹취 근거의 앞뒤 문맥: { key, loading, error, data }
   // The open message menu stays on its message when the conversation redraws.
   let menuKey = null;
   // Ryan One 1.40.0 ("여러개를 병렬로 지시하니까 이전 대화 찾기가 어렵네"): /api/woni holds Woni's latest 60 chats
@@ -414,16 +421,18 @@
     dialog.dataset.view = value;
     messages.hidden = !isChat; form.hidden = !isChat; work.hidden = value !== "work";
     tasksBox.hidden = value !== "tasks"; notesBox.hidden = value !== "notes"; findBox.hidden = value !== "find";
+    judgmentBox.hidden = value !== "judgment";
     filterBox.hidden = !isChat || !filter;
     for (const [tab, name] of [[chatTab, "chat"], [tasksTab, "tasks"], [notesTab, "notes"], [workTab, "work"], [findOpen, "find"]]) tab.setAttribute("aria-pressed", String(value === name));
     original.hidden = true;
     if (mobileNavigation) for (const item of mobileNavigation.children) {
-      if (item.dataset.destination === (value === "work" || value === "find" ? "chat" : value)) item.setAttribute("aria-current", "page");
+      if (item.dataset.destination === (["work", "find", "judgment"].includes(value) ? "chat" : value)) item.setAttribute("aria-current", "page");
       else item.setAttribute("aria-current", "false");
     }
     renderStatus();
     if (isChat && dialog.open) markVisibleRead();
-    if (value === "work") { renderWork(); refresh(); }
+    if (value === "work") { renderWork(); refresh(); loadProgress(); loadJudgmentSummary(); }
+    if (value === "judgment") { renderJudgment(); loadJudgment(); }
     if (value === "tasks") { renderTasks(); loadTasks(); }
     if (value === "notes") { renderNotes(); if (!notes && !notesLoading) loadNotes(); }
     if (value === "find") { renderFind(); loadStreams(); }
@@ -637,7 +646,9 @@
   const delegatedPanel = el("section", "woni-delegated");
   delegatedPanel.setAttribute("aria-label", "원이에게 맡긴 일");
   archivePanel.hidden = true;
-  work.append(delegatedPanel, archivePanel, workActivity);
+  const progressPanel = el("section", "woni-progress"), judgmentEntry = el("button", "woni-judgment-entry");
+  progressPanel.setAttribute("aria-label", "개발 진행"); progressPanel.hidden = true; judgmentEntry.type = "button";
+  work.append(progressPanel, judgmentEntry, delegatedPanel, archivePanel, workActivity);
   // 2026-11-30 라이언 "웹에서도 원이의 맡긴 일을 앱과 같은 형태로": 라이언원 1.60.26과 같은 결과 중심 카드.
   // 접힌 카드는 결과 한 줄, 펼치면 결과·다음에 할 일, 원이의 작업 기록·하위 작업은 '작업 기록 보기' 뒤, 끝난 일은 아래 접힌 묶음.
   const delegatedOpen = new Set(), delegatedDetails = new Set();
@@ -766,6 +777,7 @@
     archivePanel.replaceChildren(...nodes);
   }
   function renderWork() {
+    renderProgress(); renderJudgmentEntry();
     renderDelegated();
     renderArchiveFollowup();
     const nodes = [];
@@ -1192,13 +1204,13 @@
   }
   function closeNote() {
     const back = note?.back; note = null; noteBodyText = null; clearTimeout(passagesTimer);
-    if (back === "tasks") { setView("tasks"); return; }
+    if (back === "tasks" || back === "judgment") { setView(back); return; }
     renderNotes(); notesBox.scrollTop = notesScroll;
     if (!notes && !notesLoading) loadNotes();
   }
   function renderNote() {
     const data = note.data;
-    noteBack.textContent = note.back === "tasks" ? "할 일" : "기록";
+    noteBack.textContent = note.back === "tasks" ? "할 일" : note.back === "judgment" ? "판단 확인" : "기록";
     const head = [];
     if (data) {
       head.push(el("h3", "woni-detail-title", data.title || "제목 없는 기록"));
@@ -1642,8 +1654,409 @@
   activityBar.setAttribute("aria-label", "원이의 현재 작업과 확인할 일");
   activityBar.append(action("작업 중", () => setView("work")), action("확인할 일", () => setView("tasks")));
   main.insertBefore(activityBar, messages);
+
+  // ── 개발 진행 · 판단 확인 (라이언원 1.60.54 ui/WoniProgress.kt, ui/JudgmentScreen.kt, assistant/JudgmentQueue.kt) ──
+  // 진행 카드는 작업 현황 맨 위, 판단 확인함은 메뉴의 한 화면이다. 둘 다 SSH 한 번에 기디언 동기화·판단 전체 집계가 따라오므로
+  // 4초 새로고침에 매달지 않고, 그 화면을 열 때와 30초(판단 수는 1분)마다, 쓰기 뒤에만 읽는다.
+  const etaClock = new Intl.DateTimeFormat("ko-KR", { timeZone: "Asia/Seoul", hour: "numeric", minute: "2-digit", hourCycle: "h23" });
+  const reviewFixPrefix = /^사후 검토 결함 수정\s+\d+[a-z]?(?:\([^)]{1,45}\))?\/\d+\s+[\w.-]+:\s*/;
+  function shortTitle(title) { const text = String(title || ""); return text.replace(reviewFixPrefix, "").trim() || text; }
+  function minutesText(minutes) {
+    return minutes < 60 ? `${minutes}분` : minutes % 60 === 0 ? `${Math.floor(minutes / 60)}시간` : `${Math.floor(minutes / 60)}시간 ${minutes % 60}분`;
+  }
+  function waitText(at, now) {
+    if (!validSeconds(at)) return "";
+    const minutes = Math.floor(Math.max(0, now - at) / 60);
+    return minutes < 60 ? `${minutes}분째` : minutes < 48 * 60 ? `${Math.floor(minutes / 60)}시간째` : `${Math.floor(minutes / 1440)}일째`;
+  }
+  // 등급별 과거 중간값으로 '20:18쯤 끝날 듯 (약 12분 남음)', 지났으면 '보통보다 13분 더'. 표본이 없는 작업은 null.
+  function etaLines(eta, now) {
+    if (!eta || !validSeconds(eta.at) || !validSeconds(eta.started_at) || !(eta.median_minutes > 0)) return null;
+    const median = eta.median_minutes, elapsed = Math.round(Math.max(0, now - eta.started_at) / 60);
+    const headline = now < eta.at ? `${etaClock.format(new Date(eta.at * 1000))}쯤 끝날 듯 (약 ${minutesText(Math.max(1, Math.round((eta.at - now) / 60)))} 남음)`
+      : `보통보다 ${minutesText(Math.max(1, elapsed - median))} 더 걸리고 있어요`;
+    return { headline, elapsed: `${minutesText(elapsed)}째 · 보통 ${minutesText(median)}`,
+      basis: `근거: 지난 ${eta.label} ${eta.samples}건(자동 사후 검토 제외)이 끝나기까지 걸린 시간의 중간값 ${median}분. ` +
+        `절반은 ${eta.p25_minutes}~${eta.p75_minutes}분 사이였어요. 그래서 '쯤'으로만 보여 줘요.` };
+  }
+  // 기디언 작업 상세가 부르는 '예상 끝'(앱 GideonTask.kt의 ProgressEtaLines): 작업 중 묶음에 있고 같은 등급 표본이 있을 때만.
+  async function progressEta(id) {
+    if (typeof id !== "string" || !gideonTaskPattern.test(id) || !enabled || !api) return null;
+    const view = await loadProgress();
+    const row = (view?.working || []).find((item) => item.id === id);
+    return row ? etaLines(row.eta, Date.now() / 1000) : null;
+  }
+  function loadProgress(force = false) {
+    if (!api || !enabled) return Promise.resolve(progress);
+    if (progressLoading) return progressLoading;
+    if (!force && Date.now() - progressAt < 30000) return Promise.resolve(progress);
+    const current = authEpoch, gen = ++progressGen;
+    progressLoading = (async () => {
+      try {
+        const data = await api("/api/woni/progress");
+        if (current === authEpoch && gen === progressGen) { progress = data?.progress || null; progressError = ""; }
+      } catch (error) {
+        if (current === authEpoch && gen === progressGen) progressError = serverMessage(error, "개발 진행을 확인하지 못했어요.");
+      } finally {
+        if (gen === progressGen) { progressAt = Date.now(); progressLoading = null; }
+        if (current === authEpoch && dialog.open && view === "work") renderProgress();
+      }
+      return progress;
+    })();
+    return progressLoading;
+  }
+  function progressRow(row, state, detail, warn = false) {
+    const title = shortTitle(row.title) || "기디언 작업";
+    const node = el("button", "agent-row"); node.type = "button"; node.dataset.state = state;
+    if (warn) node.dataset.warn = "true";
+    node.append(el("strong", "", title));
+    if (detail) node.append(el("span", "", detail));
+    node.setAttribute("aria-label", `${title}${detail ? `, ${detail}` : ""}, 기디언에서 열기`);
+    node.addEventListener("click", () => openGideonTask(row.id));
+    return node;
+  }
+  function progressSection(title, note, rows, more = null) {
+    const head = el("div", "woni-progress-section"); head.append(el("h4", "", title));
+    if (note) head.append(el("small", "", note));
+    const group = el("div", "agent-group"); group.append(...rows);
+    if (more) group.append(more);
+    return [head, group];
+  }
+  function renderProgress() {
+    const now = Date.now() / 1000;
+    const key = JSON.stringify([progress, progressError, Math.floor(now / 30)]);
+    if (key === progressKey) return;
+    progressKey = key;
+    progressPanel.hidden = !progress && !progressError;
+    const head = el("div", "woni-progress-head"), title = el("h3", "agent-caption", "개발 진행");
+    head.append(title);
+    if (!progress) {
+      progressPanel.replaceChildren(...(progressError ? [head, el("p", "agent-empty", progressError)] : []));
+      return;
+    }
+    head.append(el("small", "", `${validSeconds(progress.at) ? etaClock.format(new Date(progress.at * 1000)) + " 기준" : ""}${progressError ? " · 이전 확인" : ""}`),
+      button("기디언 열기", "woni-progress-open", openGideonPanel));
+    const counts = progress.counts || {}, decisions = progress.decisions || [], working = progress.working || [], stalled = progress.stalled || [];
+    const unread = counts.done == null;
+    const grid = el("div", "woni-progress-counts"); grid.setAttribute("role", "group");
+    grid.setAttribute("aria-label", `내 결정 ${counts.decision || 0}, 작업 중 ${counts.working || 0}, 멈춘 듯 ${counts.stalled || 0}, ` +
+      (unread ? "끝남과 실패는 읽지 못함" : `지난 24시간 끝남 ${counts.done} 실패 ${counts.failed ?? 0}`));
+    for (const [label, value, strong] of [["내 결정", String(counts.decision || 0), counts.decision > 0], ["작업 중", String(counts.working || 0), false],
+      ["멈춘 듯", String(counts.stalled || 0), counts.stalled > 0], ["끝남/실패", unread ? "–" : `${counts.done}/${counts.failed ?? 0}`, counts.failed > 0]]) {
+      const cell = el("div", "woni-progress-count"); if (strong) cell.dataset.strong = "true";
+      cell.append(el("strong", "", value), el("span", "", label)); cell.setAttribute("aria-hidden", "true");
+      grid.append(cell);
+    }
+    const nodes = [head, grid, el("p", "woni-progress-note", "끝남·실패는 지난 24시간 기준이에요.")];
+    if (decisions.length) {
+      const more = decisions.length > 2 ? button(`${decisions.length - 2}건 더 보기`, "woni-progress-more", openGideonPanel) : null;
+      nodes.push(...progressSection("내 결정이 필요해요", "오래된 순", decisions.slice(0, 2).map((row) => progressRow(row, "wait",
+        [row.reason, waitText(row.since, now) && `${waitText(row.since, now)} 기다림`].filter(Boolean).join(" · "))), more));
+    }
+    if (working.length) nodes.push(...progressSection("작업 중", null, working.slice(0, 2).map((row) => {
+      const eta = etaLines(row.eta, now);
+      return progressRow(row, "progress", [row.reason, eta?.elapsed, eta?.headline].filter(Boolean).join(" · "));
+    })));
+    if (stalled.length) nodes.push(...progressSection("멈춘 듯해요", "진전 없음", stalled.slice(0, 3).map((row) =>
+      progressRow(row, "wait", `${row.reason ? `‘${row.reason}’이지만 ` : ""}${waitText(row.last_progress_at, now) || "오래"} 진전이 없어요`, true))));
+    const recent = progress.recent;
+    if (recent) nodes.push(el("p", "woni-progress-note",
+      `지난 24시간 · 끝남 ${recent.done} · 고칠 게 남음 ${recent.findings} · 취소 ${recent.cancelled} · 실패 ${recent.failed}`));
+    progressPanel.replaceChildren(...nodes);
+  }
+
+  const judgmentBox = el("div", "woni-panel woni-judgment"); judgmentBox.setAttribute("aria-label", "판단 확인"); judgmentBox.hidden = true;
+  main.insertBefore(judgmentBox, original);
+  const judgmentPane = el("div", "woni-pane");
+  const judgmentTabs = el("div", "woni-segment"); judgmentTabs.setAttribute("role", "group"); judgmentTabs.setAttribute("aria-label", "판단 목록");
+  const judgmentTabButtons = [[false, "확인할 판단"], [true, "지난 판단"]].map(([past, label]) => toggle(label, past === judgmentPast, () => {
+    if (!judgmentControls() || judgmentPast === past) return;
+    judgmentPast = past; judgmentDays = 0; judgmentProcessedFrom = judgmentCompleted; loadJudgment();
+  }));
+  judgmentTabs.append(...judgmentTabButtons);
+  function judgmentSelect(label, onChange) {
+    const select = el("select", "woni-select"); select.setAttribute("aria-label", label);
+    select.addEventListener("change", () => onChange(select.value));
+    return select;
+  }
+  const companySelect = judgmentSelect("회사", (value) => {
+    if (value === judgmentCompany || !judgmentControls()) { companySelect.value = judgmentCompany; return; }
+    judgmentCompany = value; judgmentProcessedFrom = judgmentCompleted; loadJudgment();
+  });
+  const periodSelect = judgmentSelect("기간", (value) => {
+    if (Number(value) === judgmentDays || !judgmentControls()) { periodSelect.value = String(judgmentDays); return; }
+    judgmentDays = Number(value); judgmentProcessedFrom = judgmentCompleted; loadJudgment();
+  });
+  const judgmentFilters = el("div", "woni-judgment-filters"); judgmentFilters.append(companySelect, periodSelect);
+  const judgmentContent = el("div", "woni-judgment-content");
+  // The correction field is made once, so a redraw keeps what was typed and the caret.
+  const judgmentText = el("textarea", "woni-judgment-text"); judgmentText.rows = 3; judgmentText.maxLength = 400;
+  judgmentText.addEventListener("input", () => { const save = judgmentContent.querySelector?.(".woni-judgment-save"); if (save) save.disabled = judgmentForm?.action === "correct" && !judgmentText.value.trim(); });
+  judgmentPane.append(el("h3", "woni-detail-title", "판단 확인"), judgmentTabs, judgmentFilters, judgmentContent);
+  judgmentBox.append(judgmentPane);
+
+  function judgmentControls() { return !judgmentLoading && !judgmentSaving && !judgmentPending && !principleSaving; }
+  function takeJudgmentSummary(page) {
+    if (!page?.recent) return;
+    judgmentSummary = page.recent; proposalCount = (page.principleProposals || []).length; judgmentSummaryAt = Date.now();
+    renderJudgmentEntry(); renderSide();
+  }
+  async function loadJudgmentSummary() {
+    if (!api || !enabled) return;
+    const current = authEpoch, gen = ++judgmentSummaryGen; judgmentSummaryAt = Date.now();
+    try {
+      const page = await api(`/api/woni/judgment-queue?${new URLSearchParams({ grouped: "1", bucket: "recent", limit: "0" })}`);
+      if (current === authEpoch && gen === judgmentSummaryGen) takeJudgmentSummary(page);
+    } catch (_) { /* 확인함을 열면 연결 오류와 다시 읽기를 보여 준다. */ }
+  }
+  async function loadJudgment() {
+    if (!api || !enabled) return;
+    const current = authEpoch, gen = ++judgmentGen;
+    judgmentLoading = true; judgmentReadError = ""; renderJudgment();
+    try {
+      const query = new URLSearchParams({ grouped: "1", bucket: judgmentPast ? "past" : "recent", company: judgmentCompany, days: String(judgmentDays), limit: "1" });
+      const page = await api(`/api/woni/judgment-queue?${query}`);
+      if (current !== authEpoch || gen !== judgmentGen) return;
+      if (judgmentPage && judgmentPage.day !== page?.day) judgmentProcessedFrom = judgmentCompleted;  // 날짜가 바뀌면 처리 수를 새로 센다
+      if (judgmentPage?.cards?.[0]?.id !== page?.cards?.[0]?.id) { judgmentExpanded = false; judgmentForm = null; }
+      judgmentPage = page; takeJudgmentSummary(page);
+    } catch (error) {
+      if (current !== authEpoch || gen !== judgmentGen) return;
+      judgmentPage = null; judgmentReadError = serverMessage(error, "판단을 불러오지 못했어요. 연결을 확인해 주세요.");
+    } finally {
+      if (current === authEpoch && gen === judgmentGen) { judgmentLoading = false; renderJudgment(); }
+    }
+  }
+  // 묶인 판단(memberIds)마다 한 번씩 보낸다. 요청 ID는 누를 때 정해 두고 '같은 판단 다시 시도'에서 그대로 쓴다(원이가 같은 교정으로 본다).
+  function judgmentSubmission(card, action, text = "") {
+    const base = crypto.randomUUID();
+    return { day: judgmentPage.day, card, action, text, requestIds: card.memberIds.map((_, index) => `${base}-${index}`), saved: new Set() };
+  }
+  async function submitJudgment(submission) {
+    if (!api || judgmentSaving || (judgmentPending && judgmentPending !== submission)) return;
+    judgmentPending = submission; judgmentSaving = true; judgmentSaveError = ""; judgmentForm = null; renderJudgment();
+    const current = authEpoch, members = submission.card.memberIds;
+    let refusal = "", unknown = false;
+    for (const [index, id] of members.entries()) {
+      if (submission.saved.has(id)) continue;
+      try {
+        const result = submission.action === "later"
+          ? await api("/api/woni/judgment-queue", { method: "POST", body: { day: submission.day, id } })
+          : await api("/api/woni/learned-memory", { method: "POST", body: { requestId: submission.requestIds[index], id, change: submission.action, text: submission.text } });
+        if (current !== authEpoch) return;
+        if (submission.action === "later" ? result?.snoozed !== 1 : result?.saved !== true) throw new Error("unknown result");
+        submission.saved.add(id);
+      } catch (error) {
+        if (current !== authEpoch) return;
+        // 409와 연결 실패는 저장 여부를 모른다: 남은 것은 다음 누름에서 같은 요청으로 보낸다.
+        if (error?.status >= 400 && error.status < 500 && error.status !== 409 && error.message) refusal ||= error.message;
+        else { unknown = true; break; }
+      }
+    }
+    judgmentSaving = false;
+    const saved = submission.saved.size;
+    if (unknown) judgmentSaveError = "저장 결과를 확인하지 못했어요. 같은 판단을 다시 시도할 수 있어요.";
+    else {
+      judgmentPending = null;
+      if (refusal) judgmentSaveError = saved ? `${members.length}건 중 ${saved}건을 저장했어요. 나머지는 목록을 다시 확인해 주세요.` : refusal;
+      else { judgmentCompleted++; notify(submission.action === "later" ? "오늘은 넘겼어요." : "판단을 저장했어요."); }
+    }
+    renderJudgment();
+    if (!unknown) loadJudgment();
+  }
+  async function decidePrinciple(proposal, approved) {
+    if (!api || principleSaving || judgmentSaving) return;
+    principleSaving = proposal.id; principleError = ""; renderJudgment();
+    const current = authEpoch, unknown = "결정 결과를 확인하지 못했어요. 목록을 새로고침해 주세요.";
+    try {
+      const result = await api("/api/woni/principle-proposal", { method: "POST", body: { id: proposal.id, approved } });
+      if (current !== authEpoch) return;
+      if (result?.id !== proposal.id) throw new Error("unknown result");
+      notify(approved ? "원칙에 넣었어요." : "넣지 않기로 했어요.");
+    } catch (error) {
+      if (current !== authEpoch) return;
+      principleError = error?.status === 409 ? unknown : serverMessage(error, unknown);
+    } finally {
+      if (current === authEpoch) { principleSaving = null; renderJudgment(); loadJudgment(); }
+    }
+  }
+  function renderJudgmentEntry() {
+    const key = JSON.stringify([judgmentSummary, proposalCount]);
+    if (key === judgmentEntryKey) return;
+    judgmentEntryKey = key;
+    const counts = Object.entries(judgmentSummary?.companyCounts || {}).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]);
+    const lines = [el("strong", "", judgmentSummary ? `확인할 판단 ${judgmentSummary.total}건` : "판단 확인")];
+    if (counts.length) lines.push(el("span", "", counts.slice(0, 4).map(([name, n]) => `${name} ${n}`).join(" · ") + (counts.length > 4 ? ` 외 ${counts.length - 4}곳` : "")));
+    if (proposalCount > 0) lines.push(el("span", "woni-judgment-entry-proposal", `원칙 수정안 ${proposalCount}건이 승인을 기다려요`));
+    judgmentEntry.replaceChildren(...lines);
+  }
+  judgmentEntry.addEventListener("click", () => setView("judgment"));
+  const evidenceLabels = { transcript: "녹취", summary: "기록 요약", chat: "원이 대화", gmail: "메일", slack: "Slack", gideon: "기디언" };
+  function evidenceSource(card) {
+    const evidence = card.evidence || {}, label = evidenceLabels[evidence.source] || "기록", id = evidence.sourceId;
+    if (!id) return null;
+    if (["gmail", "slack"].includes(evidence.source) && /^https:\/\//.test(evidence.sourceUrl || "")) {
+      const link = el("a", "secondary woni-wide woni-source-link", `${label} 원문 열기`);
+      link.href = evidence.sourceUrl; link.target = "_blank"; link.rel = "noopener noreferrer";
+      return link;
+    }
+    if (evidence.source === "gideon") return gideonTaskPattern.test(id) ? button(`${label} 원문 열기`, "secondary woni-wide", () => openGideonTask(id)) : null;
+    if (evidence.source === "chat") return chatIdPattern.test(id) ? button(`${label} 원문 열기`, "secondary woni-wide", () => { leaveStream(); jumpTo(id); }) : null;
+    return button(`${label} 원문 열기`, "secondary woni-wide", () => openNote(id, "judgment"));
+  }
+  // 녹취 근거는 그 구간과 앞뒤 한 마디를 바로 보여 준다(앱 NoteSheet openEvidence, /api/woni/transcript?evidenceId&context=1).
+  function passageBox(card) {
+    const evidence = card.evidence || {};
+    if (evidence.source !== "transcript" || !evidence.sourceId || !evidence.evidenceId) return null;
+    const key = `${evidence.sourceId}:${evidence.evidenceId}`, state = judgmentPassage?.key === key ? judgmentPassage : null;
+    if (!state) return button("녹취 앞뒤 보기", "quiet", () => loadPassage(key, evidence));
+    if (state.loading) return el("p", "woni-note-hint", "녹취 구간을 불러오고 있어요…");
+    if (state.error) return el("p", "woni-note-hint is-error", state.error);
+    const list = el("div", "woni-judgment-passage");
+    const rows = Array.isArray(state.data?.context) && state.data.context.length ? state.data.context : [state.data || {}];
+    for (const row of rows) {
+      const line = el("p", row.id === evidence.evidenceId ? "is-target" : "", `${row.speaker ? `${row.speaker} · ` : ""}${row.text || ""}`);
+      list.append(line);
+    }
+    return list;
+  }
+  async function loadPassage(key, evidence) {
+    if (!api) return;
+    const current = authEpoch;
+    judgmentPassage = { key, loading: true }; renderJudgment();
+    try {
+      const data = await api(`/api/woni/transcript?${new URLSearchParams({ id: evidence.sourceId, evidenceId: evidence.evidenceId, context: "1" })}`);
+      if (current === authEpoch && judgmentPassage?.key === key) judgmentPassage = { key, data };
+    } catch (error) {
+      if (current === authEpoch && judgmentPassage?.key === key) judgmentPassage = { key, error: serverMessage(error, "녹취 구간을 불러오지 못했어요.") };
+    }
+    if (current === authEpoch) renderJudgment();
+  }
+  function proposalCard(proposal, controls) {
+    const box = el("section", "woni-group woni-principle");
+    box.append(el("small", "woni-principle-label", `원이가 틀린 예측 ${proposal.misses}건에서 만든 원칙안`), el("p", "woni-principle-text", proposal.text));
+    if (proposal.reason) box.append(el("p", "woni-note-hint woni-principle-reason", proposal.reason));
+    box.append(el("p", "woni-principle-replay", `과거 선택 ${proposal.replay.n}건으로 다시 채점: ${proposal.replay.before} → ${proposal.replay.after}, 새로 틀린 것 없음`));
+    if (proposal.smallSample) box.append(el("p", "woni-note-hint", "아직 표본이 적어요"));
+    if (principleSaving === proposal.id) box.append(el("p", "woni-note-hint", "결정을 저장하고 있어요…"));
+    const actions = el("div", "woni-detail-actions");
+    const yes = button("원칙에 넣기", "primary", () => decidePrinciple(proposal, true)), no = button("넣지 않기", "secondary", () => decidePrinciple(proposal, false));
+    yes.disabled = no.disabled = !controls;
+    actions.append(yes, no); box.append(actions);
+    return box;
+  }
+  function judgmentFormBox(card) {
+    const withdraw = judgmentForm.action === "withdraw";
+    const box = el("section", "woni-group woni-judgment-form");
+    const label = el("label", "woni-group-heading", withdraw ? "철회 이유 (선택)" : "고친 판단");
+    judgmentText.id = "woni-judgment-text"; label.htmlFor = "woni-judgment-text";
+    const actions = el("div", "woni-detail-actions");
+    const save = button(withdraw ? "철회" : "교정 저장", "primary woni-judgment-save", () => {
+      const text = judgmentText.value.trim();
+      if (!withdraw && !text) return;
+      submitJudgment(judgmentSubmission(card, judgmentForm.action, text));
+    });
+    save.disabled = !withdraw && !judgmentText.value.trim();
+    actions.append(save, button("취소", "quiet", () => { judgmentForm = null; renderJudgment(); }));
+    box.append(el("p", "woni-group-title", withdraw ? "판단 철회" : "판단 고치기"), label, judgmentText, actions);
+    return box;
+  }
+  function renderJudgment() {
+    if (judgmentBox.hidden && view !== "judgment") return;
+    const page = judgmentPage, card = page?.cards?.[0] || null, controls = judgmentControls();
+    const key = JSON.stringify([page, judgmentLoading, judgmentReadError, judgmentSaving, judgmentSaveError, judgmentPending && [judgmentPending.card.id, judgmentPending.action],
+      judgmentExpanded, judgmentForm, judgmentPassage, principleSaving, principleError, judgmentCompleted, judgmentProcessedFrom, judgmentPast, judgmentCompany, judgmentDays]);
+    if (key === judgmentKey) return;
+    judgmentKey = key;
+    judgmentTabButtons.forEach((node, index) => { node.setAttribute("aria-pressed", String((index === 1) === judgmentPast)); node.disabled = !controls; });
+    const companies = ["", ...(page?.companies || [])];
+    if (judgmentCompany && !companies.includes(judgmentCompany)) companies.push(judgmentCompany);
+    companySelect.replaceChildren(...companies.map((name) => { const option = el("option", "", name || "전체 회사"); option.value = name; return option; }));
+    companySelect.value = judgmentCompany;
+    const periods = judgmentPast ? [["0", "전체 기간"], ["30", "최근 30일"], ["90", "최근 90일"]] : [["0", "최근 14일"], ["7", "최근 7일"]];
+    periodSelect.replaceChildren(...periods.map(([value, label]) => { const option = el("option", "", label); option.value = value; return option; }));
+    periodSelect.value = String(judgmentDays);
+    companySelect.disabled = periodSelect.disabled = !controls;
+    const nodes = [], proposals = page?.principleProposals || [];
+    if (proposals.length || principleError) {
+      nodes.push(el("h4", "woni-find-heading", "원칙으로 올릴까요?"));
+      if (principleError) { const error = el("p", "woni-note-hint is-error", principleError); error.setAttribute("role", "alert"); nodes.push(error); }
+      for (const proposal of proposals) nodes.push(proposalCard(proposal, controls));
+    }
+    const remaining = Number(page?.total) || 0, processed = Math.max(0, judgmentCompleted - judgmentProcessedFrom);
+    if (judgmentLoading || judgmentSaving) nodes.push(el("p", "woni-note-hint", judgmentSaving ? "저장하고 있어요…" : "판단을 불러오고 있어요…"));
+    else if (page) {
+      const count = el("p", "woni-judgment-count", `처리 ${processed}건 · 남은 ${remaining}건`); count.setAttribute("role", "status");
+      nodes.push(count);
+      if (processed + remaining > 0) {
+        const bar = el("div", "woni-judgment-bar"), fill = el("span", "");
+        bar.setAttribute("role", "progressbar"); bar.setAttribute("aria-label", "처리한 판단");
+        bar.setAttribute("aria-valuemin", "0"); bar.setAttribute("aria-valuemax", String(processed + remaining)); bar.setAttribute("aria-valuenow", String(processed));
+        fill.style = `transform: scaleX(${(processed / (processed + remaining)).toFixed(3)})`;
+        bar.append(fill); nodes.push(bar);
+      }
+    }
+    const error = judgmentSaving ? "" : judgmentSaveError || judgmentReadError;
+    if (error) {
+      const box = el("section", "woni-group woni-judgment-error"); box.setAttribute("role", "alert");
+      box.append(el("p", "", error));
+      if (judgmentPending && judgmentPending.card.id !== card?.id) box.append(el("p", "woni-note-hint", judgmentPending.card.text));
+      const actions = el("div", "woni-detail-actions");
+      if (judgmentPending) { const pending = judgmentPending; actions.append(button("같은 판단 다시 시도", "secondary", () => submitJudgment(pending))); }
+      // 결과를 모르는 판단이 남아 있으면 오류와 '같은 판단 다시 시도'를 그대로 둔다(앱처럼). 그것을 풀어야 다른 버튼이 다시 열린다.
+      const reload = button("목록 새로고침", "quiet", () => { if (!judgmentPending) judgmentSaveError = ""; loadJudgment(); }); reload.disabled = judgmentLoading;
+      actions.append(reload); box.append(actions); nodes.push(box);
+    }
+    if (!card && !judgmentLoading && !error && page) {
+      nodes.push(el("p", "woni-group-title", "남은 판단이 없어요"),
+        el("p", "woni-note-hint", judgmentPast || judgmentCompany || judgmentDays ? "회사나 기간을 바꿔 볼 수 있어요." : "14일이 넘은 기록은 지난 판단에서 볼 수 있어요."));
+    }
+    if (card) {
+      const box = el("section", "woni-group woni-judgment-card");
+      const dates = card.oldestDay === card.day ? card.day : `${card.oldestDay} ~ ${card.day}`;
+      box.append(el("small", "woni-principle-label", card.company || "회사 미분류"),
+        el("p", "woni-note-hint", card.size > 1 ? `${card.size}건 같은 판단 · ${dates}` : dates), el("h4", "woni-judgment-text-title", card.text));
+      const quote = String(card.evidence?.quote || "").trim();
+      if (quote) box.append(el("p", "woni-judgment-quote", `“${quote}”`));
+      const more = button(judgmentExpanded ? "근거 접기" : "근거 펼치기", "quiet", () => { judgmentExpanded = !judgmentExpanded; renderJudgment(); });
+      more.setAttribute("aria-expanded", String(judgmentExpanded)); box.append(more);
+      if (judgmentExpanded) {
+        const evidence = el("div", "woni-judgment-evidence");
+        evidence.append(el("p", "woni-note-hint", [evidenceLabels[card.evidence?.source] || "기록", card.company, card.day].filter(Boolean).join(" · ")),
+          el("p", "woni-quote", quote || "표시할 근거가 없어요."));
+        const source = evidenceSource(card); if (source) evidence.append(source);
+        const passage = passageBox(card); if (passage) evidence.append(passage);
+        box.append(evidence);
+      }
+      nodes.push(box);
+      if (judgmentForm?.cardId === card.id) nodes.push(judgmentFormBox(card));
+      else {
+        const actions = el("div", "woni-detail-actions");
+        const openForm = (action) => { judgmentForm = { cardId: card.id, action }; judgmentText.value = ""; renderJudgment(); judgmentText.focus?.({ preventScroll: false }); };
+        const confirm = button("맞아요", "primary", () => submitJudgment(judgmentSubmission(card, "confirm")));
+        const edit = button("고쳐요", "secondary", () => openForm("correct")), withdraw = button("아니에요", "secondary", () => openForm("withdraw"));
+        const later = button("나중에", "quiet", () => submitJudgment(judgmentSubmission(card, "later")));
+        for (const node of [confirm, edit, withdraw, later]) node.disabled = !controls;
+        actions.append(confirm, edit, withdraw, later); nodes.push(actions);
+      }
+    }
+    const active = globalThis.document?.activeElement, at = judgmentContent.contains?.(active) && active !== judgmentText
+      ? Array.from(judgmentContent.querySelectorAll?.("button") || []).indexOf(active) : -1;
+    judgmentContent.replaceChildren(...nodes);
+    if (at >= 0) (Array.from(judgmentContent.querySelectorAll?.("button") || [])[at])?.focus?.({ preventScroll: true });
+  }
+  function resetJudgment() {
+    progress = null; progressError = ""; progressAt = 0; progressGen++; progressLoading = null; progressKey = null;
+    progressPanel.replaceChildren(); progressPanel.hidden = true;
+    judgmentSummary = null; proposalCount = 0; judgmentSummaryAt = 0; judgmentSummaryGen++; judgmentEntryKey = null; renderJudgmentEntry();
+    judgmentPast = false; judgmentCompany = ""; judgmentDays = 0; judgmentPage = null; judgmentLoading = false; judgmentReadError = "";
+    judgmentGen++; judgmentCompleted = 0; judgmentProcessedFrom = 0; judgmentPending = null; judgmentSaving = false; judgmentSaveError = "";
+    judgmentExpanded = false; judgmentForm = null; principleSaving = null; principleError = ""; judgmentKey = null; judgmentPassage = null;
+    judgmentText.value = ""; judgmentContent.replaceChildren();
+  }
+  renderJudgmentEntry();
   const todayAsk = "지금 하던일에서 진행 중인 작업과 내가 챙길 일을 정리해 줘.";  // the app's '오늘 정리 부탁'
-  const sideScreens = [["chat", "대화"], ["tasks", "할 일"], ["notes", "기록"], ["work", "작업 현황"], ["find", "대화 찾기"]];
+  const sideScreens = [["chat", "대화"], ["tasks", "할 일"], ["notes", "기록"], ["work", "작업 현황"], ["judgment", "판단 확인"], ["find", "대화 찾기"]];
   let drawerOpen = false, sideKey = "";
   function sideItem(key, label, fn, extra = null) {
     const node = button("", "woni-side-item", fn); node.dataset.side = key;
@@ -1660,12 +2073,14 @@
     const streams = (Array.isArray(streamsData?.items) ? streamsData.items : []).filter((row) => typeof row?.id === "string" && row.id).slice(0, 5);
     const busy = !!pending || sending || uploading, live = liveRunning();
     // Redrawn only when what it shows changed, so the 4-second refresh keeps focus and hover.
-    const key = JSON.stringify([view, filter?.id || "", due, busy, streamsError, !!streamsData, streams.map((row) => [row.id, row.title, runningOf(row, live), unreadOf(row)])]);
+    const judgmentTotal = judgmentSummary ? Number(judgmentSummary.total) || 0 : 0;
+    const key = JSON.stringify([view, filter?.id || "", due, judgmentTotal, busy, streamsError, !!streamsData, streams.map((row) => [row.id, row.title, runningOf(row, live), unreadOf(row)])]);
     if (key === sideKey && !force) return;
     sideKey = key;
     const nodes = [el("p", "woni-side-heading", "화면")];
     for (const [name, label] of sideScreens) {
-      const item = sideItem(`view:${name}`, label, () => goSide(name), name === "tasks" && due > 0 ? sideCount(due > 99 ? "99+" : String(due), "확인 필요 ") : null);
+      const count = name === "tasks" ? due : name === "judgment" ? judgmentTotal : 0;
+      const item = sideItem(`view:${name}`, label, () => goSide(name), count > 0 ? sideCount(count > 99 ? "99+" : String(count), name === "judgment" ? "확인할 판단 " : "확인 필요 ") : null);
       if (view === name && !(name === "chat" && filter)) item.setAttribute("aria-current", "page");
       nodes.push(item);
     }
@@ -1703,6 +2118,8 @@
     refresh(); loadStreams();
     if (view === "tasks") loadTasks();
     if (view === "notes" && !note) loadNotes();
+    if (view === "work") { loadProgress(true); loadJudgmentSummary(); }
+    if (view === "judgment") loadJudgment();
     notify("새로 불러오고 있어요.");
   }
   // The drawer of a narrow window: the window's own content is pushed right and cannot be reached until it closes.
@@ -2013,6 +2430,8 @@
         }
       }
       if (current === authEpoch && dialog.open && !document.hidden && view === "work") {
+        if (Date.now() - progressAt >= 30000) loadProgress();
+        if (Date.now() - judgmentSummaryAt >= 60000) loadJudgmentSummary();
         try {
           const result = await api("/api/woni/activity");
           if (current === authEpoch && dialog.open) { workData = result; workError = ""; }
@@ -2238,10 +2657,11 @@
       renderDelegated();
       original.replaceChildren(); original.hidden = true; workActivity.replaceChildren(); resetPanels(); renderAttachments();
       clearTimeout(noticeTimer); $("woni-notice").hidden = true; $("woni-notice").textContent = "";
-      streamsAt = 0; runKey = ""; renderSide(true);
+      streamsAt = 0; runKey = ""; resetJudgment(); renderSide(true);
     },
     toastMs,
     chatRows,
+    progressEta,
   };
   renderSide();
 })();
