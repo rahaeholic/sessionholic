@@ -320,20 +320,183 @@ def clean_streams(result):
             "total": count_of(result.get("total"))}
 
 
-HISTORY_CLEANERS = {"chats": clean_chats, "chat-search": clean_chat_search, "streams": clean_streams}
-WRITE_VALIDATORS = {"state": validate, "read": validate_read, "task-status": validate_task_status, "action": validate_action}
-WRITE_PATHS = {"state": "chat", "read": "read", "task-status": "task-status", "action": "actions"}
-UNKNOWN_WRITES = ("task-status", "action")  # 결과 불명이면 같은 요청 ID로만 다시 보내는 쓰기
+def finite(value):
+    return value if type(value) in (int, float) and math.isfinite(value) else None
+
+
+def clipped(row, key, limit):
+    return row[key][:limit] if isinstance(row.get(key), str) else ""
+
+
+def clean_progress(result):
+    """원이 개발 진행(/v1/progress, 라이언원 '개발 진행' 카드와 같은 원본): 알려진 칸만, 기디언 작업 ID 규칙을 지킨 행만."""
+    view = result.get("progress")
+    if not isinstance(view, dict):
+        raise RuntimeError(CONNECT_ERROR)
+    counts = view.get("counts") if isinstance(view.get("counts"), dict) else {}
+    recent = view.get("recent")
+    def eta(value):
+        if not isinstance(value, dict):
+            return None
+        out = {key: value[key] for key in ("samples", "median_minutes", "p25_minutes", "p75_minutes")
+               if type(value.get(key)) is int and value[key] >= 0}
+        out.update({key: finite(value.get(key)) for key in ("started_at", "at")})
+        out["label"] = clipped(value, "label", 40)
+        return out if len(out) == 7 and None not in out.values() and out["median_minutes"] > 0 else None
+    def rows(key, time_key):
+        output = []
+        for row in (view.get(key) or [])[:200]:
+            if not isinstance(row, dict) or not isinstance(row.get("id"), str) or not GIDEON_TASK_ID.fullmatch(row["id"]):
+                continue
+            item = {"id": row["id"], "title": clipped(row, "title", 300), "reason": clipped(row, "reason", 300), time_key: finite(row.get(time_key))}
+            if eta(row.get("eta")):
+                item["eta"] = eta(row["eta"])
+            if isinstance(row.get("deadline"), str) and len(row["deadline"]) <= 100:
+                item["deadline"] = row["deadline"]
+            output.append(item)
+        return output
+    return {"progress": {
+        "at": finite(view.get("at")),
+        "counts": {**{key: count_of(counts.get(key)) for key in ("decision", "working", "stalled")},
+                   **{key: counts[key] if type(counts.get(key)) is int and counts[key] >= 0 else None for key in ("done", "failed")}},
+        "recent": {key: count_of(recent.get(key)) for key in ("done", "findings", "cancelled", "failed")} if isinstance(recent, dict) else None,
+        "decisions": rows("decisions", "since"), "working": rows("working", "last_progress_at"), "stalled": rows("stalled", "last_progress_at")}}
+
+
+JUDGMENT_ID = re.compile(r"[a-f0-9]{32}")
+PROPOSAL_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
+COMPANY = re.compile(r"[^\x00-\x1f\x7f]{1,40}")
+EVIDENCE_SOURCES = ("transcript", "summary", "chat", "gmail", "slack", "gideon")
+JUDGMENT_QUERY = {"grouped": ("1",), "bucket": ("recent", "past")}
+JUDGMENT_NUMBERS = {"days": 3650, "offset": 1000000, "limit": 30}  # 원이 서버 judgment_queue.read의 범위
+
+
+def judgment_query(query):
+    """판단 확인함 읽기: 원이 서버가 받는 칸만, 숫자는 숫자 글자만(서버가 그대로 int()로 읽는다)."""
+    if not isinstance(query, dict) or set(query) - set(JUDGMENT_QUERY) - set(JUDGMENT_NUMBERS) - {"company"}:
+        raise ValueError("판단 목록 요청을 확인해 주세요.")
+    query = {key: str(value) if type(value) is int else value for key, value in query.items()}
+    if any(not isinstance(value, str) for value in query.values()) or \
+            any(key in query and query[key] not in allowed for key, allowed in JUDGMENT_QUERY.items()):
+        raise ValueError("판단 목록 요청을 확인해 주세요.")
+    if any(key in query and (not re.fullmatch(r"[0-9]{1,7}", query[key]) or int(query[key]) > top) for key, top in JUDGMENT_NUMBERS.items()):
+        raise ValueError("판단 목록의 기간과 페이지를 확인해 주세요.")
+    if query.get("company") and not COMPANY.fullmatch(query["company"]):
+        raise ValueError("회사를 다시 선택해 주세요.")
+    return query
+
+
+def clean_judgment(result):
+    """판단 확인함(/v1/judgment-queue): 카드·회사별 수·원칙 수정안. 형식이 맞지 않는 카드와 수정안은 뺀다."""
+    def evidence(value):
+        value = value if isinstance(value, dict) else {}
+        out = {"source": value["source"] if value.get("source") in EVIDENCE_SOURCES else "",
+               "sourceId": clipped(value, "sourceId", 200), "evidenceId": clipped(value, "evidenceId", 100),
+               "quote": clipped(value, "quote", 2000), "at": finite(value.get("at"))}
+        if isinstance(value.get("sourceUrl"), str) and value["sourceUrl"].startswith("https://") and len(value["sourceUrl"]) <= 2000:
+            out["sourceUrl"] = value["sourceUrl"]
+        return out
+    cards = []
+    for row in (result.get("cards") or [])[:30]:
+        if not isinstance(row, dict) or not isinstance(row.get("id"), str) or not JUDGMENT_ID.fullmatch(row["id"]) \
+                or not isinstance(row.get("day"), str) or not DAY.fullmatch(row["day"]):
+            continue
+        members = row.get("memberIds", [row["id"]])
+        size = row.get("size", 1)
+        # 같은 판단 묶음은 구성원 모두에 같은 결정을 보낸다: 목록이 어긋난 카드는 보여 주지 않는다(앱 JudgmentCard와 같은 조건).
+        if (not isinstance(members, list) or type(size) is not int or len(members) != size or len(set(members)) != size or row["id"] not in members
+                or any(not isinstance(member, str) or not JUDGMENT_ID.fullmatch(member) for member in members) or size > 200):
+            continue
+        oldest = row.get("oldestDay") if isinstance(row.get("oldestDay"), str) and DAY.fullmatch(row["oldestDay"]) else row["day"]
+        cards.append({"id": row["id"], "text": clipped(row, "text", 2000), "company": clipped(row, "company", 40), "day": row["day"],
+                      "oldestDay": oldest, "size": size, "memberIds": members, "evidence": evidence(row.get("evidence"))})
+    recent = result.get("recent") if isinstance(result.get("recent"), dict) else {}
+    company_counts = recent.get("companyCounts") if isinstance(recent.get("companyCounts"), dict) else {}
+    proposals = []
+    for row in (result.get("principleProposals") or [])[:50]:
+        replay = row.get("replay") if isinstance(row, dict) else None
+        if (not isinstance(row, dict) or not isinstance(row.get("id"), str) or not PROPOSAL_ID.fullmatch(row["id"])
+                or not isinstance(row.get("text"), str) or not row["text"].strip() or not isinstance(replay, dict)
+                or any(type(replay.get(key)) is not int or replay[key] < 0 for key in ("n", "before", "after")) or replay["n"] < 1):
+            continue
+        proposals.append({"id": row["id"], "text": clipped(row, "text", 2000), "reason": clipped(row, "reason", 2000),
+                          "misses": count_of(row.get("misses")), "at": finite(row.get("at")),
+                          "replay": {key: replay[key] for key in ("n", "before", "after")}, "smallSample": row.get("smallSample") is True})
+    day = result.get("day")
+    return {"day": day if isinstance(day, str) and DAY.fullmatch(day) else "", "total": count_of(result.get("total")), "cards": cards,
+            "recent": {"total": count_of(recent.get("total")), "newYesterday": count_of(recent.get("newYesterday")),
+                       "companyCounts": {key: value for key, value in list(company_counts.items())[:20]
+                                         if isinstance(key, str) and COMPANY.fullmatch(key) and type(value) is int and value >= 0}},
+            "pastTotal": count_of(result.get("pastTotal")),
+            "companies": [name for name in (result.get("companies") or [])[:50] if isinstance(name, str) and COMPANY.fullmatch(name)],
+            "principleProposals": proposals}
+
+
+def validate_snooze(data):
+    # 판단 '나중에': 원이 서버 judgment_queue.snooze가 받는 칸 그대로(오늘 날짜와 판단 하나).
+    if not isinstance(data, dict) or set(data) != {"day", "id"} or not isinstance(data["day"], str) or not DAY.fullmatch(data["day"]) \
+            or not isinstance(data["id"], str) or not JUDGMENT_ID.fullmatch(data["id"]):
+        raise ValueError("나중에 볼 판단을 확인해 주세요.")
+    return data
+
+
+def validate_correction(data):
+    # 판단 '맞아요·고쳐요·아니에요': 원이 서버 correct_learned_memory가 받는 칸 그대로. 원이가 본문으로 같은 요청인지 가리므로 바꾸지 않는다.
+    if not isinstance(data, dict) or set(data) != {"requestId", "id", "change", "text"}:
+        raise ValueError("판단 교정 요청을 확인해 주세요.")
+    if not isinstance(data["requestId"], str) or not re.fullmatch(r"[A-Za-z0-9_-]{8,100}", data["requestId"]):
+        raise ValueError("요청 ID를 확인해 주세요.")
+    if not isinstance(data["id"], str) or not JUDGMENT_ID.fullmatch(data["id"]) or data["change"] not in ("confirm", "correct", "withdraw"):
+        raise ValueError("교정할 판단을 다시 선택해 주세요.")
+    text = data["text"]
+    if not isinstance(text, str) or len(text) > 400 or any(ord(c) < 32 and c != "\n" or ord(c) == 127 for c in text) \
+            or data["change"] == "correct" and not text.strip():
+        raise ValueError("고친 판단을 400자 안에서 적어 주세요.")
+    return data
+
+
+def validate_principle(data):
+    # 원칙 수정안 결정: 라이언이 누른 것만(자동 승인 경로 없음). approved는 참·거짓만.
+    if not isinstance(data, dict) or set(data) != {"id", "approved"} or not isinstance(data["id"], str) \
+            or not PROPOSAL_ID.fullmatch(data["id"]) or type(data["approved"]) is not bool:
+        raise ValueError("원칙 수정안과 넣을지 여부를 확인해 주세요.")
+    return data
+
+
+def judgment_reply(operation, data, result):
+    """판단 쓰기의 답이 보낸 요청의 것인지 확인한다. 아니면 저장 여부를 모르는 것으로 본다(같은 요청으로만 다시 보낸다)."""
+    if operation == "judgment-queue" and result.get("snoozed") == 1 and type(result["snoozed"]) is int and result.get("day") == data["day"]:
+        return {"day": data["day"], "snoozed": 1}
+    item = result.get("item")
+    if operation == "learned-memory" and isinstance(item, dict) and item.get("replaces") == data["id"]:
+        return {"id": data["id"], "saved": True}
+    if operation == "principle-proposal" and result.get("id") == data["id"] and result.get("status") in ("approved", "rejected"):
+        return {"id": data["id"], "status": result["status"]}
+    raise RuntimeError(CONNECT_ERROR)
+
+
+HISTORY_CLEANERS = {"chats": clean_chats, "chat-search": clean_chat_search, "streams": clean_streams,
+                    "progress": clean_progress, "judgment-queue": clean_judgment}
+WRITE_VALIDATORS = {"state": validate, "read": validate_read, "task-status": validate_task_status, "action": validate_action,
+                    "judgment-queue": validate_snooze, "learned-memory": validate_correction, "principle-proposal": validate_principle}
+WRITE_PATHS = {"state": "chat", "read": "read", "task-status": "task-status", "action": "actions",
+               "judgment-queue": "judgment-queue", "learned-memory": "learned-memory", "principle-proposal": "principle-proposal"}
+JUDGMENT_WRITES = ("judgment-queue", "learned-memory", "principle-proposal")
+UNKNOWN_WRITES = ("task-status", "action") + JUDGMENT_WRITES  # 결과 불명이면 같은 요청 ID로만 다시 보내는 쓰기
 
 
 def local_call(data=None, home=None, operation="state", query=None):
     # A write is a chat message (operation "state"), the shared read mark ("read") or a task status ("task-status").
     if (operation not in ("state", "activity", "chat", "worker-result", "read", "tasks", "notes", "note", "transcript", "task-status",
-                          "chats", "chat-search", "streams", "action") or
-            data is not None and operation not in WRITE_VALIDATORS or data is None and operation in ("read", "task-status", "action")):
+                          "chats", "chat-search", "streams", "action", "progress", "judgment-queue", "learned-memory", "principle-proposal") or
+            data is not None and operation not in WRITE_VALIDATORS or
+            data is None and operation in ("read", "task-status", "action", "learned-memory", "principle-proposal")):
         raise ValueError("원이 요청을 다시 확인해 주세요.")
     query = query or {}
-    if operation == "chat":
+    if operation == "judgment-queue" and data is None:
+        query = judgment_query(query)
+    elif operation == "chat":
         if set(query) != {"id"} or not isinstance(query["id"], str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", query["id"]):
             raise ValueError("대화를 다시 선택해 주세요.")
     elif operation == "worker-result":
@@ -372,13 +535,17 @@ def local_call(data=None, home=None, operation="state", query=None):
                 raise RuntimeError(CONNECT_ERROR) from None  # the chat may have been saved
         if operation == "task-status" and exc.code >= 500:
             raise RuntimeError(message or CONNECT_ERROR) from None  # the change may have been saved
-        if operation == "action" and (exc.code >= 500 or exc.code in (408, 429) or not isinstance(message, str) or not message.strip()):
-            raise RuntimeError(CONNECT_ERROR) from None  # 조작이 접수됐을 수 있다: 같은 request_id로만 다시 보낸다
+        if (operation == "action" or operation in JUDGMENT_WRITES and data is not None) and \
+                (exc.code >= 500 or exc.code in (408, 429) or not isinstance(message, str) or not message.strip()):
+            raise RuntimeError(CONNECT_ERROR) from None  # 접수됐을 수 있다: 같은 요청으로만 다시 보낸다
         raise ValueError(message or "원이 요청을 처리하지 못했어요.") from None
     except (URLError, OSError, ValueError):
         raise RuntimeError(CONNECT_ERROR) from None
-    if operation in ("tasks", "notes", "note", "transcript", "task-status", "chats", "chat-search", "streams", "action") and not isinstance(result, dict):
+    if operation in ("tasks", "notes", "note", "transcript", "task-status", "chats", "chat-search", "streams", "action") + JUDGMENT_WRITES + ("progress",) \
+            and not isinstance(result, dict):
         raise RuntimeError(CONNECT_ERROR)
+    if operation in JUDGMENT_WRITES and data is not None:
+        return judgment_reply(operation, data, result)
     if operation in HISTORY_CLEANERS:
         return HISTORY_CLEANERS[operation](result)
     if operation == "tasks":
@@ -542,7 +709,7 @@ class WoniBridge:
             raise RuntimeError("원이에 연결하지 못했어요. 전송했다면 기존 대화를 확인해 주세요.") from None
         if isinstance(payload, dict) and payload.get("failed"):  # not "error": the task and note replies carry their own error text
             message = payload.get("error") or CONNECT_ERROR
-            if payload.get("unknown") and (operation in UNKNOWN_WRITES or (operation == "state" and data is not None)):
+            if payload.get("unknown") and data is not None and (operation in UNKNOWN_WRITES or operation == "state"):
                 raise RuntimeError(message)
             raise ValueError(message)
         return checked_blocks(payload, operation, data)

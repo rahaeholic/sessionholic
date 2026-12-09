@@ -380,6 +380,31 @@
 .woni-work .agent-subtasks { display: grid; gap: 0; padding: 0 12px 8px 29px; }
 /* The work view's own button look (accent link) must not dress the shared rows. */
 .woni-work button.agent-row { min-height: 52px; padding: 10px 12px; border-radius: 0; color: var(--label); font-size: var(--fs-body); }
+/* 개발 진행 카드(라이언원 WoniProgress.kt): 숫자 넷 + 내 결정·작업 중·멈춘 듯 묶음. 행은 에이전트 공통 행(.agent-row)을 쓴다. */
+.woni-progress[hidden] { display: none; }
+.woni-progress { display: grid; gap: 6px; margin-bottom: 10px; padding: 4px 12px 10px; border-radius: var(--radius); background: var(--surface); border: 1px solid var(--sep); overflow-wrap: anywhere; }
+.woni-progress-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.woni-work .woni-progress-head .agent-caption { flex: 1 1 auto; margin: 10px 0 0; }
+.woni-progress-head small { color: var(--label-2); font-size: var(--fs-cap); font-variant-numeric: tabular-nums; }
+.woni-work .woni-progress-open, .woni-work .woni-progress-more { min-height: 44px; color: var(--accent-strong); font-weight: 600; }
+.woni-work .woni-progress-more { width: 100%; border-radius: 0; text-align: left; }
+.woni-progress-counts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.woni-progress-count { display: grid; gap: 1px; }
+.woni-progress-count strong { font-size: var(--fs-title); font-weight: 500; font-variant-numeric: tabular-nums; line-height: 1.2; }
+.woni-progress-count[data-strong="true"] strong { color: var(--orange); font-weight: 650; }
+.woni-progress-count span { color: var(--label-2); font-size: var(--fs-cap); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.woni-progress-note { margin: 0; color: var(--label-2); font-size: var(--fs-cap); }
+.woni-progress-section { display: flex; align-items: baseline; gap: 8px; margin-top: 6px; }
+.woni-progress-section h4 { flex: 1; margin: 0; font-size: var(--fs-sub); font-weight: 600; }
+.woni-progress-section small { color: var(--label-2); font-size: var(--fs-cap); }
+.woni-work .woni-progress .agent-group { border: 0; background: var(--fill-soft); }
+.woni-work .woni-progress .agent-row > span { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.woni-progress .agent-row[data-warn="true"] > span { color: var(--orange); }
+/* 판단 확인 들머리(앱 JudgmentHomeCard): 작업 현황에서 판단 확인함으로 들어가는 한 장. */
+.woni-work button.woni-judgment-entry { display: grid; justify-items: start; gap: 2px; width: 100%; min-height: 56px; margin-bottom: 10px; padding: 12px 14px; border-radius: var(--radius); background: var(--accent-tint); color: var(--accent-strong); text-align: left; overflow-wrap: anywhere; }
+.woni-judgment-entry strong { font-size: var(--fs-body); font-weight: 650; }
+.woni-judgment-entry span { color: var(--label); font-size: var(--fs-cap); }
+.woni-judgment-entry:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 2px; }
 .woni-work .agent-subtasks button, .woni-work .agent-subtasks span { justify-self: stretch; min-height: 32px; padding: 4px 0; overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-cap); }
 .woni-original { flex: none; max-height: 35%; overflow: auto; margin: 0 16px 8px; padding: 12px 14px; border-radius: var(--radius); background: var(--fill-soft); white-space: pre-wrap; overflow-wrap: anywhere; }
 .woni-original strong { display: block; margin-bottom: 6px; }
@@ -485,6 +510,26 @@
 /* One main action at full width; the others stack under it, never two filled buttons side by side. */
 .woni-detail-actions { display: flex; flex-direction: column; gap: 8px; }
 .woni-pane .woni-wide { width: 100%; margin-top: 4px; }
+/* 판단 확인함(라이언원 JudgmentScreen.kt): 원칙 수정안, 목록 고르기, 판단 한 장과 그 근거·교정. */
+.woni-judgment-filters { display: flex; flex-wrap: wrap; gap: 8px; }
+.woni-select { flex: 0 1 auto; width: auto; min-width: 9rem; min-height: 44px; max-width: 100%; padding: 0 32px 0 12px; border: 1px solid var(--sep); border-radius: var(--radius-s); background: var(--surface); color: var(--label); font: inherit; font-size: var(--fs-sub); }
+.woni-select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.woni-judgment-content { display: flex; flex-direction: column; gap: 12px; }
+.woni-principle-label { color: var(--accent-strong); font-size: var(--fs-cap); font-weight: 600; }
+.woni-principle-text, .woni-judgment-text-title { margin: 0; font-size: var(--fs-head); font-weight: 600; line-height: 1.45; }
+.woni-principle-reason { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.woni-principle-replay { padding-top: 6px; border-top: 1px solid var(--sep); font-size: var(--fs-sub); }
+.woni-judgment-count { margin: 0; font-size: var(--fs-sub); font-weight: 600; font-variant-numeric: tabular-nums; }
+.woni-judgment-bar { height: 4px; overflow: hidden; border-radius: 2px; background: var(--fill); }
+.woni-judgment-bar > span { display: block; height: 100%; background: var(--accent); transform-origin: left; transition: transform var(--dur) var(--ease-out); }
+.woni-judgment-quote { color: var(--label-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.woni-judgment-card > .quiet { align-self: flex-start; min-height: 44px; }
+.woni-judgment-evidence { display: flex; flex-direction: column; gap: 6px; padding-top: 8px; border-top: 1px solid var(--sep); }
+.woni-judgment-error { background: color-mix(in srgb, var(--red) 10%, transparent); }
+.woni-judgment-text { width: 100%; min-height: 88px; padding: 10px 12px; border: 1px solid var(--sep); border-radius: var(--radius-s); background: var(--surface); color: var(--label); font: inherit; resize: vertical; }
+.woni-judgment-text:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+a.woni-source-link { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; text-decoration: none; }
+@media (prefers-reduced-motion: reduce) { .woni-judgment-bar > span { transition: none; } }
 .woni-note-list { display: flex; flex-direction: column; gap: 8px; }
 .woni-note-list > .quiet { align-self: flex-start; }
 .woni-note-card { display: flex; flex-direction: column; gap: 4px; width: 100%; padding: 14px 16px; border: 0; border-radius: var(--radius); background: var(--fill-soft); color: var(--label); text-align: left; overflow-wrap: anywhere; }

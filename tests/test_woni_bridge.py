@@ -626,6 +626,197 @@ class WoniBlocksBridgeTest(unittest.TestCase):
             self.assertNotIn('block', bridge.call(data, operation='action'))  # 스키마를 통과하지 못한 블록은 보드가 뺀다
         self.assertIn("REMOTE_OPERATION = 'action'", run.call_args.kwargs['input'].decode())
 
+    # ── 개발 진행·판단 확인함(라이언원 1.60.54 WoniProgress.kt·JudgmentScreen.kt와 같은 원이 서버 원본). 값은 모두 합성이다.
+    PROGRESS = {'progress': {
+        'at': 1796800000.5, 'counts': {'decision': 1, 'working': 1, 'stalled': 1, 'done': 3, 'failed': 0, 'extra': 9},
+        'recent': {'done': 3, 'findings': 1, 'cancelled': 0, 'failed': 0},
+        'decisions': [{'id': 'task-a', 'title': '합성 결정', 'reason': '고를 것', 'since': 1796790000.0, 'secret': 'x'}],
+        'working': [{'id': 'task-b', 'title': '합성 작업', 'reason': '', 'last_progress_at': 1796799000.0, 'deadline': '오늘',
+                     'eta': {'label': '보통 작업', 'samples': 20, 'median_minutes': 30, 'p25_minutes': 15, 'p75_minutes': 50,
+                             'started_at': 1796799000.0, 'at': 1796800800.0}},
+                    {'id': 'task-c', 'title': '표본 없음', 'eta': {'label': '작은 작업', 'samples': 2}}, {'id': '../bad', 'title': 'x'}],
+        'stalled': [{'id': 'task-d', 'title': '합성 멈춤', 'reason': '확인 중', 'last_progress_at': 1796700000.0}],
+        'typical': {'small': {}}, 'stall_after_seconds': 10800}}
+    CARD = {'id': 'a' * 32, 'text': '합성 판단', 'company': '합성회사', 'day': '2026-12-09', 'oldestDay': '2026-12-01', 'size': 2,
+            'memberIds': ['a' * 32, 'b' * 32], 'evidence': {'source': 'summary', 'sourceId': 'note-1', 'evidenceId': 'e' * 32, 'revision': 'r',
+                                                           'at': 1796700000.0, 'quote': '합성 근거', 'sourceUrl': 'http://not-https'}}
+    PROPOSAL = {'id': '7d8b2607-edff-4da3-a687-716889b7516d', 'text': '합성 원칙', 'reason': '합성 이유', 'misses': 2, 'at': 1796700000.0,
+                'replay': {'n': 6, 'before': 3, 'after': 5}, 'smallSample': True}
+    QUEUE = {'day': '2026-12-09', 'total': 4, 'cards': [CARD], 'pastTotal': 9, 'companies': ['합성회사', '개인', 'bad\n'],
+             'recent': {'total': 4, 'companyCounts': {'합성회사': 3, '개인': 1, '': 5}, 'newYesterday': 1},
+             'principleProposals': [PROPOSAL, {**PROPOSAL, 'id': 'not-a-uuid'}, {**PROPOSAL, 'replay': {'n': 0, 'before': 0, 'after': 0}}]}
+
+    def test_progress_passes_only_known_fields_and_rows(self):
+        result, urlopen = self.call('progress', self.PROGRESS)
+        self.assertEqual(urlopen.call_args.args[0].full_url, 'http://127.0.0.1:18772/v1/progress')
+        self.assertIsNone(urlopen.call_args.args[0].data)
+        view = result['progress']
+        self.assertEqual(view['counts'], {'decision': 1, 'working': 1, 'stalled': 1, 'done': 3, 'failed': 0})
+        self.assertEqual(view['decisions'], [{'id': 'task-a', 'title': '합성 결정', 'reason': '고를 것', 'since': 1796790000.0}])
+        self.assertEqual([row['id'] for row in view['working']], ['task-b', 'task-c'])
+        self.assertEqual(view['working'][0]['eta']['at'], 1796800800.0)
+        self.assertEqual(view['working'][0]['deadline'], '오늘')
+        self.assertNotIn('eta', view['working'][1])  # 표본이 모자란 등급은 예상 끝을 내지 않는다
+        self.assertEqual(set(view), {'at', 'counts', 'recent', 'decisions', 'working', 'stalled'})
+        # 끝남·실패를 못 읽은 서버(recent None)는 None 그대로: 화면은 '–'로 보여 준다.
+        unread, _ = self.call('progress', {'progress': {'counts': {'decision': 0, 'done': None, 'failed': None}, 'recent': None}})
+        self.assertEqual((unread['progress']['counts']['done'], unread['progress']['recent']), (None, None))
+        with self.assertRaises(ValueError):
+            self.call('progress', {}, query={'x': '1'})
+        with self.assertRaises(RuntimeError):
+            self.call('progress', {'nothing': True})
+        with self.assertRaises(ValueError) as caught:
+            self.call('progress', {'error': '기디언의 최신 상태를 읽지 못했어요.'}, status=503)
+        self.assertEqual(str(caught.exception), '기디언의 최신 상태를 읽지 못했어요.')
+        with self.assertRaises(ValueError):
+            woni_bridge.local_call({'x': 1}, self.home, operation='progress')
+
+    def test_judgment_queue_read_checks_query_and_cleans_cards_and_proposals(self):
+        query = {'grouped': '1', 'bucket': 'past', 'company': '합성회사', 'days': '30', 'offset': 0, 'limit': '1'}
+        result, urlopen = self.call('judgment-queue', self.QUEUE, query=query)
+        self.assertEqual(urlopen.call_args.args[0].full_url, 'http://127.0.0.1:18772/v1/judgment-queue?grouped=1&bucket=past&'
+                         'company=%ED%95%A9%EC%84%B1%ED%9A%8C%EC%82%AC&days=30&offset=0&limit=1')
+        card = result['cards'][0]
+        self.assertEqual(card['memberIds'], ['a' * 32, 'b' * 32])
+        self.assertEqual(card['evidence'], {'source': 'summary', 'sourceId': 'note-1', 'evidenceId': 'e' * 32, 'quote': '합성 근거', 'at': 1796700000.0})
+        self.assertEqual(result['recent'], {'total': 4, 'newYesterday': 1, 'companyCounts': {'합성회사': 3, '개인': 1}})
+        self.assertEqual(result['companies'], ['합성회사', '개인'])
+        self.assertEqual(result['principleProposals'], [{**self.PROPOSAL}])
+        self.assertEqual((result['day'], result['total'], result['pastTotal']), ('2026-12-09', 4, 9))
+        # 묶음 목록이 어긋난 카드는 보여 주지 않는다(한 번 눌러 일부만 바뀌지 않게).
+        for broken in ({**self.CARD, 'size': 3}, {**self.CARD, 'memberIds': ['b' * 32, 'c' * 32]}, {**self.CARD, 'id': 'x' * 32},
+                       {**self.CARD, 'day': '12/09'}, {**self.CARD, 'memberIds': ['a' * 32, 'a' * 32]}):
+            with self.subTest(broken=broken):
+                self.assertEqual(self.call('judgment-queue', {**self.QUEUE, 'cards': [broken]})[0]['cards'], [])
+        link = self.call('judgment-queue', {**self.QUEUE, 'cards': [{**self.CARD, 'evidence': {**self.CARD['evidence'], 'source': 'slack',
+                                                                                                    'sourceUrl': 'https://example.invalid/x'}}]})[0]
+        self.assertEqual(link['cards'][0]['evidence']['sourceUrl'], 'https://example.invalid/x')
+        for bad in ({'bucket': 'all'}, {'days': '-1'}, {'days': '3651'}, {'limit': '31'}, {'limit': '1.5'}, {'offset': '9' * 8},
+                    {'grouped': 'yes'}, {'company': 'a\nb'}, {'company': 'x' * 41}, {'q': 'a'}, {'days': True}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.call('judgment-queue', {}, query=bad)
+        self.assertEqual(self.call('judgment-queue', {}, query={'grouped': '1', 'limit': 0, 'company': ''})[0]['cards'], [])
+
+    def test_judgment_writes_send_exact_bodies_and_check_the_reply(self):
+        snooze = {'day': '2026-12-09', 'id': 'a' * 32}
+        result, urlopen = self.call('judgment-queue', {'day': '2026-12-09', 'snoozed': 1, 'extra': 1}, data=snooze)
+        request = urlopen.call_args.args[0]
+        self.assertEqual((request.full_url, json.loads(request.data), request.get_header('X-woni'), request.get_header('Authorization')),
+                         ('http://127.0.0.1:18772/v1/judgment-queue', snooze, '1', 'Bearer test-credential'))
+        self.assertEqual(result, {'day': '2026-12-09', 'snoozed': 1})
+        correction = {'requestId': 'fixture-request-1', 'id': 'a' * 32, 'change': 'correct', 'text': '고친 판단\n둘째 줄'}
+        result, urlopen = self.call('learned-memory', {'item': {'id': 'c' * 32, 'replaces': 'a' * 32, 'text': '원문'}, 'vault': {'x': 1}}, data=correction)
+        self.assertEqual((urlopen.call_args.args[0].full_url, json.loads(urlopen.call_args.args[0].data)),
+                         ('http://127.0.0.1:18772/v1/learned-memory', correction))
+        self.assertEqual(result, {'id': 'a' * 32, 'saved': True})
+        decision = {'id': self.PROPOSAL['id'], 'approved': True}
+        result, urlopen = self.call('principle-proposal', {'id': self.PROPOSAL['id'], 'status': 'approved'}, data=decision)
+        self.assertEqual((urlopen.call_args.args[0].full_url, json.loads(urlopen.call_args.args[0].data)),
+                         ('http://127.0.0.1:18772/v1/principle-proposal', decision))
+        self.assertEqual(result, {'id': self.PROPOSAL['id'], 'status': 'approved'})
+        # 다른 요청의 답이거나 읽을 수 없는 답은 저장 여부를 모르는 것(RuntimeError, 화면 409)이다.
+        for operation, data, odd in (('judgment-queue', snooze, {'day': '2026-12-10', 'snoozed': 1}), ('judgment-queue', snooze, {'day': '2026-12-09', 'snoozed': True}),
+                                     ('learned-memory', correction, {'item': {'replaces': 'b' * 32}}), ('learned-memory', correction, ['x']),
+                                     ('principle-proposal', decision, {'id': 'other', 'status': 'approved'}),
+                                     ('principle-proposal', decision, {'id': self.PROPOSAL['id'], 'status': 'pending'})):
+            with self.subTest(operation=operation, odd=odd), self.assertRaises(RuntimeError):
+                self.call(operation, odd, data=data)
+        # 원이가 거절한 것(409·400 + 이유)은 ValueError(화면 400), 5xx·408·429·이유 없음은 결과 불명.
+        for operation, data in (('judgment-queue', snooze), ('learned-memory', correction), ('principle-proposal', decision)):
+            for status in (400, 409):
+                with self.subTest(operation=operation, status=status), self.assertRaises(ValueError) as caught:
+                    self.call(operation, {'error': '판단 카드가 바뀌었어요. 다시 확인해 주세요'}, data=data, status=status)
+                self.assertEqual(str(caught.exception), '판단 카드가 바뀌었어요. 다시 확인해 주세요')
+            for status, body in ((503, {'error': '처리 결과를 확인하지 못했어요'}), (408, {'error': '지연'}), (429, {'error': '많음'}), (409, {})):
+                with self.subTest(operation=operation, status=status), self.assertRaises(RuntimeError):
+                    self.call(operation, body, data=data, status=status)
+        # 원칙 결정과 교정은 읽기로 부를 수 없다.
+        for operation in ('learned-memory', 'principle-proposal'):
+            with self.subTest(operation=operation), self.assertRaises(ValueError):
+                woni_bridge.local_call(None, self.home, operation=operation)
+
+    def test_judgment_write_validators_take_only_the_woni_fields(self):
+        snooze = {'day': '2026-12-09', 'id': 'a' * 32}
+        for bad in ({**snooze, 'extra': 1}, {'id': 'a' * 32}, {**snooze, 'day': '2026-12-9'}, {**snooze, 'id': 'A' * 32}, [snooze]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                woni_bridge.validate_snooze(bad)
+        correction = {'requestId': 'fixture-request-1', 'id': 'a' * 32, 'change': 'confirm', 'text': ''}
+        self.assertEqual(woni_bridge.validate_correction(correction), correction)
+        self.assertEqual(woni_bridge.validate_correction({**correction, 'change': 'withdraw'})['change'], 'withdraw')
+        for bad in ({**correction, 'change': 'correct'}, {**correction, 'change': 'correct', 'text': '   '}, {**correction, 'change': 'delete'},
+                    {**correction, 'text': 'x' * 401}, {**correction, 'text': 'a\tb'}, {**correction, 'requestId': 'short'},
+                    {**correction, 'id': '../x'}, {**correction, 'extra': 1}, {k: v for k, v in correction.items() if k != 'text'}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                woni_bridge.validate_correction(bad)
+        decision = {'id': self.PROPOSAL['id'], 'approved': False}
+        self.assertEqual(woni_bridge.validate_principle(decision), decision)
+        for bad in ({**decision, 'approved': 1}, {**decision, 'approved': 'true'}, {**decision, 'id': 'x'}, {**decision, 'extra': True},
+                    {'approved': True}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                woni_bridge.validate_principle(bad)
+        # 보드의 WoniBridge.call도 원격으로 보내기 전에 같은 검사를 한다.
+        config = self.home / 'woni.json'
+        config.write_text(json.dumps({'host': 'worker'})); config.chmod(0o600)
+        bridge = woni_bridge.WoniBridge([{'name': 'worker'}], config, self.home)
+        with patch.object(woni_bridge.subprocess, 'run', side_effect=AssertionError('sent')):
+            with self.assertRaises(ValueError):
+                bridge.call({**decision, 'approved': 'yes'}, operation='principle-proposal')
+
+    def test_remote_judgment_writes_keep_refusals_apart_from_unknown_outcomes(self):
+        config = self.home / 'woni.json'
+        config.write_text(json.dumps({'host': 'worker'})); config.chmod(0o600)
+        bridge = woni_bridge.WoniBridge([{'name': 'worker'}], config, self.home)
+        decision = {'id': self.PROPOSAL['id'], 'approved': True}
+        replies = [{'failed': True, 'error': '이미 결정한 수정안이에요'}, {'failed': True, 'error': woni_bridge.CONNECT_ERROR, 'unknown': True},
+                   {'id': self.PROPOSAL['id'], 'status': 'approved'}]
+        outputs = [SimpleNamespace(returncode=0, stdout=json.dumps(value).encode()) for value in replies]
+        with patch('server.collector_command', return_value=['ssh', 'x']), patch.object(woni_bridge.subprocess, 'run', side_effect=outputs) as run:
+            with self.assertRaises(ValueError):
+                bridge.call(decision, operation='principle-proposal')
+            with self.assertRaises(RuntimeError):
+                bridge.call(decision, operation='principle-proposal')
+            self.assertEqual(bridge.call(decision, operation='principle-proposal'), {'id': self.PROPOSAL['id'], 'status': 'approved'})
+        self.assertIn("REMOTE_OPERATION = 'principle-proposal'", run.call_args.kwargs['input'].decode())
+
+    def test_remote_program_runs_progress_and_judgment_checks(self):
+        # 원격 기기에서처럼 이 파일 + 요청을 따로 실행한다(합성 서버, 실제 원이 서버는 부르지 않는다).
+        answers = {}
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def reply(self):
+                answers['path'] = self.path
+                status, value = answers['next']
+                data = json.dumps(value).encode()
+                self.send_response(status); self.send_header('Content-Length', str(len(data))); self.end_headers(); self.wfile.write(data)
+            def do_GET(self):
+                answers['body'] = None; self.reply()
+            def do_POST(self):
+                answers['body'] = json.loads(self.rfile.read(int(self.headers['Content-Length']))); self.reply()
+            def log_message(self, *args):
+                pass
+        httpd = http.server.HTTPServer(('127.0.0.1', 0), Handler)
+        worker = threading.Thread(target=httpd.serve_forever, daemon=True); worker.start()
+        source = Path(woni_bridge.__file__).read_text().replace('http://127.0.0.1:18772/v1/', 'http://127.0.0.1:%d/v1/' % httpd.server_port)
+        def remote(operation, query, data=None, status=200, value=None):
+            answers['next'] = (status, value or {})
+            program = ("REMOTE_REQUEST = " + ascii(data) + "\nREMOTE_OPERATION = " + ascii(operation) + "\nREMOTE_QUERY = " + ascii(query) + "\n" + source)
+            done = woni_bridge.subprocess.run([sys.executable, '-I', '-c', program], capture_output=True, timeout=20, env={'HOME': str(self.home)})
+            return json.loads(done.stdout)
+        try:
+            self.assertEqual(remote('progress', None, value=self.PROGRESS)['progress']['counts']['decision'], 1)
+            self.assertEqual(answers['path'], '/v1/progress')
+            page = remote('judgment-queue', {'grouped': '1', 'limit': '1'}, value=self.QUEUE)
+            self.assertEqual((page['cards'][0]['id'], answers['path']), ('a' * 32, '/v1/judgment-queue?grouped=1&limit=1'))
+            self.assertEqual(remote('judgment-queue', {'days': 'x'}), {'failed': True, 'error': '판단 목록의 기간과 페이지를 확인해 주세요.'})
+            correction = {'requestId': 'fixture-request-1', 'id': 'a' * 32, 'change': 'withdraw', 'text': ''}
+            self.assertEqual(remote('learned-memory', None, correction, value={'item': {'replaces': 'a' * 32}}), {'id': 'a' * 32, 'saved': True})
+            self.assertEqual(answers['body'], correction)
+            refused = remote('judgment-queue', None, {'day': '2026-12-09', 'id': 'a' * 32}, 409, {'error': '날짜가 바뀌었어요'})
+            self.assertEqual(refused, {'failed': True, 'error': '날짜가 바뀌었어요'})
+            unknown = remote('principle-proposal', None, {'id': self.PROPOSAL['id'], 'approved': False}, 503, {'error': '처리 결과를 확인하지 못했어요'})
+            self.assertEqual((unknown['failed'], unknown['unknown']), (True, True))
+        finally:
+            httpd.shutdown(); worker.join(); httpd.server_close()
+
 
 if __name__ == '__main__':
     unittest.main()
