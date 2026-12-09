@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 import chat
 from prompt_receipts import PromptReceiptError
@@ -22,9 +22,88 @@ NEXT_MENU = '다음 가짜 질문\n\n어떤 결과를 볼까요?\n\n❯ 1. 요�
 RID = 'fixture-prompt-integration-001'
 ASK_CAPTURE = json.loads((Path(__file__).parent / 'fixtures' / 'claude-ask-text.json').read_text(encoding='utf-8'))
 
+# Question rows from a 76-column Windows Claude Code 2.1.332 capture.
+WINDOWS_ASK_TEXT = '테스트 답 abc'
+WINDOWS_ASK_EMPTY = '\x1b[2mType something.\x1b[0m'
+WINDOWS_ASK_LONG_FIRST = '사과와 배를 한 바구니에 담고 귤은 다른 바구니에 담아 주세요 그리고 포도도'
+WINDOWS_ASK_LONG_LAST = '포함해서 과일을 나눠 주세요 그리고 작은 접시를 준비합니다'
+WINDOWS_ASK_FOCUSED_ROW = '\x1b[38;2;177;185;249m>\x1b[39m \x1b[38;2;153;153;153m3.\x1b[39m '
+WINDOWS_ASK = """\
+[ ] 시험
+
+시험 질문
+
+{first}
+     사과를 선택합니다.
+  2. 배
+     배를 선택합니다.
+{field}
+────────────────────────────────────────────────────────────────────────────
+  4. Chat about this
+
+Enter to select · ↑/↓ to navigate · {footer}
+───────────────────────────────── AskUserQuestion 도구로 질문 하나만 해 줘 ─
+"""
+WINDOWS_ASK_BEFORE = WINDOWS_ASK.format(
+    first='> 1. 사과',
+    field='  \x1b[38;2;153;153;153m3.\x1b[39m \x1b[38;2;153;153;153mType\x1b[39m '
+          '\x1b[38;2;153;153;153msomething.\x1b[39m',
+    footer='Esc to cancel',
+)
+WINDOWS_ASK_FOCUSED = WINDOWS_ASK.format(
+    first='  1. 사과', field=WINDOWS_ASK_FOCUSED_ROW + WINDOWS_ASK_EMPTY,
+    footer='ctrl+g to edit in Notepad · Esc to \x1b[39m\n\x1b[38;2;153;153;153mcancel\x1b[39m',
+)
+WINDOWS_ASK_FILLED = WINDOWS_ASK_FOCUSED.replace(WINDOWS_ASK_EMPTY, WINDOWS_ASK_TEXT)
+
 
 def ask_screen(name):
     return '\n'.join(ASK_CAPTURE[name])
+
+
+class WindowsAskCaptureTest(unittest.TestCase):
+    def test_focus_and_typed_text_keep_the_same_question_fingerprint(self):
+        fingerprint = chat.parse_menu(chat.SGR.sub('', WINDOWS_ASK_BEFORE))['fingerprint']
+        for screen, expected in (
+                (WINDOWS_ASK_BEFORE, (1, False, False, False)),
+                (WINDOWS_ASK_FOCUSED, (3, True, False, False)),
+                (WINDOWS_ASK_FILLED, (3, False, True, True))):
+            with self.subTest(expected=expected):
+                menu = chat.parse_menu(screen, text=WINDOWS_ASK_TEXT)
+                self.assertEqual(menu['layout'], 'ask')
+                self.assertEqual(menu['fingerprint'], fingerprint)
+                self.assertEqual(
+                    (menu['current'], *(menu.get(key, False) for key in ('textReady', 'textMatches', 'draft'))),
+                    expected,
+                )
+                self.assertNotIn(WINDOWS_ASK_TEXT, json.dumps(menu, ensure_ascii=False))
+
+    def test_placeholder_is_recognized_only_when_dimmed_and_focused(self):
+        text = 'Type something.'
+        plain_input = WINDOWS_ASK_FOCUSED.replace(WINDOWS_ASK_EMPTY, text)
+        for screen, ready, matches in (
+                (WINDOWS_ASK_FOCUSED, True, False),
+                (WINDOWS_ASK_BEFORE, False, False),
+                (WINDOWS_ASK_FOCUSED.replace(WINDOWS_ASK_FOCUSED_ROW, '  3. '), False, False),
+                (plain_input, False, True)):
+            with self.subTest(ready=ready, matches=matches):
+                menu = chat.parse_menu(screen, text=text)
+                self.assertEqual(menu.get('textReady', False), ready)
+                self.assertEqual(menu.get('textMatches', False), matches)
+
+    def test_cursorless_readback_uses_exact_text_with_existing_wrap_rules(self):
+        wrapped = WINDOWS_ASK_FILLED.replace(
+            WINDOWS_ASK_TEXT, WINDOWS_ASK_LONG_FIRST + '\n     ' + WINDOWS_ASK_LONG_LAST)
+        for joiner in ('', ' '):
+            text = WINDOWS_ASK_LONG_FIRST + joiner + WINDOWS_ASK_LONG_LAST
+            self.assertTrue(chat.parse_menu(wrapped, text=text)['textMatches'])
+            for changed in (text[:-1], text + ' 더', text.replace('사과와', '딸기와')):
+                with self.subTest(changed=changed):
+                    self.assertNotIn('textMatches', chat.parse_menu(wrapped, text=changed))
+        text = ASK_CAPTURE['text']
+        mac_screen = ask_screen('filled-style').replace('\x1b[7m \x1b[0m', '')
+        mac_screen = mac_screen.replace(text, '\x1b[7m' + text[0] + '\x1b[0m' + text[1:])
+        self.assertNotIn('textMatches', chat.parse_menu(mac_screen, text=text))
 
 
 class FixtureTerminals:
@@ -181,6 +260,23 @@ class PromptReceiptsHttpTest(unittest.TestCase):
                 self.assertEqual(len(self.terms.pastes), pastes)
                 self.assertEqual(self.post('answer', request_id=request_id, number=3, text=text)[1]['status'], 'unconfirmed')
                 self.assertEqual(len(self.terms.pastes), pastes)
+
+    def test_windows_claude_text_pastes_between_moving_down_and_submitting(self):
+        self.fingerprint = chat.parse_menu(chat.SGR.sub('', WINDOWS_ASK_BEFORE))['fingerprint']
+        self.terms.screens = [WINDOWS_ASK_BEFORE, WINDOWS_ASK_FOCUSED, WINDOWS_ASK_FILLED, ask_screen('next')]
+        with patch.object(self.terms, 'send_keys', wraps=self.terms.send_keys) as keys, \
+                patch.object(self.terms, 'paste', wraps=self.terms.paste) as paste:
+            interaction = Mock()
+            interaction.attach_mock(keys, 'keys')
+            interaction.attach_mock(paste, 'paste')
+            code, data = self.post('answer', number=3, text=WINDOWS_ASK_TEXT)
+        self.assertEqual((code, data['status'], data['reasonCode']), (200, 'answered', 'screen_changed'))
+        self.assertEqual(data['prompt']['fingerprint'], chat.parse_menu(ask_screen('next'))['fingerprint'])
+        self.assertEqual(interaction.mock_calls, [
+            call.keys(TERMINAL_ID, ['Down', 'Down']),
+            call.paste(TERMINAL_ID, WINDOWS_ASK_TEXT, submit=False),
+            call.keys(TERMINAL_ID, ['Enter']),
+        ])
 
     def test_text_readback_matches_visual_wrapping_on_a_narrow_terminal(self):
         text = ASK_CAPTURE['wrapped-text']

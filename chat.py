@@ -368,6 +368,7 @@ ASK_REVERSE_CELL = r'\x1b\[7m(?:\x1b\[[34]9m)*'
 ASK_CURSOR_RESET = r'\x1b\[(?:0(?:;[0-9;]+)?|27)m'
 ASK_EMPTY_CURSOR = re.compile(ASK_REVERSE_CELL + 'T' + ASK_CURSOR_RESET + r'ype something\.?(?:\x1b\[[0-9;]*m)*$')
 ASK_TEXT_CURSOR = re.compile(ASK_REVERSE_CELL + ' ' + ASK_CURSOR_RESET + r'(?:\x1b\[[0-9;]*m)*$')
+ASK_DIM_PLACEHOLDER = re.compile(r'\x1b\[2mType something\.(?:\x1b\[[0-9;]*m)*$')
 
 CODEX_QUESTION = re.compile(r'^Question (\d+/\d+)(?: \(\d+ unanswered\))?(?: · auto-resolves in .+)?$')
 CODEX_QUESTION_FOOTER = re.compile(
@@ -513,13 +514,15 @@ def _same_prompt_question(before, after, number=None):
             and all(a[key] == b[key] for key in shared))
 
 
-def _ask_text_matches(rows, text):
+def _ask_text_matches(rows, text, *, cursorless=False):
     # Claude draws a reverse-video space after the last typed character. The empty
     # field instead draws its cursor over the placeholder's first character.
     cursor = ASK_TEXT_CURSOR.search(rows[-1])
-    if not cursor:
+    if not cursor and (not cursorless or any('\x1b[7m' in row for row in rows)):
         return False
-    plain = [SGR.sub('', row) for row in (*rows[:-1], rows[-1][:cursor.start()])]
+    if cursor:
+        rows = (*rows[:-1], rows[-1][:cursor.start()])
+    plain = [SGR.sub('', row) for row in rows]
     label = MENU_OPTION.match(plain[0])
     if not label:
         return False
@@ -563,7 +566,8 @@ def _ask_lines(lines, raw, styled=(), text=None):
         rule -= 1
     if rule < 0 or lines[rule] is not None:
         return lines, None
-    has_footer = ' '.join(line.strip() for line in lines[chat + 1:] if line).startswith(ASK_NAVIGATION)
+    footer = ' '.join(line.strip() for line in lines[chat + 1:] if line)
+    has_footer = footer.startswith(ASK_NAVIGATION)
     column = chat_row.start(3)
     typed = rule - 1
     while typed >= 0:
@@ -579,7 +583,13 @@ def _ask_lines(lines, raw, styled=(), text=None):
     if typed < 0 or int(row.group(3)) != int(chat_row.group(3)) - 1:
         return lines, None
     label = row.group(4).strip()
-    matches = text is not None and _ask_text_matches(styled[typed:rule], text)
+    # Windows ConPTY omits the reverse-video cursor. Its focused field uses ">"
+    # and advertises Notepad in the footer, so other layouts still require the cursor cell.
+    windows_field = (styled and row.group(2) == '>' and has_footer
+                     and ' · ctrl+g to edit in Notepad · ' in footer and SGR.search(styled[typed]))
+    dim_placeholder = bool(windows_field and ASK_DIM_PLACEHOLDER.search(styled[typed]))
+    matches = (text is not None and not dim_placeholder
+               and _ask_text_matches(styled[typed:rule], text, cursorless=bool(windows_field)))
     draft = matches or not ASK_TYPE.match(label)
     if draft and (not has_footer or (not matches and ASK_CHECK.match(label)) or
                   any(not line.strip() or _indent(line) <= column for line in raw[typed + 1:rule])):
@@ -597,8 +607,10 @@ def _ask_lines(lines, raw, styled=(), text=None):
             if match:
                 submit, cursor = True, bool(match.group(1))
                 lines[index] = ''
+    ready = (styled and not draft and (ASK_EMPTY_CURSOR.search(styled[typed])
+                                     or (dim_placeholder and typed + 1 == rule)))
     return lines, {'submit': submit, 'cursor': cursor, 'draft': draft, 'textMatches': matches,
-                   'textReady': bool(styled and not draft and ASK_EMPTY_CURSOR.search(styled[typed]))}
+                   'textReady': bool(ready)}
 
 
 def parse_menu(screen, *, text=None):
