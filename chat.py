@@ -1,5 +1,6 @@
 """Authenticated board coordinator; clients can choose identities, never host paths."""
 import base64
+from enum import Enum, auto
 import hashlib
 import json
 import os
@@ -15,7 +16,7 @@ import uuid
 
 import instance
 from attachments import MAX_ATTACHMENTS
-from terminal import ClaudePaneUnavailable, ClaudeSubmitNotStarted, launcher_claude
+from terminal import ClaudePaneUnavailable, ClaudeSubmitNotStarted, InputNotSent, launcher_claude
 
 MAX_FILE = 20 * 1024 * 1024
 REQUEST = re.compile(r'[A-Za-z0-9_-]{8,100}\Z')
@@ -153,10 +154,16 @@ class SendRejected(ValueError):
 
 
 class PromptRejected(ValueError):
-    """A menu answer was refused before any key reached the terminal."""
+    """The menu answer was not delivered. The cursor may have moved."""
     def __init__(self, reason, status=409, code='prompt_changed'):
         super().__init__(reason)
         self.status, self.code = status, code
+
+
+class _AskRowSubmission(Enum):
+    SUBMITTED = auto()
+    NOT_SENT = auto()
+    UNCONFIRMED = auto()
 
 
 def _screen_lines(screen):
@@ -1712,7 +1719,6 @@ class Chat:
             else:
                 keys = self._multi_keys(menu, numbers)
             unmarked = False
-            from terminal import InputNotSent
             try:
                 if keys:
                     self.workflow.terminals.send_keys(terminal['id'], keys)
@@ -1739,7 +1745,18 @@ class Chat:
                 if codex_text:
                     sent = self._submit_codex_text(terminal, menu, number, text, bool(keys))
                 else:
-                    sent = self._submit_ask_row(terminal, fingerprint, number, text, bool(keys))
+                    submission = self._submit_ask_row(terminal, fingerprint, number, text, bool(keys))
+                    sent = submission is _AskRowSubmission.SUBMITTED
+                    if text is not None and submission is _AskRowSubmission.NOT_SENT:
+                        try:
+                            cancelled = self.prompt_receipts.cancel_not_sent(
+                                source, request_id, fingerprint, number, terminal, **signature)
+                        except Exception:
+                            # An unconfirmed cancellation must not make the request retryable.
+                            cancelled = False
+                        if cancelled:
+                            raise PromptRejected('입력칸을 화면에서 확인하지 못해 답을 보내지 않았습니다. '
+                                                 '다시 보내거나 터미널에서 답해 주세요.', code='prompt_changed')
             after = None
             if sent:
                 time.sleep(PROMPT_SETTLE)
@@ -1786,20 +1803,30 @@ class Chat:
             else:
                 focused = parse_menu(self._capture_terminal(terminal, styled=True), text=text)
             if not focused or focused['fingerprint'] != fingerprint or focused['current'] != number:
-                return False
-            if text is not None:
-                if not focused.get('textReady'):
-                    return False
+                return _AskRowSubmission.NOT_SENT
+            if text is not None and not focused.get('textReady'):
+                return _AskRowSubmission.NOT_SENT
+        except (RuntimeError, OSError, ValueError, KeyError):
+            return _AskRowSubmission.NOT_SENT
+
+        if text is not None:
+            try:
                 self.workflow.terminals.paste(terminal['id'], text, submit=False)
+            except InputNotSent:
+                return _AskRowSubmission.NOT_SENT
+            except Exception:
+                return _AskRowSubmission.UNCONFIRMED
+        try:
+            if text is not None:
                 time.sleep(PROMPT_SETTLE)
                 filled = parse_menu(self._capture_terminal(terminal, styled=True), text=text)
                 if (not filled or filled['fingerprint'] != fingerprint or filled['current'] != number
                         or not filled.get('textMatches')):
-                    return False
+                    return _AskRowSubmission.UNCONFIRMED
             self.workflow.terminals.send_keys(terminal['id'], ['Enter'])
-            return True
+            return _AskRowSubmission.SUBMITTED
         except (RuntimeError, OSError, ValueError, KeyError):
-            return False
+            return _AskRowSubmission.UNCONFIRMED
 
     def _submit_codex_text(self, terminal, before, number, text, moved):
         """Open notes on the verified option, then paste and submit only into that editor."""

@@ -11,6 +11,7 @@ from unittest.mock import Mock, call, patch
 import chat
 from prompt_receipts import PromptReceiptError
 import server
+from terminal import InputNotSent
 
 
 HOST = {'name': 'fixture-local', 'label': 'Fixture', 'local': True}
@@ -239,6 +240,82 @@ class PromptReceiptsHttpTest(unittest.TestCase):
         for path in receipt_files:
             self.assertNotIn(text.encode(), path.read_bytes())
 
+    def test_text_can_be_retried_when_the_field_is_not_ready(self):
+        for platform, before, focused, filled, text in (
+                ('mac', *(ask_screen(name) for name in ('before', 'focused-style', 'filled-style')),
+                 ASK_CAPTURE['text']),
+                ('windows', WINDOWS_ASK_BEFORE, WINDOWS_ASK_FOCUSED, WINDOWS_ASK_FILLED, WINDOWS_ASK_TEXT)):
+            with self.subTest(platform=platform):
+                self.fingerprint = chat.parse_menu(chat.SGR.sub('', before))['fingerprint']
+                request_id = f'fixture-not-ready-{platform}'
+                self.terms.screens = [before, chat.SGR.sub('', focused)]
+                self.terms.keys.clear()
+                self.terms.pastes.clear()
+                code, data = self.post('answer', request_id=request_id, number=3, text=text)
+                self.assertEqual((code, data.get('code')), (409, 'prompt_changed'))
+                self.assertIn('답을 보내지 않았습니다.', data['error'])
+                self.assertEqual(self.terms.keys, [(TERMINAL_ID, ['Down', 'Down'])])
+                self.assertEqual(self.terms.pastes, [])
+                self.assertEqual(self.post(request_id=request_id)[1]['status'], 'not_found')
+
+                self.terms.screens = [before, focused, filled, ask_screen('next')]
+                code, retry = self.post('answer', request_id=f'{request_id}-retry', number=3, text=text)
+                self.assertEqual((code, retry['status']), (200, 'answered'))
+                self.assertEqual(self.terms.pastes, [(TERMINAL_ID, text, False)])
+                self.assertEqual(self.terms.keys[-1], (TERMINAL_ID, ['Enter']))
+
+    def test_text_failure_respects_the_paste_boundary(self):
+        text = ASK_CAPTURE['text']
+        before, focused, filled = (ask_screen(name) for name in ('before', 'focused-style', 'filled-style'))
+        self.fingerprint = chat.parse_menu(before)['fingerprint']
+        cases = (
+            ('capture', 2, RuntimeError('fixture capture failed'), True),
+            ('paste', 1, InputNotSent('fixture paste not sent'), True),
+            ('paste', 1, RuntimeError('fixture paste outcome unknown'), False),
+            ('send_keys', 2, InputNotSent('fixture Enter not sent'), False),
+            ('capture', 4, RuntimeError('fixture confirmation failed'), False),
+        )
+        for index, (method, fail_on, error, refused) in enumerate(cases):
+            with self.subTest(method=method, fail_on=fail_on, error=error):
+                request_id = f'fixture-boundary-{index}'
+                self.terms.pastes.clear()
+                self.terms.keys.clear()
+                self.terms.screens = [before, focused, filled]
+                original = getattr(self.terms, method)
+                with patch.object(self.terms, method) as action:
+                    def fail_at_stage(*args, **kwargs):
+                        if action.call_count == fail_on:
+                            raise error
+                        return original(*args, **kwargs)
+
+                    action.side_effect = fail_at_stage
+                    code, result = self.post('answer', request_id=request_id, number=3, text=text)
+                    self.assertEqual(action.call_count, fail_on)
+                expected = ((409, 'prompt_changed', 'not_found') if refused
+                            else (200, 'delivery_unconfirmed', 'unconfirmed'))
+                self.assertEqual((code, result.get('code', result.get('reasonCode')),
+                                  self.post(request_id=request_id)[1]['status']), expected)
+                if refused:
+                    self.assertEqual(self.terms.keys, [(TERMINAL_ID, ['Down', 'Down'])])
+                    self.assertEqual(self.terms.pastes, [])
+
+    def test_text_stays_unconfirmed_if_cancelling_the_reservation_fails(self):
+        before = ask_screen('before')
+        self.fingerprint = chat.parse_menu(before)['fingerprint']
+        for index, error in enumerate((None, PromptReceiptError())):
+            with self.subTest(error=error):
+                request_id = f'fixture-cancel-failure-{index}'
+                self.terms.screens = [before, ask_screen('next')]
+                with patch.object(self.httpd.chat.prompt_receipts, 'cancel_not_sent',
+                                  return_value=False, side_effect=error) as cancel:
+                    code, result = self.post('answer', request_id=request_id, number=3, text=ASK_CAPTURE['text'])
+                cancel.assert_called_once()
+                self.assertEqual((code, result['status'], result['reasonCode']),
+                                 (200, 'unconfirmed', 'delivery_unconfirmed'))
+                self.assertEqual(self.post(request_id=request_id)[1]['reasonCode'], 'delivery_unconfirmed')
+        self.assertEqual(self.terms.pastes, [])
+        self.assertEqual(self.terms.keys, [(TERMINAL_ID, ['Down', 'Down'])] * 2)
+
     def test_text_never_submits_if_the_field_or_text_is_not_verified(self):
         text = ASK_CAPTURE['text']
         self.fingerprint = chat.parse_menu(ask_screen('before'))['fingerprint']
@@ -255,9 +332,15 @@ class PromptReceiptsHttpTest(unittest.TestCase):
                 self.terms.screens = [ask_screen('before'), focused, filled]
                 request_id = f'fixture-readback-{i:04d}'
                 code, data = self.post('answer', request_id=request_id, number=3, text=text)
-                self.assertEqual((code, data['status']), (200, 'unconfirmed'))
                 self.assertEqual(self.terms.keys, [(TERMINAL_ID, ['Down', 'Down'])])
                 self.assertEqual(len(self.terms.pastes), pastes)
+                if not pastes:
+                    self.assertEqual((code, data.get('code')), (409, 'prompt_changed'))
+                    self.assertEqual(self.post(request_id=request_id)[1]['status'], 'not_found')
+                    continue
+                self.assertEqual((code, data['status'], data['reasonCode']),
+                                 (200, 'unconfirmed', 'delivery_unconfirmed'))
+                self.assertEqual(self.post(request_id=request_id)[1]['status'], 'unconfirmed')
                 self.assertEqual(self.post('answer', request_id=request_id, number=3, text=text)[1]['status'], 'unconfirmed')
                 self.assertEqual(len(self.terms.pastes), pastes)
 
