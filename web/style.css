@@ -528,6 +528,9 @@
 .woni-judgment-error { background: color-mix(in srgb, var(--red) 10%, transparent); }
 .woni-judgment-text { width: 100%; min-height: 88px; padding: 10px 12px; border: 1px solid var(--sep); border-radius: var(--radius-s); background: var(--surface); color: var(--label); font: inherit; resize: vertical; }
 .woni-judgment-text:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.woni-judgment-passage { display: flex; flex-direction: column; gap: 4px; padding: 8px 12px; border-radius: var(--radius-s); background: var(--surface); }
+.woni-judgment-passage p { margin: 0; color: var(--label-2); font-size: var(--fs-sub); }
+.woni-judgment-passage p.is-target { color: var(--label); font-weight: 600; }
 a.woni-source-link { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; text-decoration: none; }
 @media (prefers-reduced-motion: reduce) { .woni-judgment-bar > span { transition: none; } }
 .woni-note-list { display: flex; flex-direction: column; gap: 8px; }

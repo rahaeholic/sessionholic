@@ -2954,7 +2954,7 @@ test('작업 현황 맨 위 개발 진행 카드: 숫자 넷·내 결정 2건·�
     gets.push(url);
     if (url === '/api/woni/progress') return progressFixture(now);
     if (url.startsWith('/api/woni/judgment-queue')) return { day: '2026-12-09', total: 5, cards: [], recent: { total: 5, companyCounts: { 합성회사: 3, 개인: 2 }, newYesterday: 1 },
-      pastTotal: 0, companies: [], principleProposals: [{ id: '7d8b2607-edff-4da3-a687-716889b7516d', text: '합성 원칙', reason: '', misses: 1, at: now, replay: { n: 6, before: 3, after: 5 }, smallSample: false }] };
+      pastTotal: 0, companies: [], principleProposals: [{ id: '0f0f0f0f-1234-4abc-8def-0123456789ab', text: '합성 원칙', reason: '', misses: 1, at: now, replay: { n: 6, before: 3, after: 5 }, smallSample: false }] };
     if (url.includes('/activity')) return { running: [], recent: [] };
     return { chats: [] };
   };
@@ -3034,7 +3034,7 @@ test('진행 카드: 표본이 없는 작업은 예상 끝 없이, 보통보다 
 });
 
 function judgmentFixture(overrides = {}) {
-  const proposal = { id: '7d8b2607-edff-4da3-a687-716889b7516d', text: '합성 원칙', reason: '합성 이유', misses: 2, at: 1, replay: { n: 6, before: 3, after: 5 }, smallSample: true };
+  const proposal = { id: '0f0f0f0f-1234-4abc-8def-0123456789ab', text: '합성 원칙', reason: '합성 이유', misses: 2, at: 1, replay: { n: 6, before: 3, after: 5 }, smallSample: true };
   const card = { id: 'a'.repeat(32), text: '합성 판단', company: '합성회사', day: '2026-12-09', oldestDay: '2026-12-01', size: 2,
     memberIds: ['a'.repeat(32), 'b'.repeat(32)], evidence: { source: 'summary', sourceId: 'note-1', evidenceId: 'e'.repeat(32), quote: '합성 근거', at: 1 } };
   return { day: '2026-12-09', total: 3, cards: [card], recent: { total: 3, companyCounts: { 합성회사: 3 }, newYesterday: 0 }, pastTotal: 1,
@@ -3164,7 +3164,7 @@ test('원칙 수정안은 누른 결정만 보내고, 거절 이유와 결과 �
   const { nodes, box } = await openJudgment(call);
   const before = reads;
   buttonOf(box(), '원칙에 넣기').click(); await settle(); await settle();
-  assert.deepEqual(posts, [['/api/woni/principle-proposal', { id: '7d8b2607-edff-4da3-a687-716889b7516d', approved: true }]]);
+  assert.deepEqual(posts, [['/api/woni/principle-proposal', { id: '0f0f0f0f-1234-4abc-8def-0123456789ab', approved: true }]]);
   assert.equal(nodes['woni-notice'].textContent, '원칙에 넣었어요.');
   assert.ok(reads > before);
   answer = 'refuse';
@@ -3204,4 +3204,53 @@ test('판단 근거의 원문 열기: 메일·Slack은 https 링크만 새 창�
   back.click(); await settle();
   assert.equal(box().hidden, false);
   assert.equal(nodes['woni-notes'].hidden, true);
+});
+
+test('저장 결과를 모르는 판단은 목록 새로고침 뒤에도 다시 시도할 수 있고 같은 요청 ID로 보낸다', async () => {
+  const posts = [];
+  let unknown = true;
+  const call = async (url, options) => {
+    if (url.includes('availability')) return { enabled: true };
+    if (options?.method === 'POST') {
+      posts.push(JSON.parse(JSON.stringify(options.body)));
+      if (unknown) throw Object.assign(new Error('원이에 연결하지 못했어요.'), { status: 409 });
+      return { id: options.body.id, saved: true };
+    }
+    if (url.startsWith('/api/woni/judgment-queue')) return judgmentFixture();
+    if (url === '/api/woni/progress') return { progress: null };
+    if (url.includes('/activity')) return { running: [], recent: [] };
+    return { chats: [] };
+  };
+  const { box } = await openJudgment(call);
+  buttonOf(box(), '맞아요').click(); await settle(); await settle();
+  assert.deepEqual(posts.map(body => body.requestId), ['request-123456-0']);
+  buttonOf(box(), '목록 새로고침').click(); await settle(); await settle();
+  assert.equal(textOf(byClass(box(), 'woni-judgment-error')[0].children[0]), '저장 결과를 확인하지 못했어요. 같은 판단을 다시 시도할 수 있어요.');
+  unknown = false;
+  buttonOf(box(), '같은 판단 다시 시도').click(); await settle(); await settle(); await settle();
+  assert.deepEqual(posts.map(body => [body.id, body.requestId]), [['a'.repeat(32), 'request-123456-0'], ['a'.repeat(32), 'request-123456-0'], ['b'.repeat(32), 'request-123456-1']]);
+  assert.equal(byClass(box(), 'woni-judgment-error').length, 0);
+  assert.equal(buttonOf(box(), '맞아요').disabled, false);
+});
+
+test('녹취 근거는 그 구간과 앞뒤 문맥을 판단 카드 안에서 바로 보여 준다', async () => {
+  const gets = [];
+  const evidence = { source: 'transcript', sourceId: 'rec-1', evidenceId: 'seg-2', quote: '합성 발화', at: 1 };
+  const call = async (url) => {
+    if (url.includes('availability')) return { enabled: true };
+    gets.push(url);
+    if (url.startsWith('/api/woni/judgment-queue')) return judgmentFixture({ cards: [{ ...judgmentFixture().cards[0], size: 1, memberIds: ['a'.repeat(32)], evidence }] });
+    if (url.startsWith('/api/woni/transcript')) return { id: 'seg-2', text: '합성 발화', context: [
+      { id: 'seg-1', speaker: '화자 1', text: '앞 발화' }, { id: 'seg-2', speaker: '화자 2', text: '합성 발화' }, { id: 'seg-3', speaker: '화자 1', text: '뒤 발화' }] };
+    if (url === '/api/woni/progress') return { progress: null };
+    if (url.includes('/activity')) return { running: [], recent: [] };
+    return { chats: [] };
+  };
+  const { box } = await openJudgment(call);
+  buttonOf(box(), '근거 펼치기').click();
+  assert.ok(buttonOf(box(), '녹취 원문 열기'));
+  buttonOf(box(), '녹취 앞뒤 보기').click(); await settle(); await settle();
+  assert.equal(gets.at(-1), '/api/woni/transcript?id=rec-1&evidenceId=seg-2&context=1');
+  const lines = byClass(box(), 'woni-judgment-passage')[0].children;
+  assert.deepEqual(lines.map(node => [node.textContent, node.className || '']), [['화자 1 · 앞 발화', ''], ['화자 2 · 합성 발화', 'is-target'], ['화자 1 · 뒤 발화', '']]);
 });

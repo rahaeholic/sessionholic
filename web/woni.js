@@ -23,6 +23,7 @@
   let judgmentPast = false, judgmentCompany = "", judgmentDays = 0, judgmentPage = null, judgmentLoading = false, judgmentReadError = "";
   let judgmentGen = 0, judgmentCompleted = 0, judgmentProcessedFrom = 0, judgmentPending = null, judgmentSaving = false, judgmentSaveError = "";
   let judgmentExpanded = false, judgmentForm = null, principleSaving = null, principleError = "", judgmentKey = null;
+  let judgmentPassage = null;  // 녹취 근거의 앞뒤 문맥: { key, loading, error, data }
   // The open message menu stays on its message when the conversation redraws.
   let menuKey = null;
   // Ryan One 1.40.0 ("여러개를 병렬로 지시하니까 이전 대화 찾기가 어렵네"): /api/woni holds Woni's latest 60 chats
@@ -1903,6 +1904,34 @@
     if (evidence.source === "chat") return chatIdPattern.test(id) ? button(`${label} 원문 열기`, "secondary woni-wide", () => { leaveStream(); jumpTo(id); }) : null;
     return button(`${label} 원문 열기`, "secondary woni-wide", () => openNote(id, "judgment"));
   }
+  // 녹취 근거는 그 구간과 앞뒤 한 마디를 바로 보여 준다(앱 NoteSheet openEvidence, /api/woni/transcript?evidenceId&context=1).
+  function passageBox(card) {
+    const evidence = card.evidence || {};
+    if (evidence.source !== "transcript" || !evidence.sourceId || !evidence.evidenceId) return null;
+    const key = `${evidence.sourceId}:${evidence.evidenceId}`, state = judgmentPassage?.key === key ? judgmentPassage : null;
+    if (!state) return button("녹취 앞뒤 보기", "quiet", () => loadPassage(key, evidence));
+    if (state.loading) return el("p", "woni-note-hint", "녹취 구간을 불러오고 있어요…");
+    if (state.error) return el("p", "woni-note-hint is-error", state.error);
+    const list = el("div", "woni-judgment-passage");
+    const rows = Array.isArray(state.data?.context) && state.data.context.length ? state.data.context : [state.data || {}];
+    for (const row of rows) {
+      const line = el("p", row.id === evidence.evidenceId ? "is-target" : "", `${row.speaker ? `${row.speaker} · ` : ""}${row.text || ""}`);
+      list.append(line);
+    }
+    return list;
+  }
+  async function loadPassage(key, evidence) {
+    if (!api) return;
+    const current = authEpoch;
+    judgmentPassage = { key, loading: true }; renderJudgment();
+    try {
+      const data = await api(`/api/woni/transcript?${new URLSearchParams({ id: evidence.sourceId, evidenceId: evidence.evidenceId, context: "1" })}`);
+      if (current === authEpoch && judgmentPassage?.key === key) judgmentPassage = { key, data };
+    } catch (error) {
+      if (current === authEpoch && judgmentPassage?.key === key) judgmentPassage = { key, error: serverMessage(error, "녹취 구간을 불러오지 못했어요.") };
+    }
+    if (current === authEpoch) renderJudgment();
+  }
   function proposalCard(proposal, controls) {
     const box = el("section", "woni-group woni-principle");
     box.append(el("small", "woni-principle-label", `원이가 틀린 예측 ${proposal.misses}건에서 만든 원칙안`), el("p", "woni-principle-text", proposal.text));
@@ -1936,7 +1965,7 @@
     if (judgmentBox.hidden && view !== "judgment") return;
     const page = judgmentPage, card = page?.cards?.[0] || null, controls = judgmentControls();
     const key = JSON.stringify([page, judgmentLoading, judgmentReadError, judgmentSaving, judgmentSaveError, judgmentPending && [judgmentPending.card.id, judgmentPending.action],
-      judgmentExpanded, judgmentForm, principleSaving, principleError, judgmentCompleted, judgmentProcessedFrom, judgmentPast, judgmentCompany, judgmentDays]);
+      judgmentExpanded, judgmentForm, judgmentPassage, principleSaving, principleError, judgmentCompleted, judgmentProcessedFrom, judgmentPast, judgmentCompany, judgmentDays]);
     if (key === judgmentKey) return;
     judgmentKey = key;
     judgmentTabButtons.forEach((node, index) => { node.setAttribute("aria-pressed", String((index === 1) === judgmentPast)); node.disabled = !controls; });
@@ -1974,7 +2003,8 @@
       if (judgmentPending && judgmentPending.card.id !== card?.id) box.append(el("p", "woni-note-hint", judgmentPending.card.text));
       const actions = el("div", "woni-detail-actions");
       if (judgmentPending) { const pending = judgmentPending; actions.append(button("같은 판단 다시 시도", "secondary", () => submitJudgment(pending))); }
-      const reload = button("목록 새로고침", "quiet", () => { judgmentSaveError = ""; loadJudgment(); }); reload.disabled = judgmentLoading;
+      // 결과를 모르는 판단이 남아 있으면 오류와 '같은 판단 다시 시도'를 그대로 둔다(앱처럼). 그것을 풀어야 다른 버튼이 다시 열린다.
+      const reload = button("목록 새로고침", "quiet", () => { if (!judgmentPending) judgmentSaveError = ""; loadJudgment(); }); reload.disabled = judgmentLoading;
       actions.append(reload); box.append(actions); nodes.push(box);
     }
     if (!card && !judgmentLoading && !error && page) {
@@ -1995,6 +2025,7 @@
         evidence.append(el("p", "woni-note-hint", [evidenceLabels[card.evidence?.source] || "기록", card.company, card.day].filter(Boolean).join(" · ")),
           el("p", "woni-quote", quote || "표시할 근거가 없어요."));
         const source = evidenceSource(card); if (source) evidence.append(source);
+        const passage = passageBox(card); if (passage) evidence.append(passage);
         box.append(evidence);
       }
       nodes.push(box);
@@ -2020,7 +2051,7 @@
     judgmentSummary = null; proposalCount = 0; judgmentSummaryAt = 0; judgmentSummaryGen++; judgmentEntryKey = null; renderJudgmentEntry();
     judgmentPast = false; judgmentCompany = ""; judgmentDays = 0; judgmentPage = null; judgmentLoading = false; judgmentReadError = "";
     judgmentGen++; judgmentCompleted = 0; judgmentProcessedFrom = 0; judgmentPending = null; judgmentSaving = false; judgmentSaveError = "";
-    judgmentExpanded = false; judgmentForm = null; principleSaving = null; principleError = ""; judgmentKey = null;
+    judgmentExpanded = false; judgmentForm = null; principleSaving = null; principleError = ""; judgmentKey = null; judgmentPassage = null;
     judgmentText.value = ""; judgmentContent.replaceChildren();
   }
   renderJudgmentEntry();
@@ -2087,6 +2118,8 @@
     refresh(); loadStreams();
     if (view === "tasks") loadTasks();
     if (view === "notes" && !note) loadNotes();
+    if (view === "work") { loadProgress(true); loadJudgmentSummary(); }
+    if (view === "judgment") loadJudgment();
     notify("새로 불러오고 있어요.");
   }
   // The drawer of a narrow window: the window's own content is pushed right and cannot be reached until it closes.

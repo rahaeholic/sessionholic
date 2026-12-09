@@ -127,7 +127,7 @@ class WoniHTTPTest(unittest.TestCase):
     def test_judgment_writes_need_csrf_and_forward_body_with_their_own_operation(self):
         bodies = {'judgment-queue': {'day': '2026-12-09', 'id': 'a' * 32},
                   'learned-memory': {'requestId': 'fixture-request-1', 'id': 'a' * 32, 'change': 'confirm', 'text': ''},
-                  'principle-proposal': {'id': '7d8b2607-edff-4da3-a687-716889b7516d', 'approved': False}}
+                  'principle-proposal': {'id': '0f0f0f0f-1234-4abc-8def-0123456789ab', 'approved': False}}
         for operation, data in bodies.items():
             path = '/api/woni/' + operation
             with self.subTest(operation=operation):

@@ -640,7 +640,7 @@ class WoniBlocksBridgeTest(unittest.TestCase):
     CARD = {'id': 'a' * 32, 'text': '합성 판단', 'company': '합성회사', 'day': '2026-12-09', 'oldestDay': '2026-12-01', 'size': 2,
             'memberIds': ['a' * 32, 'b' * 32], 'evidence': {'source': 'summary', 'sourceId': 'note-1', 'evidenceId': 'e' * 32, 'revision': 'r',
                                                            'at': 1796700000.0, 'quote': '합성 근거', 'sourceUrl': 'http://not-https'}}
-    PROPOSAL = {'id': '7d8b2607-edff-4da3-a687-716889b7516d', 'text': '합성 원칙', 'reason': '합성 이유', 'misses': 2, 'at': 1796700000.0,
+    PROPOSAL = {'id': '0f0f0f0f-1234-4abc-8def-0123456789ab', 'text': '합성 원칙', 'reason': '합성 이유', 'misses': 2, 'at': 1796700000.0,
                 'replay': {'n': 6, 'before': 3, 'after': 5}, 'smallSample': True}
     QUEUE = {'day': '2026-12-09', 'total': 4, 'cards': [CARD], 'pastTotal': 9, 'companies': ['합성회사', '개인', 'bad\n'],
              'recent': {'total': 4, 'companyCounts': {'합성회사': 3, '개인': 1, '': 5}, 'newYesterday': 1},
