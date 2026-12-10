@@ -167,6 +167,10 @@ def policy_text(value, where, required=True):
         return None
     if not isinstance(value, str) or not value.strip() or len(value.strip()) > POLICY_MAX_TEXT:
         raise ValueError(where + ": 1~120자 문자열이 필요합니다.")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:  # a lone surrogate from a JSON escape is no text
+        raise ValueError(where + ": 1~120자 문자열이 필요합니다.") from None
     return value.strip()
 
 
@@ -178,8 +182,8 @@ def policy_source(source, where):
     if keys == {"value"}:
         return {"value": policy_text(source["value"], where + ".value")}
     places = keys & {"file", "glob", "sqlite"}
-    if len(places) != 1:
-        raise ValueError(where + ": value·file·glob·sqlite 중 하나가 필요합니다.")
+    if len(places) != 1 or "value" in keys:
+        raise ValueError(where + ": value·file·glob·sqlite 중 하나만 쓸 수 있습니다.")
     place = places.pop()
     path = source[place]
     if not isinstance(path, str) or not path.strip() or len(path) > 1024:
@@ -214,10 +218,54 @@ def policy_source(source, where):
     return result
 
 
-def validate_policy(policy, check_sources=True):
+def policy_agent(agent, where, seen, lenient, problems):
+    """One agent, checked. With lenient a wrongly written observed source becomes {"invalid": true}
+    (its reader marks that field) and its message joins problems."""
+    if not isinstance(agent, dict) or set(agent) - set(POLICY_AGENT_KEYS):
+        raise ValueError(where + ": " + "·".join(POLICY_AGENT_KEYS) + "만 쓸 수 있습니다.")
+    agent_id = agent.get("id")
+    if not isinstance(agent_id, str) or not POLICY_ID.match(agent_id) or agent_id in seen:
+        raise ValueError(where + ".id: 겹치지 않는 영문·숫자 이름(40자 이하)이 필요합니다.")
+    row = {"id": agent_id, "label": policy_text(agent.get("label"), where + ".label")}
+    if "note" in agent:
+        row["note"] = policy_text(agent["note"], where + ".note")
+    surfaces = agent.get("surfaces", [])
+    if not isinstance(surfaces, list) or len(surfaces) > POLICY_MAX_SURFACES or not all(
+            isinstance(surface, str) and POLICY_SURFACE.match(surface) for surface in surfaces):
+        raise ValueError(where + ".surfaces: 소문자 이름 16개 이하의 목록이어야 합니다.")
+    row["surfaces"] = list(dict.fromkeys(surfaces))
+    row["model"] = policy_text(agent.get("model"), where + ".model")
+    row["effort"] = policy_text(agent.get("effort"), where + ".effort", required=False)
+    if "fallback" in agent:
+        fallback = agent["fallback"]
+        if not isinstance(fallback, dict) or set(fallback) - {"model", "effort"}:
+            raise ValueError(where + ".fallback: model·effort만 쓸 수 있습니다.")
+        row["fallback"] = {"model": policy_text(fallback.get("model"), where + ".fallback.model"),
+                           "effort": policy_text(fallback.get("effort"), where + ".fallback.effort", required=False)}
+    observed = agent.get("observed", {})
+    if not isinstance(observed, dict) or set(observed) - set(POLICY_OBSERVED):
+        raise ValueError(where + ".observed: model·effort·at만 쓸 수 있습니다.")
+    row["observed"] = {}
+    for name in POLICY_OBSERVED:
+        if name not in observed:
+            continue
+        try:
+            row["observed"][name] = policy_source(observed[name], where + ".observed." + name)
+        except ValueError as exc:
+            if not lenient:
+                raise
+            problems.append(str(exc))
+            row["observed"][name] = {"invalid": True}
+    seen.add(agent_id)
+    return row
+
+
+def validate_policy(policy, lenient=False):
     """The shared model policy, checked and tidied; a ValueError names the first wrong place, never a value.
 
-    Without check_sources an observed source is left as written, for its reader to mark that one field."""
+    lenient is for reading on a machine: the file's own frame (version, keys, agents list) must hold,
+    but a wrong choice or agent is left out and a wrong observed source marked, each message kept in
+    `problems`, so one mistake never hides the rest. An editor checks strictly."""
     if not isinstance(policy, dict) or type(policy.get("version")) is not int or policy["version"] != POLICY_VERSION:
         raise ValueError("version: 1이어야 합니다.")
     if set(policy) - {"version", "choices", "agents"}:
@@ -225,48 +273,39 @@ def validate_policy(policy, check_sources=True):
     choices = policy.get("choices", {})
     if not isinstance(choices, dict) or set(choices) - {"models", "efforts"}:
         raise ValueError("choices: models·efforts만 쓸 수 있습니다.")
-    tidy = {}
+    agents = policy.get("agents")
+    if not isinstance(agents, list):
+        raise ValueError("agents: 16개 이하의 목록이어야 합니다.")
+    problems, tidy = [], {}
     for name in ("models", "efforts"):
         values = choices.get(name, [])
         if not isinstance(values, list) or len(values) > POLICY_MAX_CHOICES:
             raise ValueError("choices." + name + ": 64개 이하의 목록이어야 합니다.")
-        texts = [policy_text(value, "choices.%s[%d]" % (name, index)) for index, value in enumerate(values)]
+        texts = []
+        for index, value in enumerate(values):
+            try:
+                texts.append(policy_text(value, "choices.%s[%d]" % (name, index)))
+            except ValueError as exc:
+                if not lenient:
+                    raise
+                problems.append(str(exc))
         tidy[name] = list(dict.fromkeys(texts))
-    agents = policy.get("agents")
-    if not isinstance(agents, list) or len(agents) > POLICY_MAX_AGENTS:
-        raise ValueError("agents: 16개 이하의 목록이어야 합니다.")
+    if len(agents) > POLICY_MAX_AGENTS:
+        if not lenient:
+            raise ValueError("agents: 16개 이하의 목록이어야 합니다.")
+        problems.append("agents: 앞의 16개만 읽습니다.")
     rows, seen = [], set()
-    for index, agent in enumerate(agents):
-        where = "agents[%d]" % index
-        if not isinstance(agent, dict) or set(agent) - set(POLICY_AGENT_KEYS):
-            raise ValueError(where + ": " + "·".join(POLICY_AGENT_KEYS) + "만 쓸 수 있습니다.")
-        agent_id = agent.get("id")
-        if not isinstance(agent_id, str) or not POLICY_ID.match(agent_id) or agent_id in seen:
-            raise ValueError(where + ".id: 겹치지 않는 영문·숫자 이름(40자 이하)이 필요합니다.")
-        seen.add(agent_id)
-        row = {"id": agent_id, "label": policy_text(agent.get("label"), where + ".label")}
-        if "note" in agent:
-            row["note"] = policy_text(agent["note"], where + ".note")
-        surfaces = agent.get("surfaces", [])
-        if not isinstance(surfaces, list) or len(surfaces) > POLICY_MAX_SURFACES or not all(
-                isinstance(surface, str) and POLICY_SURFACE.match(surface) for surface in surfaces):
-            raise ValueError(where + ".surfaces: 소문자 이름 16개 이하의 목록이어야 합니다.")
-        row["surfaces"] = list(dict.fromkeys(surfaces))
-        row["model"] = policy_text(agent.get("model"), where + ".model")
-        row["effort"] = policy_text(agent.get("effort"), where + ".effort", required=False)
-        if "fallback" in agent:
-            fallback = agent["fallback"]
-            if not isinstance(fallback, dict) or set(fallback) - {"model", "effort"}:
-                raise ValueError(where + ".fallback: model·effort만 쓸 수 있습니다.")
-            row["fallback"] = {"model": policy_text(fallback.get("model"), where + ".fallback.model"),
-                               "effort": policy_text(fallback.get("effort"), where + ".fallback.effort", required=False)}
-        observed = agent.get("observed", {})
-        if not isinstance(observed, dict) or set(observed) - set(POLICY_OBSERVED):
-            raise ValueError(where + ".observed: model·effort·at만 쓸 수 있습니다.")
-        row["observed"] = {name: policy_source(observed[name], where + ".observed." + name) if check_sources
-                           else observed[name] for name in POLICY_OBSERVED if name in observed}
-        rows.append(row)
-    return {"version": POLICY_VERSION, "choices": tidy, "agents": rows}
+    for index, agent in enumerate(agents[:POLICY_MAX_AGENTS]):
+        try:
+            rows.append(policy_agent(agent, "agents[%d]" % index, seen, lenient, problems))
+        except ValueError as exc:
+            if not lenient:
+                raise
+            problems.append(str(exc))
+    result = {"version": POLICY_VERSION, "choices": tidy, "agents": rows}
+    if lenient:
+        result["problems"] = problems
+    return result
 
 
 def policy_revision(data):
@@ -283,7 +322,7 @@ def read_policy_file(path):
         return None
 
 
-def parse_policy(data, check_sources=True):
+def parse_policy(data, lenient=False):
     """The checked policy from the file's bytes; ValueError when too large, not JSON or not in form."""
     if len(data) > POLICY_MAX_BYTES:
         raise ValueError("(파일): 64KB 이하여야 합니다.")
@@ -291,14 +330,15 @@ def parse_policy(data, check_sources=True):
         policy = json.loads(data.decode("utf-8-sig"))
     except ValueError:
         raise ValueError("(파일): JSON 형식이 아닙니다.") from None
-    return validate_policy(policy, check_sources)
+    return validate_policy(policy, lenient)
 # --- end of shared model policy check ---
 
 
 MAX_VALUE = 120
 MAX_JSON_BYTES = 4 * 1024 * 1024
 SQLITE_SECONDS = 2
-MISSING, UNREADABLE, NO_VALUE, BAD_SOURCE = "파일 없음", "읽지 못함", "값 없음", "설정 오류"
+READ_SECONDS = 6  # all observed sources together: the board waits 20 s for the whole machine
+MISSING, UNREADABLE, NO_VALUE, BAD_SOURCE, TIMED_OUT = "파일 없음", "읽지 못함", "값 없음", "설정 오류", "시간 초과"
 
 
 class SourceError(Exception):
@@ -339,7 +379,7 @@ def scalar(value):
     if isinstance(value, (int, float)):
         return str(value)
     if isinstance(value, str) and value.strip():
-        return value.strip()
+        return value.strip().encode("utf-8", "replace").decode("utf-8")  # no lone surrogate goes out
     raise SourceError(NO_VALUE)
 
 
@@ -399,25 +439,44 @@ def from_regex(path, pattern, tail):
     return value, at.strip() if isinstance(at, str) and at.strip() else None
 
 
-def from_sqlite(path, query):
-    """The first column of the first row of one SELECT, on a read-only connection within a time limit."""
-    import sqlite3
+def sqlite_uri(path):
+    """A read-only URI that leaves no file behind: a WAL database with no -wal file (no writer since
+    its last close) is opened immutable, since a read-only open would create -wal and -shm there."""
     from pathlib import Path
+    uri = Path(os.path.abspath(path)).as_uri() + "?mode=ro"
+    with open(path, "rb") as handle:
+        header = handle.read(100)
+    if not header.startswith(b"SQLite format 3\x00") or header[18:20] != b"\x02\x02":
+        return uri  # a rollback-journal database: reading creates nothing
+    wal, shm = os.path.exists(path + "-wal"), os.path.exists(path + "-shm")
+    if not wal:
+        return uri + "&immutable=1"
+    if not shm:
+        raise SourceError(UNREADABLE)  # reading would have to create -shm
+    return uri
+
+
+def from_sqlite(path, query, deadline):
+    """The first column of the first row of one SELECT, on a read-only connection within a time limit
+    (its own, and what is left of all the sources' time)."""
+    import sqlite3
     statement = query.strip().rstrip(";").strip()
     if not re.match(r"(?is)select\b", statement) or ";" in statement:
         raise SourceError(BAD_SOURCE)
     if not os.path.isfile(path):
         raise SourceError(MISSING)
+    limit = min(time.monotonic() + SQLITE_SECONDS, deadline)
+    if limit <= time.monotonic():
+        raise SourceError(TIMED_OUT)
     allowed = {sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION}
-    deadline = time.monotonic() + SQLITE_SECONDS
     connection = None
     try:
-        connection = sqlite3.connect(Path(os.path.abspath(path)).as_uri() + "?mode=ro", uri=True, timeout=1)
+        connection = sqlite3.connect(sqlite_uri(path), uri=True, timeout=max(0.0, min(1.0, limit - time.monotonic())))
         connection.set_authorizer(lambda action, *_: sqlite3.SQLITE_OK if action in allowed else sqlite3.SQLITE_DENY)
-        connection.set_progress_handler(lambda: 1 if time.monotonic() > deadline else 0, 1000)
+        connection.set_progress_handler(lambda: 1 if time.monotonic() > limit else 0, 1000)
         row = connection.execute(statement).fetchone()
-    except sqlite3.Error:
-        raise SourceError(UNREADABLE) from None
+    except (sqlite3.Error, OSError):
+        raise SourceError(TIMED_OUT if time.monotonic() > limit else UNREADABLE) from None
     finally:
         if connection is not None:
             connection.close()
@@ -426,11 +485,14 @@ def from_sqlite(path, query):
     return scalar(row[0])
 
 
-def read_source(source, home):
-    """{value[, at]} for one configured field, or {error} with a short fixed message."""
+def read_source(source, home, deadline=None):
+    """{value[, at]} for one observed field, or {error} with a short fixed message."""
     try:
-        if not isinstance(source, dict):
+        if not isinstance(source, dict) or source.get("invalid"):
             raise SourceError(BAD_SOURCE)
+        if deadline is not None and time.monotonic() >= deadline and "value" not in source:
+            raise SourceError(TIMED_OUT)
+        deadline = time.monotonic() + READ_SECONDS if deadline is None else deadline
         if "value" in source:
             return {"value": scalar(source["value"])[:MAX_VALUE]}
         places = [key for key in ("sqlite", "file", "glob") if key in source]
@@ -442,7 +504,7 @@ def read_source(source, home):
         if "sqlite" in source:
             if not isinstance(source.get("query"), str):
                 raise SourceError(BAD_SOURCE)
-            value = from_sqlite(path, source["query"])
+            value = from_sqlite(path, source["query"], deadline)
         elif isinstance(source.get("json"), str) and source["json"]:
             value = from_json(path, source["json"])
         elif isinstance(source.get("regex"), str):
@@ -467,8 +529,10 @@ def agent_policy(home=None, join=os.path.join):
     """The machine's shared model policy with what each agent last used, or None without the file.
 
     The policy's own values go out with the result of each observed source it names, never the
-    sources' paths or anything else of the files read. A missing, unreadable or wrongly written
-    source marks that field only; a policy whose own form is wrong is one message naming the place.
+    sources' paths or anything else of the files read. A missing, unreadable, slow or wrongly
+    written source marks that field only, a wrong agent is left out (its message in `problems`),
+    and only a file whose own frame is wrong is one message naming the place. All the sources
+    share READ_SECONDS so the machine's reading always arrives.
     """
     home = home or os.path.expanduser("~")
     found = read_policy_file(join(home, *POLICY_FILE))
@@ -477,15 +541,17 @@ def agent_policy(home=None, join=os.path.join):
     data, modified = found
     head = {"revision": policy_revision(data), "modifiedAt": modified}
     try:
-        policy = parse_policy(data, check_sources=False)  # a broken source marks its own field
+        policy = parse_policy(data, lenient=True)  # a wrong agent or source never hides the rest
     except ValueError as exc:
         return dict(head, error=str(exc)[:200])
+    deadline = time.monotonic() + READ_SECONDS
     agents = []
     for agent in policy["agents"]:
         row = {key: value for key, value in agent.items() if key != "observed"}
-        row["observed"] = {name: read_source(source, home) for name, source in agent["observed"].items()}
+        row["observed"] = {name: read_source(source, home, deadline) for name, source in agent["observed"].items()}
         agents.append(row)
-    return dict(head, version=policy["version"], choices=policy["choices"], agents=agents)
+    return dict(head, version=policy["version"], choices=policy["choices"], agents=agents,
+                problems=[problem[:200] for problem in policy["problems"][:20]])
 
 
 def main():

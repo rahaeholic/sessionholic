@@ -25,14 +25,18 @@ def _share(part, whole):
 
 MAX_AGENTS = 16
 MAX_CHOICES = 64
-FIELD_ERRORS = ("파일 없음", "읽지 못함", "값 없음", "설정 오류")
+FIELD_ERRORS = ("파일 없음", "읽지 못함", "값 없음", "설정 오류", "시간 초과")
+AGENT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}\Z")
 OBSERVED_FIELDS = ("model", "effort", "at")
 REVISION = re.compile(r"[0-9a-f]{16}\Z")
 SURFACE = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}\Z")
 
 
 def _text(value, limit=120):
-    return value.strip()[:limit] if isinstance(value, str) and value.strip() else None
+    """Trimmed text, never with a lone surrogate (it could not be sent as UTF-8), or None."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return value.strip()[:limit].encode("utf-8", "replace").decode("utf-8")
 
 
 def _timestamp(value):
@@ -84,7 +88,8 @@ def _agent(row):
     """One agent of the policy as the page shows it, or None when it is not one."""
     if not isinstance(row, dict):
         return None
-    agent_id, label, model = _text(row.get("id"), 40), _text(row.get("label")), _text(row.get("model"))
+    agent_id = row.get("id") if isinstance(row.get("id"), str) and AGENT_ID.match(row["id"]) else None
+    label, model = _text(row.get("label")), _text(row.get("model"))
     if agent_id is None or label is None or model is None:
         return None
     fallback = row.get("fallback") if isinstance(row.get("fallback"), dict) else {}
@@ -97,9 +102,9 @@ def _agent(row):
     observed = item["observed"]["model"]
     ran = observed["value"] if observed and "value" in observed else None
     on_fallback = bool(ran and item["fallback"] and not _same(ran, model) and _same(ran, item["fallback"]["model"]))
-    # Running the fallback is the policy at work; anything else that differs is a mismatch.
+    # Any model other than the set one is a mismatch; running the set fallback is also told apart.
     item["usingFallback"] = on_fallback
-    item["mismatch"] = bool(ran and not _same(ran, model) and not on_fallback)
+    item["mismatch"] = bool(ran and not _same(ran, model))
     # A time the agent's own record gives, then the observed model's stamp (a log's time or the file's).
     at = item["observed"]["at"]
     stamp = _timestamp(at["value"]) if at and "value" in at else None
@@ -118,7 +123,7 @@ def normalize_policy(raw):
     policy = {"revision": revision if isinstance(revision, str) and REVISION.match(revision) else None,
               "modifiedAt": _count(raw.get("modifiedAt"))}
     if raw.get("error") is not None:
-        return dict(policy, error=_text(raw.get("error"), 200) or "읽지 못했습니다.", choices=None, agents=[])
+        return dict(policy, error=_text(raw.get("error"), 200) or "읽지 못했습니다.", choices=None, agents=[], problems=[])
     choices = raw.get("choices") if isinstance(raw.get("choices"), dict) else {}
     agents, seen = [], set()
     for row in (raw.get("agents") if isinstance(raw.get("agents"), list) else [])[:MAX_AGENTS]:
@@ -126,8 +131,9 @@ def normalize_policy(raw):
         if item is not None and item["id"] not in seen:
             seen.add(item["id"])
             agents.append(item)
+    problems = raw.get("problems") if isinstance(raw.get("problems"), list) else []
     return dict(policy, error=None, choices={name: _texts(choices.get(name), MAX_CHOICES) for name in ("models", "efforts")},
-                agents=agents)
+                agents=agents, problems=[text for text in (_text(p, 200) for p in problems[:20]) if text])
 
 
 def normalize(raw):

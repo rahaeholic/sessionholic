@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -329,17 +330,26 @@ class AgentPolicyTest(unittest.TestCase):
             with self.subTest(place=place, policy=str(policy)[:80]):
                 with self.assertRaises(ValueError) as caught:
                     agent_models.validate_policy(policy)
-                self.assertTrue(str(caught.exception).startswith(place), str(caught.exception))
+                message = str(caught.exception)
+                self.assertTrue(message.startswith(place), message)
                 self.path.write_text(json.dumps(policy))
                 result = hardware.agent_policy(str(self.home))
-                if ".observed.model" in place:  # the machine marks only that field, the rest still shows
-                    self.assertNotIn("error", result)
+                if place in ("version", "agents"):  # the file's own frame: one message for the file
+                    self.assertEqual((result["error"], result["revision"]), (message, hashlib.sha256(
+                        self.path.read_bytes()).hexdigest()[:16]))
+                    self.assertNotIn("agents", result)
+                    continue
+                # On the machine a wrong agent is left out and a wrong source marked, each named in problems.
+                self.assertNotIn("error", result)
+                if ".observed.model" in place:
                     self.assertEqual(result["agents"][0]["model"], "m")
                     self.assertEqual(result["agents"][0]["observed"]["model"], {"error": "설정 오류"})
-                    continue
-                self.assertEqual((result["error"], result["revision"]), (str(caught.exception), hashlib.sha256(
-                    self.path.read_bytes()).hexdigest()[:16]))
-                self.assertNotIn("agents", result)
+                    self.assertEqual(result["problems"], [message])
+                elif place == "agents:":
+                    self.assertEqual((len(result["agents"]), result["problems"]), (16, ["agents: 앞의 16개만 읽습니다."]))
+                else:
+                    self.assertEqual(result["problems"], [message])
+                    self.assertEqual(len(result["agents"]), 1 if place == "agents[1].id" else 0)
         mixed = {"version": 1, "agents": [
             {"id": "good", "label": "정상", "model": "m1", "observed": {"model": {"value": "m1"}}},
             {"id": "typo", "label": "오타", "model": "m2", "observed": {"model": {"file": "~/x", "regex": "(unclosed"},
@@ -356,7 +366,35 @@ class AgentPolicyTest(unittest.TestCase):
                 agent_models.load(str(self.home))
         secret = {"version": 1, "agents": [dict(agent, label="token-abc " * 20)]}
         self.path.write_text(json.dumps(secret))
-        self.assertNotIn("token-abc", hardware.agent_policy(str(self.home))["error"], "a message never repeats a value")
+        self.assertNotIn("token-abc", json.dumps(hardware.agent_policy(str(self.home))), "a message never repeats a value")
+
+    def test_one_wrong_agent_or_source_never_hides_the_rest(self):
+        good = {"id": "good", "label": "정상", "model": "m1", "observed": {"model": {"value": "m1"}}}
+        rows = [good,
+                {"id": "nolabel", "model": "m2"},
+                {"id": "bad id", "label": "공백", "model": "m3"},
+                {"id": "mixed", "label": "섞임", "model": "m4",
+                 "observed": {"model": {"value": "fixture-model", "file": "~/x.json", "json": "m"}, "effort": {"value": 12},
+                              "at": {"value": "1765000000"}}},
+                dict(good, label="같은 id")]
+        for order in (rows, list(reversed(rows))):
+            with self.subTest(first=order[0].get("id")):
+                self.path.write_text(json.dumps({"version": 1, "agents": order}))
+                result = hardware.agent_policy(str(self.home))
+                self.assertNotIn("error", result)
+                by_id = {a["id"]: a for a in result["agents"]}
+                self.assertEqual(sorted(by_id), ["good", "mixed"])
+                self.assertEqual(by_id["good"]["observed"]["model"], {"value": "m1"})
+                self.assertEqual(by_id["mixed"]["observed"], {"model": {"error": "설정 오류"}, "effort": {"error": "설정 오류"},
+                                                              "at": {"value": "1765000000"}},
+                                 "a source the shared check refuses is never read as a value")
+                self.assertEqual(len(result["problems"]), 5)
+                self.assertTrue(all(p.startswith("agents[") for p in result["problems"]), result["problems"])
+                with self.assertRaises(ValueError):
+                    agent_models.validate_policy({"version": 1, "agents": order})
+                shown = hardware_monitor.normalize(reading(1, 2, agentPolicy=result))["agentPolicy"]
+                self.assertEqual([a["id"] for a in shown["agents"]], [a["id"] for a in result["agents"]])
+                self.assertEqual(shown["problems"], result["problems"])
 
     def test_the_two_copies_of_the_check_are_the_same(self):
         def block(module):
@@ -397,11 +435,102 @@ class AgentPolicyTest(unittest.TestCase):
         self.assertEqual(self.observed(source("SELECT count(*) FROM t a, t b, t c"))["value"], "1000000")
         self.assertIn("error", self.observed(source("SELECT v FROM t WHERE 0 UNION SELECT load_extension('x')")))
         with mock.patch.object(hardware, "SQLITE_SECONDS", -1):
-            self.assertEqual(self.observed(source("SELECT count(*) FROM t a, t b, t c")), {"error": "읽지 못함"},
+            self.assertEqual(self.observed(source("SELECT count(*) FROM t a, t b, t c")), {"error": "시간 초과"},
                              "past the time limit")
         connection = sqlite3.connect(str(path))
         self.assertEqual(connection.execute("SELECT count(*) FROM t").fetchone(), (100,))
         connection.close()
+
+    def test_all_sources_share_one_time_budget(self):
+        import sqlite3
+        path = self.home / "slow.db"
+        connection = sqlite3.connect(str(path))
+        connection.execute("CREATE TABLE t (v)")
+        connection.executemany("INSERT INTO t VALUES (?)", [(n,) for n in range(200)])
+        connection.commit()
+        connection.close()
+        slow = {"sqlite": "~/slow.db", "query": "SELECT count(*) FROM t a, t b, t c, t d"}
+        agents = [{"id": "a%d" % n, "label": "A", "model": "m", "observed": {"model": slow, "effort": {"value": "high"}}}
+                  for n in range(11)]
+        self.path.write_text(json.dumps({"version": 1, "agents": agents}))
+        with mock.patch.object(hardware, "READ_SECONDS", 1.0), mock.patch.object(hardware, "SQLITE_SECONDS", 0.6):
+            started = time.monotonic()
+            result = hardware.agent_policy(str(self.home))
+            elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 1.6, "eleven slow sources together stay within the budget")
+        self.assertEqual({a["observed"]["model"]["error"] for a in result["agents"]}, {"시간 초과"})
+        self.assertEqual({a["observed"]["effort"]["value"] for a in result["agents"]}, {"high"}, "a fixed value needs no time")
+        # The real board call: the machine's whole reading still arrives within its 20 seconds.
+        host = {"name": "local", "label": "로컬", "local": True}
+        with mock.patch.dict(os.environ, {"HOME": str(self.home)}):
+            started = time.monotonic()
+            reading_ = server.run_hardware(host)
+            elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 15)
+        self.assertIn("cpu", reading_)
+        self.assertEqual(len(reading_["agentPolicy"]["agents"]), 11)
+
+    def test_sqlite_leaves_no_file_behind(self):
+        import shutil
+        import sqlite3
+        folder = self.home / "state"
+        folder.mkdir()
+        path = folder / "wal.db"
+        writer = sqlite3.connect(str(path))
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("CREATE TABLE runs (model TEXT)")
+        writer.execute("INSERT INTO runs VALUES ('first')")
+        writer.commit()
+        writer.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        writer.close()
+        for leftover in ("wal.db-wal", "wal.db-shm"):  # some SQLite builds keep them after the last close
+            if (folder / leftover).exists():
+                (folder / leftover).unlink()
+        self.assertEqual(sorted(os.listdir(folder)), ["wal.db"])
+        source = {"sqlite": str(path), "query": "SELECT model FROM runs"}
+        self.assertEqual(self.observed(source)["value"], "first")
+        self.assertEqual(sorted(os.listdir(folder)), ["wal.db"], "no -wal or -shm made by reading")
+        writer = sqlite3.connect(str(path))
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        writer.execute("UPDATE runs SET model = 'second'")
+        writer.commit()
+        files = sorted(os.listdir(folder))
+        self.assertEqual(files, ["wal.db", "wal.db-shm", "wal.db-wal"])
+        self.assertEqual(self.observed(source)["value"], "second", "a running writer's committed row is seen")
+        self.assertEqual(sorted(os.listdir(folder)), files)
+        copy = self.home / "copy"
+        copy.mkdir()
+        shutil.copy(str(path), str(copy / "wal.db"))
+        shutil.copy(str(path) + "-wal", str(copy / "wal.db-wal"))
+        writer.close()
+        self.assertEqual(self.observed({"sqlite": str(copy / "wal.db"), "query": "SELECT model FROM runs"}),
+                         {"error": "읽지 못함"}, "reading would have to make -shm")
+        self.assertEqual(sorted(os.listdir(copy)), ["wal.db", "wal.db-wal"])
+        plain = folder / "plain.db"
+        connection = sqlite3.connect(str(plain))
+        connection.execute("CREATE TABLE t (v)")
+        connection.execute("INSERT INTO t VALUES ('x')")
+        connection.commit()
+        connection.close()
+        before = sorted(os.listdir(folder))
+        self.assertEqual(self.observed({"sqlite": str(plain), "query": "SELECT v FROM t"})["value"], "x")
+        self.assertEqual(sorted(os.listdir(folder)), before)
+
+    def test_text_that_is_not_utf8_never_reaches_the_page(self):
+        (self.home / "odd.json").write_text('{"m": "model-\\ud800x"}')
+        value = self.observed({"file": "~/odd.json", "json": "m"})["value"]
+        value.encode("utf-8")
+        self.assertEqual(value, "model-?x")
+        self.path.write_text('{"version": 1, "agents": [{"id": "a", "label": "\\udc80", "model": "m"},'
+                             ' {"id": "b", "label": "B", "model": "m"}]}')
+        result = hardware.agent_policy(str(self.home))
+        self.assertEqual([a["id"] for a in result["agents"]], ["b"])
+        self.assertEqual(result["problems"], ["agents[0].label: 1~120자 문자열이 필요합니다."])
+        raw = {"revision": "0123456789abcdef", "agents": [{"id": "a", "label": "\udc80x", "model": "m\ud800",
+                                                           "observed": {"model": {"value": "\ud800"}}}],
+               "problems": ["\ud800"]}
+        shown = hardware_monitor.normalize(reading(1, 2, agentPolicy=raw))
+        json.dumps(shown, ensure_ascii=False).encode("utf-8")
 
     def test_a_failure_outside_the_policy_keeps_the_hardware_reading(self):
         with mock.patch.object(hardware, "macos", return_value=reading(1, 2)), \
@@ -427,13 +556,15 @@ class AgentPolicyTest(unittest.TestCase):
                    agent("odd", "m", {"value": "m", "at": 10 ** 400}, at={"value": "0001-01-01T00:00:00"}),
                    agent("same", "dup", {"value": "dup"}),
                    {"id": "", "label": "x", "model": "m"}, {"id": "nomodel", "label": "x"}, "row",
-                   {"id": "x" * 80, "label": "long", "model": "m", "surfaces": ["web", "Bad", 3, "web"], "observed": "bad"}]}
+                   {"id": "x" * 80, "label": "long", "model": "m"}, {"id": "bad id", "label": "space", "model": "m"},
+                   {"id": "surf", "label": "S", "model": "m", "surfaces": ["web", "Bad", 3, "web"], "observed": "bad"}]}
         policy = hardware_monitor.normalize(reading(1, 2, agentPolicy=raw))["agentPolicy"]
         self.assertEqual((policy["revision"], policy["modifiedAt"], policy["error"]), ("0123456789abcdef", 1765000000, None))
         self.assertEqual(policy["choices"], {"models": ["a"], "efforts": []})
         by_id = {a["id"]: a for a in policy["agents"]}
-        self.assertEqual(list(by_id), ["same", "differs", "fallback", "unread", "stamped", "odd", "x" * 40])
-        self.assertEqual([by_id[k]["mismatch"] for k in by_id], [False, True, False, False, False, False, False])
+        self.assertEqual(list(by_id), ["same", "differs", "fallback", "unread", "stamped", "odd", "surf"])
+        self.assertEqual([by_id[k]["mismatch"] for k in by_id], [False, True, True, False, False, False, False],
+                         "a fallback run differs from the set model too")
         self.assertEqual([by_id[k]["usingFallback"] for k in by_id], [False, False, True, False, False, False, False])
         self.assertEqual(by_id["same"]["observedAt"], 1765000000)
         self.assertEqual(by_id["differs"]["observedAt"], 1796083200)
@@ -441,14 +572,14 @@ class AgentPolicyTest(unittest.TestCase):
         self.assertEqual(by_id["unread"]["observed"]["model"], {"error": "읽지 못함"}, "only fixed messages")
         self.assertEqual(by_id["stamped"]["observedAt"], 1765000000, "the agent's own time, in milliseconds")
         self.assertIsNone(by_id["odd"]["observedAt"], "a strange time is no time")
-        self.assertEqual(by_id["x" * 40]["surfaces"], ["web"])
-        self.assertEqual(by_id["x" * 40]["observed"], {"model": None, "effort": None, "at": None})
+        self.assertEqual(by_id["surf"]["surfaces"], ["web"])
+        self.assertEqual(by_id["surf"]["observed"], {"model": None, "effort": None, "at": None})
         for strange in ("0001-01-01T00:00:00", "0001-01-01T00:00:00+00:00", 10 ** 400, float("nan"), "어제", -5):
             with self.subTest(strange=strange):
                 self.assertIsNone(hardware_monitor._timestamp(strange))
         broken = hardware_monitor.normalize(reading(1, 2, agentPolicy={"revision": "nothex", "error": "agents[0].id: x"}))
         self.assertEqual(broken["agentPolicy"], {"revision": None, "modifiedAt": None, "error": "agents[0].id: x",
-                                                 "choices": None, "agents": []})
+                                                 "choices": None, "agents": [], "problems": []})
         self.assertEqual(broken["memory"]["total"], 16 * 2 ** 30)
         monitor = hardware_monitor.HardwareMonitor([{"name": "m", "label": "M"}], lambda host: reading(1, 2, agentPolicy=raw),
                                                    clock=lambda: 1000.0, threaded=False)
