@@ -6,6 +6,8 @@ earlier ones, and waits longer before the next try. CPU use is the share of busy
 two readings of the same machine.
 """
 import copy
+import datetime
+import re
 import threading
 import time
 
@@ -19,6 +21,119 @@ def _count(value, limit=1 << 62):
 
 def _share(part, whole):
     return round(100 * part / whole) if part is not None and whole else None
+
+
+MAX_AGENTS = 16
+MAX_CHOICES = 64
+FIELD_ERRORS = ("파일 없음", "읽지 못함", "값 없음", "설정 오류", "시간 초과")
+AGENT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}\Z")
+OBSERVED_FIELDS = ("model", "effort", "at")
+REVISION = re.compile(r"[0-9a-f]{16}\Z")
+SURFACE = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}\Z")
+
+
+def _text(value, limit=120):
+    """Trimmed text, never with a lone surrogate (it could not be sent as UTF-8), or None."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return value.strip()[:limit].encode("utf-8", "replace").decode("utf-8")
+
+
+def _timestamp(value):
+    """Epoch seconds from a file time, a number of seconds or milliseconds, or an ISO time; else None.
+    An ISO time without a zone is read in the board's local time."""
+    try:
+        if isinstance(value, str):
+            text = value.strip()
+            if re.fullmatch(r"\d{9,13}(\.\d+)?", text):
+                value = float(text)
+            else:
+                parsed = datetime.datetime.fromisoformat(text.replace("Z", "+00:00").replace(" ", "T", 1))
+                value = (parsed if parsed.tzinfo else parsed.astimezone()).timestamp()
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not value > 0:
+            return None
+        seconds = value / 1000 if value > 1e11 else value
+        return int(seconds) if seconds < 1e10 else None
+    except (ValueError, OverflowError, OSError):  # a strange time is no time, never a failed reading
+        return None
+
+
+def _field(raw):
+    """{value[, at]} or {error}; anything else is no field."""
+    if not isinstance(raw, dict):
+        return None
+    if "error" in raw:
+        return {"error": raw["error"] if raw["error"] in FIELD_ERRORS else "읽지 못함"}
+    value = _text(raw.get("value"))
+    if value is None:
+        return None
+    field = {"value": value}
+    at = raw.get("at")
+    if isinstance(at, (str, int, float)) and not isinstance(at, bool):
+        field["at"] = at.strip()[:120] if isinstance(at, str) else at
+    return field
+
+
+def _same(left, right):
+    return left.strip().lower() == right.strip().lower()
+
+
+def _texts(raw, limit, pattern=None):
+    values = raw if isinstance(raw, list) else []
+    texts = [_text(value) for value in values if pattern is None or (isinstance(value, str) and pattern.match(value))]
+    return list(dict.fromkeys(text for text in texts if text))[:limit]
+
+
+def _agent(row):
+    """One agent of the policy as the page shows it, or None when it is not one."""
+    if not isinstance(row, dict):
+        return None
+    agent_id = row.get("id") if isinstance(row.get("id"), str) and AGENT_ID.match(row["id"]) else None
+    label, model = _text(row.get("label")), _text(row.get("model"))
+    if agent_id is None or label is None or model is None:
+        return None
+    fallback = row.get("fallback") if isinstance(row.get("fallback"), dict) else {}
+    fallback = {"model": _text(fallback.get("model")), "effort": _text(fallback.get("effort"))}
+    fields = row.get("observed") if isinstance(row.get("observed"), dict) else {}
+    item = {"id": agent_id, "label": label, "note": _text(row.get("note")),
+            "surfaces": _texts(row.get("surfaces"), 16, SURFACE), "model": model, "effort": _text(row.get("effort")),
+            "fallback": fallback if fallback["model"] else None,
+            "observed": {name: _field(fields.get(name)) for name in OBSERVED_FIELDS}}
+    observed = item["observed"]["model"]
+    ran = observed["value"] if observed and "value" in observed else None
+    on_fallback = bool(ran and item["fallback"] and not _same(ran, model) and _same(ran, item["fallback"]["model"]))
+    # Any model other than the set one is a mismatch; running the set fallback is also told apart.
+    item["usingFallback"] = on_fallback
+    item["mismatch"] = bool(ran and not _same(ran, model))
+    # A time the agent's own record gives, then the observed model's stamp (a log's time or the file's).
+    at = item["observed"]["at"]
+    stamp = _timestamp(at["value"]) if at and "value" in at else None
+    if stamp is None and ran:
+        stamp = _timestamp(observed.get("at"))
+    item["observedAt"] = stamp
+    return item
+
+
+def normalize_policy(raw):
+    """The shared model policy a machine sent, checked again here: its revision and time, the
+    choices, each well-formed agent with what it last ran, or the one message of a policy not in form."""
+    if not isinstance(raw, dict):
+        return None
+    revision = raw.get("revision")
+    policy = {"revision": revision if isinstance(revision, str) and REVISION.match(revision) else None,
+              "modifiedAt": _count(raw.get("modifiedAt"))}
+    if raw.get("error") is not None:
+        return dict(policy, error=_text(raw.get("error"), 200) or "읽지 못했습니다.", choices=None, agents=[], problems=[])
+    choices = raw.get("choices") if isinstance(raw.get("choices"), dict) else {}
+    agents, seen = [], set()
+    for row in (raw.get("agents") if isinstance(raw.get("agents"), list) else [])[:MAX_AGENTS]:
+        item = _agent(row)
+        if item is not None and item["id"] not in seen:
+            seen.add(item["id"])
+            agents.append(item)
+    problems = raw.get("problems") if isinstance(raw.get("problems"), list) else []
+    return dict(policy, error=None, choices={name: _texts(choices.get(name), MAX_CHOICES) for name in ("models", "efforts")},
+                agents=agents, problems=[text for text in (_text(p, 200) for p in problems[:20]) if text])
 
 
 def normalize(raw):
@@ -42,6 +157,9 @@ def normalize(raw):
                    "power": battery.get("power") if battery.get("power") in ("ac", "battery") else None}
     else:
         battery = None
+    agents = {}
+    if "agentPolicy" in raw:  # only machines with a policy file carry the key
+        agents["agentPolicy"] = normalize_policy(raw["agentPolicy"])
     return {"system": raw["system"],
             "cpu": {"model": model[:120] if isinstance(model, str) and model.strip() else None,
                     "cores": _count(cpu.get("cores"), 4096), "load": load,
@@ -50,7 +168,7 @@ def normalize(raw):
             and used <= total else None,
             "disk": {"total": disk_total, "free": free, "percent": _share(disk_total - free, disk_total)}
             if disk_total and free is not None and free <= disk_total else None,
-            "battery": battery, "uptimeSeconds": _count(raw.get("uptimeSeconds"))}
+            "battery": battery, "uptimeSeconds": _count(raw.get("uptimeSeconds")), **agents}
 
 
 class HardwareMonitor:
