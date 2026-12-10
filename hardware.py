@@ -533,6 +533,27 @@ def agent_policy(home=None, join=os.path.join, deadline=None):
                 problems=[problem[:200] for problem in policy["problems"][:20]])
 
 
+def policy_in_time(deadline):
+    """agent_policy, all of it (the policy file's stat, open, read and parse too) on a daemon thread
+    that the hardware reading waits for only until the deadline; past it the agents part alone is
+    "시간 초과" and the machine's own numbers still go out."""
+    box = {}
+
+    def observe():
+        try:
+            box["policy"] = agent_policy(deadline=deadline)
+        except Exception:  # the hardware reading stands without the agents
+            box["policy"] = {"error": "(파일): 읽지 못했습니다."}
+    worker = threading.Thread(target=observe, daemon=True)
+    worker.start()
+    # A little past the deadline, for a source that began just before it to hand over its field.
+    worker.join(max(0.0, deadline - time.monotonic()) + 0.5)
+    if worker.is_alive():
+        UNFINISHED.append(worker)
+        return {"error": TIMED_OUT}
+    return box.get("policy")
+
+
 def main():
     del UNFINISHED[:]  # only this reading's own readers decide how it exits
     try:
@@ -540,10 +561,7 @@ def main():
     except Exception as exc:  # one line of JSON either way; the board shows its own message
         result = {"error": type(exc).__name__}
     if "error" not in result:
-        try:
-            policy = agent_policy(deadline=STARTED + OBSERVE_SECONDS)  # after the hardware, within its time
-        except Exception:  # the hardware reading stands without the agents
-            policy = {"error": "(파일): 읽지 못했습니다."}
+        policy = policy_in_time(STARTED + OBSERVE_SECONDS)
         if policy is not None:
             result["agentPolicy"] = policy
     print(json.dumps(result, ensure_ascii=True, separators=(",", ":")))

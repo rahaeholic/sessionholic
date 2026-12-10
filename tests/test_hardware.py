@@ -555,6 +555,38 @@ class AgentPolicyTest(unittest.TestCase):
         self.assertEqual(output["agentPolicy"]["agents"][0]["observed"]["model"], {"error": "시간 초과"})
         self.assertIn("cpu", output)
 
+    def test_a_slow_policy_file_never_costs_the_machine_its_reading(self):
+        # Review sample: only the policy file's os.stat, or only its open, takes 21 s (the board waits 20).
+        (self.home / "good.json").write_text(json.dumps({"model": "verified-model"}))
+        self.write([{"id": "a", "label": "A", "model": "verified-model",
+                     "observed": {"model": {"file": "~/good.json", "json": "model"}}}])
+        template = ("import builtins, os, runpy, time\nreal = %s\n"
+                    "def slow(name, *args, **kwargs):\n"
+                    "    if str(name).endswith('policy.json'):\n        time.sleep(21)\n"
+                    "    return real(name, *args, **kwargs)\n"
+                    "%s = slow\nrunpy.run_path(%r, run_name='__main__')")
+        runs = {}
+        started = time.monotonic()
+        for target in ("os.stat", "builtins.open"):
+            runs[target] = subprocess.Popen([sys.executable, "-c", template % (target, target, hardware.__file__)],
+                                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                            env=dict(os.environ, HOME=str(self.home)))
+        for target, run in runs.items():
+            with self.subTest(slow=target):
+                stdout, _ = run.communicate(timeout=30)
+                elapsed = time.monotonic() - started
+                self.assertLess(elapsed, 15, "well inside the board's 20 s")
+                self.assertEqual(run.returncode, 0)
+                raw = json.loads(stdout)
+                monitor = hardware_monitor.HardwareMonitor([{"name": "m", "label": "M"}], lambda host: raw,
+                                                           clock=lambda: 1000.0, threaded=False)
+                shown = monitor.snapshot(refresh=True)["hosts"][0]
+                self.assertEqual(shown["status"], "ready")
+                self.assertIsNotNone(shown["cpu"]["model"])
+                self.assertIsNotNone(shown["memory"])
+                self.assertEqual((shown["agentPolicy"]["error"], shown["agentPolicy"]["agents"]), ("시간 초과", []),
+                                 "only the agents part is marked")
+
     def test_text_that_is_not_utf8_never_reaches_the_page(self):
         (self.home / "odd.json").write_text('{"m": "model-\\ud800x"}')
         value = self.observed({"file": "~/odd.json", "json": "m"})["value"]
