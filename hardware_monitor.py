@@ -172,14 +172,74 @@ def normalize(raw):
 
 
 class HardwareMonitor:
-    def __init__(self, hosts, runner, interval=30, manual_interval=10, clock=time.time, threaded=True):
+    def __init__(self, hosts, runner, interval=30, manual_interval=10, clock=time.time, threaded=True, editor=None):
         self.hosts = [{"name": h["name"], "label": h.get("label") or h["name"]} for h in hosts]
         self.runner, self.interval, self.manual_interval = runner, interval, manual_interval
         self.clock, self.threaded = clock, threaded
+        self.editor = editor
         self.by_name = {h["name"]: h for h in hosts}
         self.lock = threading.Lock()
         self.state = {h["name"]: {"data": None, "fetchedAt": None, "attemptedAt": None, "failures": 0,
-                                  "refreshing": False, "error": None, "cpuPercent": None} for h in hosts}
+                                  "refreshing": False, "error": None, "cpuPercent": None,
+                                  "writing": False, "policyGeneration": 0} for h in hosts}
+
+    def edit_policy(self, request):
+        from agent_models import policy_text
+
+        if self.editor is None:
+            return 404, {"error": "이 보드에서는 에이전트 정책을 바꿀 수 없어요."}
+        host = request.get("host")
+        revision, agent_id = request.get("revision"), request.get("agentId")
+        if (set(request) != {"host", "revision", "agentId", "model", "effort"} or
+                not isinstance(host, str) or host not in self.by_name or
+                not isinstance(revision, str) or not REVISION.fullmatch(revision) or
+                not isinstance(agent_id, str) or not AGENT_ID.fullmatch(agent_id)):
+            raise ValueError("기기와 에이전트를 다시 선택해 주세요.")
+        for key in ("model", "effort"):
+            value = request[key]
+            if not isinstance(value, str) or len(value) > 120 or policy_text(value, key) != value:
+                raise ValueError("목록에서 모델과 추론을 골라 주세요.")
+        row = self.state[host]
+        with self.lock:
+            if row["writing"]:
+                return 423, {"error": "이 기기에 다른 변경을 저장하고 있어요."}
+            row["writing"] = True
+        try:
+            result = self.editor(self.by_name[host], {key: value for key, value in request.items() if key != "host"})
+            status = result.get("status")
+            if type(status) is int and status in (200, 409) and "agentPolicy" in result:
+                raw = result["agentPolicy"]
+                policy = normalize_policy(raw)
+                if (raw is not None and policy is None) or (status == 200 and
+                        (not policy or not policy["revision"] or policy["error"])):
+                    return 503, {"error": "저장 결과를 확인하지 못했어요."}
+                with self.lock:
+                    old = row.get("agentPolicy")
+                    if policy and old and (old["revision"] == policy["revision"] or
+                                           status == 200 and old["revision"] == revision):
+                        observations = {agent["id"]: agent["observed"] for agent in old["agents"]}
+                        policy["agents"] = [_agent({**agent, "observed": observations.get(agent["id"], agent["observed"])})
+                                            for agent in policy["agents"]]
+                    if policy is None:
+                        row.pop("agentPolicy", None)
+                    else:
+                        row["agentPolicy"] = policy
+                    row["policyGeneration"] += 1
+                if status == 409:
+                    return 409, {"error": "다른 곳에서 바뀌었어요.", "agentPolicy": policy}
+                return 200, {"revision": policy["revision"], "agentPolicy": policy}
+            if status == 400:
+                messages = {"choice": "목록에서 모델과 추론을 골라 주세요.",
+                            "agent": "등록된 에이전트를 찾지 못했어요."}
+                return 400, {"error": messages.get(result.get("reason"), "기기의 에이전트 정책을 확인해 주세요.")}
+            if status == 423:
+                return 423, {"error": "이 기기에 다른 변경을 저장하고 있어요."}
+            if status == 504:
+                return 504, {"error": "저장 시간이 초과됐어요. 새로고침해 주세요."}
+            return 503, {"error": "기기에 저장하지 못했어요."}
+        finally:
+            with self.lock:
+                row.update(writing=False, attemptedAt=None)
 
     def snapshot(self, refresh=False, force=False):
         now = self.clock()
@@ -187,7 +247,7 @@ class HardwareMonitor:
         with self.lock:
             for host in self.hosts:
                 row = self.state[host["name"]]
-                if row["refreshing"] or not (refresh or force):
+                if row["refreshing"] or row["writing"] or not (refresh or force):
                     continue
                 # A refresh the user asks for (a machine that just woke, say) skips the backoff.
                 spacing = self.manual_interval if force else \
@@ -203,6 +263,8 @@ class HardwareMonitor:
         return self.public()
 
     def _read(self, name):
+        with self.lock:
+            generation = self.state[name]["policyGeneration"]
         try:
             data, error = normalize(self.runner(self.by_name[name])), None
         except Exception as exc:  # any failure is that machine's status, never the board's
@@ -216,6 +278,12 @@ class HardwareMonitor:
                                 if isinstance(error, (RuntimeError, OSError)) else "기기 정보를 읽지 못했습니다.")
                 return
             previous = row["data"] or {}
+            if generation == row["policyGeneration"]:
+                if "agentPolicy" in data:
+                    row["agentPolicy"] = data["agentPolicy"]
+                else:
+                    row.pop("agentPolicy", None)
+            data.pop("agentPolicy", None)
             before = previous.get("cpu", {}).get("ticks")
             after = data["cpu"]["ticks"]
             row["cpuPercent"] = None
@@ -243,5 +311,7 @@ class HardwareMonitor:
                     cpu.pop("ticks", None)
                     cpu["percent"] = row["cpuPercent"]
                     item.update(data)
+                if "agentPolicy" in row:
+                    item["agentPolicy"] = copy.deepcopy(row["agentPolicy"])
                 hosts.append(item)
             return {"available": True, "refreshing": any(h["refreshing"] for h in hosts), "hosts": hosts}

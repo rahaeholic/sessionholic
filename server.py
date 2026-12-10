@@ -415,25 +415,38 @@ def run_collector(host, args, timeout, state_dir=None):
     return result
 
 
-def run_hardware(host, state_dir=None, timeout=20):
-    """hardware.py's JSON for one machine: run here, or sent over SSH as stdin (no session code
-    and nothing left there), on a Mac or Windows alike."""
+def run_hardware(host, state_dir=None, timeout=20, policy_edit=None):
+    """Run the same hardware helper here or over SSH, on a Mac or Windows alike."""
+    args = []
+    if policy_edit is not None:
+        # Base64 keeps the request a single literal argument in both shells, including PowerShell.
+        args = ["edit-agent-policy", base64.b64encode(json.dumps(policy_edit, ensure_ascii=False).encode()).decode("ascii")]
     if host["local"]:
-        command, stdin = [sys.executable, "-I", str(HARDWARE)], None
+        command, stdin = [sys.executable, "-I", str(HARDWARE), *args], None
     else:
-        command, stdin = collector_command(host, [], state_dir), HARDWARE.read_bytes()
+        command, stdin = collector_command(host, args, state_dir), HARDWARE.read_bytes()
     try:
         done = subprocess.run(command, input=stdin, capture_output=True, timeout=timeout)
     except subprocess.TimeoutExpired:
+        if policy_edit is not None:
+            return {"status": 504}
         raise RuntimeError("응답 시간 초과") from None
     except OSError:
+        if policy_edit is not None:
+            return {"status": 503}
         raise RuntimeError("기기 정보를 읽지 못했습니다") from None
     if done.returncode != 0:
+        if policy_edit is not None:
+            return {"status": 504 if done.returncode == 124 else 503}
         raise RuntimeError("SSH 연결 실패" if done.returncode == 255 else "기기 정보를 읽지 못했습니다")
     try:
         result = json.loads(done.stdout)
     except ValueError:
+        if policy_edit is not None:
+            return {"status": 503}
         raise ValueError("기기 정보 형식이 올바르지 않습니다.") from None
+    if policy_edit is not None:
+        return result if isinstance(result, dict) else {"status": 503}
     if not isinstance(result, dict) or result.get("error"):
         raise ValueError("기기 정보를 읽지 못했습니다.")
     return result
@@ -5230,6 +5243,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, self.server.usage.snapshot(force=True))
             if path == "/api/hardware/refresh" and getattr(self.server, "hardware", None) is not None:
                 return self.send_json(200, self.server.hardware.snapshot(force=True))
+            if path == "/api/hardware/agent-policy" and getattr(self.server, "hardware", None) is not None:
+                status, result = self.server.hardware.edit_policy(data)
+                return self.send_json(status, result)
             if path == "/api/cli-status/refresh" and getattr(self.server, "cli_monitor", None) is not None:
                 return self.send_json(200, self.server.cli_monitor.snapshot(force=True))
             if path == "/api/chat/state":
@@ -5750,7 +5766,8 @@ def main(argv=None):
         from hardware_monitor import HardwareMonitor
         hardware = HardwareMonitor(hosts, lambda host: run_hardware(host, args.state_dir),
                                    interval=config["hardware"]["intervalSeconds"],
-                                   manual_interval=config["hardware"]["manualIntervalSeconds"])
+                                   manual_interval=config["hardware"]["manualIntervalSeconds"],
+                                   editor=lambda host, edit: run_hardware(host, args.state_dir, timeout=16, policy_edit=edit))
     from cli_monitor import CliMonitor
     cli_monitor = CliMonitor(hosts, lambda host: run_cli_status(host, args.state_dir))
     httpd = make_server(args.bind, args.port, board, token, state_dir=args.state_dir,
