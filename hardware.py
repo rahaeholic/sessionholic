@@ -798,6 +798,9 @@ def policy_in_time(deadline):
     """agent_policy, all of it (the policy file's stat, open, read and parse too) on a daemon thread
     that the hardware reading waits for only until the deadline; past it the agents part alone is
     "시간 초과" and the machine's own numbers still go out."""
+    left = deadline - time.monotonic()
+    if left <= 0:
+        return {"error": TIMED_OUT}
     box = {}
 
     def observe():
@@ -807,8 +810,7 @@ def policy_in_time(deadline):
             box["policy"] = {"error": "(파일): 읽지 못했습니다."}
     worker = threading.Thread(target=observe, daemon=True)
     worker.start()
-    # A little past the deadline, for a source that began just before it to hand over its field.
-    worker.join(max(0.0, deadline - time.monotonic()) + 0.5)
+    worker.join(max(0.0, deadline - time.monotonic()))
     if worker.is_alive():
         UNFINISHED.append(worker)
         return {"error": TIMED_OUT}
