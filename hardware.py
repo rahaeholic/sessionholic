@@ -2,11 +2,12 @@
 
 The board runs it on itself, or sends it over SSH to another machine's Python (as stdin, the
 way the collector travels), and keeps nothing there. Standard library only, Python 3.9
-compatible, read-only: it starts no service and needs no privilege.
+compatible. Without arguments it only reads. The policy editor uses the same transport.
 
 CPU use is not measured here: the cumulative busy and total ticks are reported and the board
 compares two readings (no second sample or sleep on the machine).
 """
+import base64
 import hashlib
 import json
 import os
@@ -15,12 +16,14 @@ import stat
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
 SCHEMA = 1
 TIMEOUT = 5
 STARTED = time.monotonic()
+POLICY_WRITE_SECONDS = 8
 
 
 def run(argv):
@@ -311,6 +314,10 @@ def policy_revision(data):
     return hashlib.sha256(data).hexdigest()[:16]
 
 
+def policy_path(home=None, join=os.path.join):
+    return join(home or os.path.expanduser("~"), *POLICY_FILE)
+
+
 def read_policy_file(path):
     """(bytes, modified time) of the policy file, or None when there is none. A pipe or device in
     its place is refused before opening, since reading one could wait forever."""
@@ -501,6 +508,18 @@ def read_in_time(source, home, deadline):
     return box.get("result", {"error": UNREADABLE})
 
 
+def policy_view(data, modified, observe=None):
+    head = {"revision": policy_revision(data), "modifiedAt": modified}
+    try:
+        policy = parse_policy(data, lenient=True)
+    except ValueError as exc:
+        return dict(head, error=str(exc)[:200])
+    for agent in policy["agents"]:
+        agent["observed"] = {name: observe(source) for name, source in agent["observed"].items()} if observe else {}
+    policy["problems"] = [problem[:200] for problem in policy["problems"][:20]]
+    return dict(head, **policy)
+
+
 def agent_policy(home=None, join=os.path.join, deadline=None):
     """The machine's shared model policy with what each agent last used, or None without the file.
 
@@ -513,24 +532,132 @@ def agent_policy(home=None, join=os.path.join, deadline=None):
     home = home or os.path.expanduser("~")
     deadline = time.monotonic() + OBSERVE_SECONDS if deadline is None else deadline
     try:
-        found = read_policy_file(join(home, *POLICY_FILE))
+        found = read_policy_file(policy_path(home, join))
     except ValueError as exc:
         return {"error": str(exc)}
     if found is None:
         return None
-    data, modified = found
-    head = {"revision": policy_revision(data), "modifiedAt": modified}
+    return policy_view(*found, observe=lambda source: read_in_time(source, home, deadline))
+
+
+def policy_temp(path, data, mode):
+    with tempfile.NamedTemporaryFile(dir=os.path.dirname(path), prefix=".policy-", delete=False) as handle:
+        name = handle.name
+        try:
+            handle.write(data)
+            handle.flush()
+            os.chmod(name, mode)
+            os.fsync(handle.fileno())
+        except BaseException:
+            handle.close()
+            os.unlink(name)
+            raise
+    return name
+
+
+def editable_policy_file(path):
+    if not stat.S_ISREG(os.lstat(path).st_mode):
+        raise OSError("policy must be a regular file")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    with os.fdopen(os.open(path, flags), "rb") as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError("policy must be a regular file")
+        return handle.read(POLICY_MAX_BYTES + 1), int(info.st_mtime), stat.S_IMODE(info.st_mode) & 0o777
+
+
+def replace_policy(path, data, updated, mode, deadline):
+    folder, name = os.path.split(path)
+    prefix = name + ".bak-"
+    staged = backup_temp = backup = None
     try:
-        policy = parse_policy(data, lenient=True)  # a wrong agent or source never hides the rest
-    except ValueError as exc:
-        return dict(head, error=str(exc)[:200])
-    agents = []
-    for agent in policy["agents"]:
-        row = {key: value for key, value in agent.items() if key != "observed"}
-        row["observed"] = {name: read_in_time(source, home, deadline) for name, source in agent["observed"].items()}
-        agents.append(row)
-    return dict(head, version=policy["version"], choices=policy["choices"], agents=agents,
-                problems=[problem[:200] for problem in policy["problems"][:20]])
+        staged = policy_temp(path, updated, mode)
+        backup_temp = policy_temp(path, data, mode)
+        modified = int(os.stat(staged).st_mtime)
+        with os.scandir(folder) as entries:
+            backups = sorted(entry.name for entry in entries if entry.name.startswith(prefix)
+                             and re.fullmatch(r"[0-9]{19}", entry.name[len(prefix):])
+                             and entry.is_file(follow_symlinks=False))
+        result = {"status": 200, "agentPolicy": policy_view(updated, modified)}
+        # Recheck after staging too, in case an editor outside the board saved in the meantime.
+        current = editable_policy_file(path)
+        if current[0] != data:
+            return policy_conflict(current[:2])
+        if time.monotonic() >= deadline:
+            return {"status": 504}
+        last = int(backups[-1][len(prefix):]) if backups else 0
+        backup = os.path.join(folder, prefix + str(max(time.time_ns(), last + 1)))
+        os.rename(backup_temp, backup)
+        backup_temp = None
+        # A failed cleanup must leave the current policy in place.
+        for old in backups[:-4]:
+            os.unlink(os.path.join(folder, old))
+        if time.monotonic() >= deadline:
+            return {"status": 504}
+        os.replace(staged, path)
+        staged = backup = None  # from here the new policy is committed
+    finally:
+        for leftover in (staged, backup_temp, backup):
+            if leftover:
+                try:
+                    os.unlink(leftover)
+                except FileNotFoundError:
+                    pass
+    return result
+
+
+def policy_conflict(found):
+    return {"status": 409, "agentPolicy": policy_view(*found) if found is not None else None}
+
+
+def edit_policy(request, home=None, deadline=None):
+    deadline = time.monotonic() + POLICY_WRITE_SECONDS if deadline is None else deadline
+    path = policy_path(home, os.path.join)  # USERPROFILE on Windows
+    try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return {"status": 503}
+        # The OS releases this lock even if the worker times out or its SSH session dies.
+        flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        with os.fdopen(os.open(path + ".lock", flags, 0o600), "r+b") as lock:
+            if not stat.S_ISREG(os.fstat(lock.fileno()).st_mode):
+                return {"status": 503}
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                return {"status": 423}
+            data, modified, mode = editable_policy_file(path)
+            if policy_revision(data) != request["revision"]:
+                return policy_conflict((data, modified))
+            policy = parse_policy(data, lenient=True)
+            if (request["model"] not in policy["choices"]["models"] or
+                    request["effort"] not in policy["choices"]["efforts"]):
+                return {"status": 400, "reason": "choice"}
+            raw = json.loads(data.decode("utf-8-sig"))
+            agent = next((row for row in raw["agents"] if isinstance(row, dict) and row.get("id") == request["agentId"]), None)
+            if agent is None:
+                return {"status": 400, "reason": "agent"}
+            same = agent.get("model") == request["model"] and agent.get("effort") == request["effort"]
+            agent.update(model=request["model"], effort=request["effort"])
+            validate_policy(raw)
+            if same:
+                return {"status": 200, "agentPolicy": policy_view(data, modified)}
+            updated = (json.dumps(raw, ensure_ascii=False, indent=2) + "\n").encode("utf-8", "backslashreplace")
+            if len(updated) > POLICY_MAX_BYTES:
+                updated = json.dumps(raw, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "backslashreplace")
+            if len(updated) > POLICY_MAX_BYTES:
+                return {"status": 400, "reason": "policy"}
+            return replace_policy(path, data, updated, mode, deadline)
+    except FileNotFoundError:
+        return policy_conflict(None)
+    except (ValueError, RecursionError):
+        return {"status": 400, "reason": "policy"}
+    except OSError:
+        return {"status": 503}
 
 
 def policy_in_time(deadline):
@@ -568,7 +695,17 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
-    if any(reader.is_alive() for reader in UNFINISHED):
-        sys.stdout.flush()
-        os._exit(0)  # a reader blocked in the system never holds the exit
+    if len(sys.argv) == 3 and sys.argv[1] == "edit-agent-policy":
+        deadline = time.monotonic() + POLICY_WRITE_SECONDS
+        watchdog = threading.Timer(POLICY_WRITE_SECONDS, os._exit, args=(124,))
+        watchdog.start()
+        try:
+            request = json.loads(base64.b64decode(sys.argv[2]))
+            print(json.dumps(edit_policy(request, deadline=deadline), ensure_ascii=True), flush=True)
+        finally:
+            watchdog.cancel()
+    else:
+        main()
+        if any(reader.is_alive() for reader in UNFINISHED):
+            sys.stdout.flush()
+            os._exit(0)  # a reader blocked in the system never holds the exit

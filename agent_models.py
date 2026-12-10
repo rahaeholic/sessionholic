@@ -174,6 +174,10 @@ def policy_revision(data):
     return hashlib.sha256(data).hexdigest()[:16]
 
 
+def policy_path(home=None, join=os.path.join):
+    return join(home or os.path.expanduser("~"), *POLICY_FILE)
+
+
 def read_policy_file(path):
     """(bytes, modified time) of the policy file, or None when there is none. A pipe or device in
     its place is refused before opening, since reading one could wait forever."""
@@ -196,10 +200,6 @@ def parse_policy(data, lenient=False):
         raise ValueError("(파일): JSON 형식이 아닙니다.") from None
     return validate_policy(policy, lenient)
 # --- end of shared model policy check ---
-
-
-def policy_path(home=None, join=os.path.join):
-    return join(home or os.path.expanduser("~"), *POLICY_FILE)
 
 
 def load(home=None, join=os.path.join):

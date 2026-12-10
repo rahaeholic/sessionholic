@@ -938,6 +938,7 @@ function placeInPane(node, rect) {
 function closeSheet(id, returnFocus = null) {
   const dialog = $(id);
   if (!dialog?.open) return;
+  if (id === "hardware-dialog" && !state.hardwareEdit?.saving) state.hardwareEdit?.dismiss();
   dialog.close();
   if (returnFocus) $(returnFocus)?.focus?.({ preventScroll: true });
 }
@@ -1271,6 +1272,8 @@ function assertAuthEpoch(epoch) {
 function beginAuthEpoch() {
   state.usageSamples?.clear();
   state.authEpoch++;
+  state.hardwareEdit?.dismiss();
+  state.hardwareNotice = null;
   clearTimeout(state.runtimeExpiryTimer); state.runtimeExpiryTimer = null;
   state.runtimeObservations.clear(); state.runtimeClock = null;
   state.recoveryRun++;
@@ -1288,6 +1291,7 @@ function beginAuthEpoch() {
 // never is: it waits for a new press (sendChat).
 const CSRF_RETRY = new Set(["/api/chat/state", "/api/chat/prompt", "/api/chat/connect", "/api/plan", "/api/launch",
   "/api/new-session", "/api/app-server", "/api/refresh", "/api/usage/refresh", "/api/hardware/refresh", "/api/cli-status/refresh",
+  "/api/hardware/agent-policy",
   "/api/push/subscribe", "/api/push/unsubscribe", "/api/session/seen", "/api/session/tidy", "/api/session/remove",
   "/api/session/opened", "/api/chat/warm", "/api/diagnostics/dictation",
   // 홀릭이·뷰링이 앱 진입점: 접수·블록 조작은 request_id로, 중지·읽음은 그 자체로 멱등이다.
@@ -2388,7 +2392,91 @@ function hardwareObserved(field, prefix = "") {
   const value = field?.value;
   return el("span", value ? null : "usage-note", prefix + (value || field?.error || "확인 전"));
 }
-function hardwareAgent(agent) {
+function openHardwareEditor(row, trigger, host, policy, agent) {
+  if (state.hardwareEdit?.saving) return;
+  state.hardwareEdit?.dismiss();
+  const form = el("form", "hardware-agent-form");
+  const selectField = (label, choices, current) => {
+    const field = el("label", null, label);
+    const select = el("select");
+    select.required = true;
+    const placeholder = el("option", null, choices.includes(current) ? "선택해 주세요" : current || "선택해 주세요");
+    placeholder.value = "";
+    placeholder.disabled = true;
+    select.append(placeholder, ...choices.map((value) => {
+      const option = el("option", null, value);
+      option.value = value;
+      return option;
+    }));
+    select.value = choices.includes(current) ? current : "";
+    field.append(select);
+    form.append(field);
+    return select;
+  };
+  const model = selectField("모델", policy.choices.models, agent.model);
+  const effort = selectField("추론", policy.choices.efforts, agent.effort);
+  const actions = el("div", "hardware-agent-actions");
+  const message = el("p", "usage-note");
+  message.setAttribute("role", "status");
+  const edit = { saving: false, dismiss() {
+    state.hardwareEdit = null;
+    row.removeChild(form);
+    trigger.hidden = false;
+  } };
+  const cancel = button("취소", "usage-refresh", () => {
+    edit.dismiss();
+    trigger.focus();
+    renderHardware(state.hardware);
+  });
+  const save = button("저장", "usage-refresh hardware-agent-save");
+  save.type = "submit";
+  actions.append(cancel, save);
+  form.append(actions, message);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (edit.saving || !policy.choices.models.includes(model.value) || !policy.choices.efforts.includes(effort.value)) return;
+    edit.saving = true;
+    const controls = [model, effort, save, cancel];
+    for (const control of controls) control.disabled = true;
+    message.textContent = "저장 중…";
+    let notice;
+    try {
+      const result = await api("/api/hardware/agent-policy", { method: "POST",
+        body: { host, revision: policy.revision, agentId: agent.id, model: model.value, effort: effort.value } });
+      if (!result.agentPolicy?.revision) throw new Error("저장 결과를 확인하지 못했어요.");
+      await state.hardwareBusy;
+      if (state.hardwareEdit !== edit) return;
+      const data = state.hardware;
+      state.hardware = { ...data, hosts: data.hosts.map((item) =>
+        item.name === host ? { ...item, agentPolicy: result.agentPolicy } : item) };
+      notice = "다음 대화부터 적용돼요";
+    } catch (err) {
+      if (state.hardwareEdit !== edit) return;
+      if (err.status !== 409) {
+        message.textContent = err.status === 504 ? "저장 시간이 초과됐어요. 새로고침해 주세요." : "저장하지 못했어요. 다시 시도해 주세요.";
+        edit.saving = false;
+        for (const control of controls) control.disabled = false;
+        if ($("hardware-dialog")?.open) save.focus();
+        return;
+      }
+      await state.hardwareBusy;
+      if (state.hardwareEdit !== edit) return;
+      window.SessionholicWorkspace?.mutated();
+      const fresh = await loadHardware();
+      if (state.hardwareEdit !== edit) return;
+      notice = fresh ? "다른 곳에서 바뀌어 새로 불러왔어요" : "다른 곳에서 바뀌었어요. 새로고침해 주세요.";
+    }
+    edit.dismiss();
+    state.hardwareNotice = { host, text: notice };
+    if ($("hardware-dialog")?.open) trigger.focus();
+    renderHardware(state.hardware);
+  });
+  state.hardwareEdit = edit;
+  trigger.hidden = true;
+  row.append(form);
+  model.focus();
+}
+function hardwareAgent(agent, hostName, policy) {
   const row = el("div", "hardware-agent");
   const head = el("div", "usage-row-head hardware-agent-head");
   head.append(el("strong", null, agent.label));
@@ -2416,6 +2504,13 @@ function hardwareAgent(agent) {
   settings.append(el("dt", "usage-note", "설정"), configured, el("dt", "usage-note", "최근 사용"), observed);
   row.append(settings);
   if (agent.surfaces?.length) row.append(el("p", "usage-note", `사용처 ${agent.surfaces.join(" · ")}`));
+  if (agent.id && policy.revision && policy.choices?.models?.length && policy.choices?.efforts?.length) {
+    const trigger = button("바꾸기", "usage-refresh hardware-agent-edit", () => openHardwareEditor(row, trigger, hostName, policy, agent));
+    trigger.dataset.hostName = hostName;
+    trigger.dataset.agentId = agent.id;
+    trigger.setAttribute("aria-label", `${agent.label} 모델과 추론 바꾸기`);
+    head.append(trigger);
+  }
   return row;
 }
 function hardwareAgents(policy, hostName, open) {
@@ -2434,7 +2529,7 @@ function hardwareAgents(policy, hostName, open) {
   if (mismatch) summary.append(el("span", "hardware-agent-status mismatch", `다름 ${mismatch}`));
   if (fallback) summary.append(el("span", "hardware-agent-status fallback", `대체 ${fallback}`));
   if (problems.length) summary.append(el("span", "usage-note", `정책 알림 ${problems.length}`));
-  details.append(summary, ...agents.map(hardwareAgent));
+  details.append(summary, ...agents.map((agent) => hardwareAgent(agent, hostName, policy)));
   if (problems.length) {
     const list = el("ul", "usage-note hardware-agent-problems");
     list.append(...problems.map((problem) => el("li", null, problem)));
@@ -2444,7 +2539,8 @@ function hardwareAgents(policy, hostName, open) {
 }
 function renderHardware(data) {
   const box = $("hardware");
-  if (!box) return;
+  // Keep the open select and its original revision while background reads come in.
+  if (!box || state.hardwareEdit) return;
   const hosts = data?.available && Array.isArray(data.hosts) ? data.hosts.filter((item) => item && typeof item === "object") : [];
   if (!hosts.length) {
     box.hidden = true;
@@ -2454,7 +2550,7 @@ function renderHardware(data) {
   }
   box.hidden = false;
   const body = $("hardware-body");
-  const revision = JSON.stringify([hosts, data.refreshing]);
+  const revision = JSON.stringify([hosts, data.refreshing, state.hardwareNotice]);
   if (box.dataset.revision === revision) {
     for (const time of body.querySelectorAll(".hardware-agent-time"))
       setText(time, ago(Number(time.dataset.observedAt)));
@@ -2462,7 +2558,8 @@ function renderHardware(data) {
   }
   const previous = [...body.querySelectorAll("details.hardware-agents")];
   const expanded = new Set(previous.filter((item) => item.open).map((item) => item.dataset.hostName));
-  const focused = previous.find((item) => item.children[0] === document.activeElement)?.dataset.hostName;
+  const active = document.activeElement;
+  const focused = previous.find((item) => item.children[0] === active)?.dataset.hostName;
   let nextFocus;
   box.dataset.revision = revision;
   const answering = hosts.filter((host) => host.status === "ready" || host.status === "stale").length;
@@ -2501,6 +2598,15 @@ function renderHardware(data) {
       const agents = hardwareAgents(host.agentPolicy, host.name, expanded.has(host.name));
       section.append(agents);
       if (focused && agents.dataset.hostName === focused) nextFocus = agents.children[0];
+      if (hasClass(active, "hardware-agent-edit") && active.dataset.hostName === host.name) {
+        nextFocus = [...agents.querySelectorAll(".hardware-agent-edit")]
+          .find((item) => item.dataset.agentId === active.dataset.agentId) || agents.children[0];
+      }
+    }
+    if (state.hardwareNotice?.host === host.name) {
+      const notice = el("p", "usage-note hardware-agent-notice", state.hardwareNotice.text);
+      notice.setAttribute("role", "status");
+      section.append(notice);
     }
     return section;
   });
@@ -2523,22 +2629,29 @@ function openHardware() {
   }, HARDWARE_OPEN_MS);
 }
 async function loadHardware(force = false) {
-  if (state.hardwareUnsupported || !state.authenticated || networkOffline() || document.hidden || state.hardwareBusy) return;
-  state.hardwareBusy = true;
+  if (state.hardwareUnsupported || !state.authenticated || networkOffline() || document.hidden) return;
+  if (state.hardwareBusy) return state.hardwareBusy;
   state.hardwareAt = Date.now();
+  const read = async () => {
+    try {
+      const data = force ? await api("/api/hardware/refresh", { method: "POST", body: {} }) : await api("/api/hardware");
+      state.hardware = data;
+      renderHardware(data);
+      renderHosts(state.snapshot?.serverTime || Date.now() / 1000);
+      // Follow the reads the board is making, a few times.
+      if (data?.refreshing && (state.hardwareFollow = (state.hardwareFollow || 0) + 1) <= 10)
+        setTimeout(() => loadHardware(false), 3000);
+      else if (!data?.refreshing) state.hardwareFollow = 0;
+      return data;
+    } catch (err) {
+      if (err.status === 404) { state.hardwareUnsupported = true; renderHardware(null); }
+    }
+  };
+  const pending = state.hardwareBusy = read();
   try {
-    const data = force ? await api("/api/hardware/refresh", { method: "POST", body: {} }) : await api("/api/hardware");
-    state.hardware = data;
-    renderHardware(data);
-    renderHosts(state.snapshot?.serverTime || Date.now() / 1000);
-    // Follow the reads the board is making, a few times.
-    if (data?.refreshing && (state.hardwareFollow = (state.hardwareFollow || 0) + 1) <= 10)
-      setTimeout(() => loadHardware(false), 3000);
-    else if (!data?.refreshing) state.hardwareFollow = 0;
-  } catch (err) {
-    if (err.status === 404) { state.hardwareUnsupported = true; renderHardware(null); }
+    return await pending;
   } finally {
-    state.hardwareBusy = false;
+    if (state.hardwareBusy === pending) state.hardwareBusy = null;
   }
 }
 const BASE_TITLE = INSTANCE.title;

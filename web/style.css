@@ -6818,6 +6818,37 @@ body.edge-settling :is(.app, .app > *, .list-pane, .detail-pane, .terminal-scree
 }
 .hardware-agent-values dd { margin: 0; }
 .hardware-agent-problems { padding: 0 0 8px 1.35em; }
+.hardware-agent-edit { margin-inline-start: auto; }
+.hardware-agent-form {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  gap: 8px;
+  margin-top: 6px;
+  font-size: var(--fs-sub);
+}
+.hardware-agent-form label {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+  color: var(--label-2);
+}
+.hardware-agent-form select {
+  min-height: 44px;
+  padding-inline-start: 8px;
+  border-radius: var(--radius-s);
+  background-color: var(--fill-soft);
+  font-size: max(16px, var(--fs-sub));
+}
+.hardware-agent-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.hardware-agent-actions, .hardware-agent-form > p { grid-column: 1 / -1; }
+.hardware-agent-form > p:empty { display: none; }
+.hardware-agent-actions > button { min-height: 44px; }
+.hardware-agent-save { background: var(--accent-tint); color: var(--accent-strong); }
+.hardware-agent-notice { padding-top: 4px; color: var(--accent-strong); }
 /* Open terminals: the existing rows, grouped. */
 .dialog-body #running-list {
   border-radius: var(--radius);

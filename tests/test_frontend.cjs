@@ -6751,6 +6751,86 @@ test('hardware polling preserves the expanded host and focused toggle, and updat
   assert.equal(panels()[1].children[0].focusCount, 1);
 });
 
+test('hardware policy editing keeps the draft through polling, saves, and reloads on conflict', async () => {
+  const literal = '<img src=x onerror=alert(1)>';
+  const policy = (revision, model, effort) => ({ revision, choices: { models: ['old', literal], efforts: ['medium', 'high'] },
+    agents: [{ id: 'a', label: '<b>에이전트</b>', model, effort }] });
+  let current = policy('1'.repeat(16), 'old', 'medium');
+  let reading = 0, finishSave;
+  const requests = [];
+  const c = client(async (path, options) => {
+    requests.push([path, options]);
+    if (path === '/api/hardware/agent-policy') return new Promise((resolve) => { finishSave = resolve; });
+    assert.equal(path, '/api/hardware');
+    return { ok: true, status: 200, json: async () => ({ available: true, refreshing: false,
+      hosts: [{ name: 'fixture', label: '시험 기기', status: 'ready', fetchedAt: ++reading, agentPolicy: current }] }) };
+  }, noChatTimers);
+  c.state.authenticated = true;
+  c.get('hardware-dialog').open = true;
+  const body = c.get('hardware-body');
+  const panel = () => body.children[0].children.find((child) => child.tagName === 'DETAILS');
+  const row = () => panel().children[1];
+  const trigger = () => row().children[0].children.at(-1);
+  const form = () => row().children.find((child) => child.tagName === 'FORM');
+  const submit = () => form().events.submit({ preventDefault() {} });
+  body.querySelectorAll = (selector) => selector === 'details.hardware-agents' && body.children.length ? [panel()] : [];
+
+  await c.loadHardware();
+  panel().open = true;
+  assert.equal(trigger().attributes['aria-label'], '<b>에이전트</b> 모델과 추론 바꾸기');
+  trigger().events.click();
+  let [model, effort] = form().children.slice(0, 2).map((label) => label.children[0]);
+  assert.deepEqual([model.value, effort.value], ['old', 'medium']);
+  assert.deepEqual(model.children.map((option) => option.textContent), ['선택해 주세요', 'old', literal]);
+  model.value = literal;
+  effort.value = 'high';
+  await c.loadHardware();
+  assert.equal(form().children[0].children[0], model, 'polling does not replace the open select');
+  assert.equal(model.value, literal);
+  form().children[2].children[0].events.click();
+  assert.equal(form(), undefined);
+  assert.equal(panel().open, true);
+
+  trigger().events.click();
+  [model, effort] = form().children.slice(0, 2).map((label) => label.children[0]);
+  assert.deepEqual([model.value, effort.value], ['old', 'medium'], 'cancel discards choices');
+  model.value = literal;
+  effort.value = 'high';
+  let pending = submit();
+  assert.match(textOf(form()), /저장 중/);
+  assert.equal(model.disabled, true);
+  assert.equal(requests.at(-1)[1].headers['X-CSRF-Token'], 'csrf-test');
+  assert.deepEqual(JSON.parse(requests.at(-1)[1].body), {
+    host: 'fixture', agentId: 'a', revision: '1'.repeat(16), model: literal, effort: 'high',
+  });
+  finishSave({ ok: false, status: 503, json: async () => ({ error: 'unused technical detail' }) });
+  await pending;
+  assert.match(textOf(form()), /저장하지 못했어요/);
+  assert.equal(model.disabled, false);
+  assert.equal(model.value, literal);
+  current = policy('2'.repeat(16), literal, 'high');
+  pending = submit();
+  finishSave({ ok: true, status: 200, json: async () => ({ revision: current.revision, agentPolicy: current }) });
+  await pending;
+  assert.equal(form(), undefined);
+  assert.ok(textOf(row()).includes(literal + ' · 추론 high'));
+  assert.match(textOf(body), /다음 대화부터 적용돼요/);
+  assert.equal(panel().open, true);
+
+  trigger().events.click();
+  current = policy('3'.repeat(16), 'old', 'high');
+  let shared = Promise.resolve(c.state.hardware);
+  c.context.window.SessionholicWorkspace = { sharedRead: () => shared, mutated: () => { shared = null; } };
+  pending = submit();
+  assert.equal(JSON.parse(requests.at(-1)[1].body).revision, '2'.repeat(16));
+  finishSave({ ok: false, status: 409, json: async () => ({}) });
+  await pending;
+  assert.equal(form(), undefined);
+  assert.equal(requests.at(-1)[0], '/api/hardware');
+  assert.match(textOf(body), /다른 곳에서 바뀌어 새로 불러왔어요/);
+  assert.match(textOf(row()), /old · 추론 high/);
+});
+
 test('usage forecast needs fresh comparable readings and expires at a window change', () => {
   const c = client(undefined, noChatTimers);
   const base = Math.floor(Date.now() / 1000) - 2400;
