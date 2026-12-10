@@ -25,7 +25,7 @@ def _share(part, whole):
 
 MAX_AGENTS = 16
 MAX_CHOICES = 64
-FIELD_ERRORS = ("파일 없음", "읽지 못함", "값 없음", "설정 오류")
+FIELD_ERRORS = ("파일 없음", "읽지 못함", "값 없음", "설정 오류", "시간 초과")
 AGENT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}\Z")
 OBSERVED_FIELDS = ("model", "effort", "at")
 REVISION = re.compile(r"[0-9a-f]{16}\Z")

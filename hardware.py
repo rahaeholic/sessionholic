@@ -11,13 +11,16 @@ import hashlib
 import json
 import os
 import re
+import stat
 import shutil
 import subprocess
 import sys
+import threading
 import time
 
 SCHEMA = 1
 TIMEOUT = 5
+STARTED = time.monotonic()
 
 
 def run(argv):
@@ -309,8 +312,11 @@ def policy_revision(data):
 
 
 def read_policy_file(path):
-    """(bytes, modified time) of the policy file, or None when there is none."""
+    """(bytes, modified time) of the policy file, or None when there is none. A pipe or device in
+    its place is refused before opening, since reading one could wait forever."""
     try:
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            raise ValueError("(파일): 일반 파일이어야 합니다.")
         with open(path, "rb") as handle:
             return handle.read(POLICY_MAX_BYTES + 1), int(os.fstat(handle.fileno()).st_mtime)
     except FileNotFoundError:
@@ -331,7 +337,10 @@ def parse_policy(data, lenient=False):
 
 MAX_VALUE = 120
 MAX_JSON_BYTES = 4 * 1024 * 1024
-MISSING, UNREADABLE, NO_VALUE, BAD_SOURCE = "파일 없음", "읽지 못함", "값 없음", "설정 오류"
+SOURCE_SECONDS = 1.5  # one observed source at most
+OBSERVE_SECONDS = 10  # all observing ends this long after the start: the board stops waiting at 20
+MISSING, UNREADABLE, NO_VALUE, BAD_SOURCE, TIMED_OUT = "파일 없음", "읽지 못함", "값 없음", "설정 오류", "시간 초과"
+UNFINISHED = []  # readers still blocked when their time ran out
 
 
 class SourceError(Exception):
@@ -445,6 +454,12 @@ def read_source(source, home):
         if not isinstance(location, str) or not location.strip():
             raise SourceError(BAD_SOURCE)
         path = pick(expand(location.strip(), home))
+        try:
+            mode = os.stat(path).st_mode
+        except FileNotFoundError:
+            raise SourceError(MISSING) from None
+        if not stat.S_ISREG(mode):
+            raise SourceError(BAD_SOURCE)  # a pipe or device could keep the reading waiting
         at = None
         if "sqlite" in source:
             raise SourceError(BAD_SOURCE)
@@ -468,16 +483,39 @@ def read_source(source, home):
         return {"error": UNREADABLE}
 
 
-def agent_policy(home=None, join=os.path.join):
+def read_in_time(source, home, deadline):
+    """read_source, given at most SOURCE_SECONDS and never past the deadline: a source still being
+    read is left to its daemon thread and only that field shows "시간 초과"."""
+    if isinstance(source, dict) and "value" in source:
+        return read_source(source, home)  # nothing to read
+    left = deadline - time.monotonic()
+    if left <= 0:
+        return {"error": TIMED_OUT}
+    box = {}
+    reader = threading.Thread(target=lambda: box.update(result=read_source(source, home)), daemon=True)
+    reader.start()
+    reader.join(min(SOURCE_SECONDS, left))
+    if reader.is_alive():
+        UNFINISHED.append(reader)
+        return {"error": TIMED_OUT}
+    return box.get("result", {"error": UNREADABLE})
+
+
+def agent_policy(home=None, join=os.path.join, deadline=None):
     """The machine's shared model policy with what each agent last used, or None without the file.
 
     The policy's own values go out with the result of each observed source it names, never the
     sources' paths or anything else of the files read. A missing, unreadable or wrongly written
     source marks that field only, a wrong agent is left out (its message in `problems`), and only
-    a file whose own frame is wrong is one message naming the place.
+    a file whose own frame is wrong is one message naming the place. Each source has SOURCE_SECONDS
+    and all of them end at the deadline; what was read before it stays, the rest is "시간 초과".
     """
     home = home or os.path.expanduser("~")
-    found = read_policy_file(join(home, *POLICY_FILE))
+    deadline = time.monotonic() + OBSERVE_SECONDS if deadline is None else deadline
+    try:
+        found = read_policy_file(join(home, *POLICY_FILE))
+    except ValueError as exc:
+        return {"error": str(exc)}
     if found is None:
         return None
     data, modified = found
@@ -489,20 +527,21 @@ def agent_policy(home=None, join=os.path.join):
     agents = []
     for agent in policy["agents"]:
         row = {key: value for key, value in agent.items() if key != "observed"}
-        row["observed"] = {name: read_source(source, home) for name, source in agent["observed"].items()}
+        row["observed"] = {name: read_in_time(source, home, deadline) for name, source in agent["observed"].items()}
         agents.append(row)
     return dict(head, version=policy["version"], choices=policy["choices"], agents=agents,
                 problems=[problem[:200] for problem in policy["problems"][:20]])
 
 
 def main():
+    del UNFINISHED[:]  # only this reading's own readers decide how it exits
     try:
         result = windows() if os.name == "nt" else macos() if sys.platform == "darwin" else {"error": "unsupported"}
     except Exception as exc:  # one line of JSON either way; the board shows its own message
         result = {"error": type(exc).__name__}
     if "error" not in result:
         try:
-            policy = agent_policy()
+            policy = agent_policy(deadline=STARTED + OBSERVE_SECONDS)  # after the hardware, within its time
         except Exception:  # the hardware reading stands without the agents
             policy = {"error": "(파일): 읽지 못했습니다."}
         if policy is not None:
@@ -512,3 +551,6 @@ def main():
 
 if __name__ == "__main__":
     main()
+    if any(reader.is_alive() for reader in UNFINISHED):
+        sys.stdout.flush()
+        os._exit(0)  # a reader blocked in the system never holds the exit

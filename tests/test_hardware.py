@@ -449,6 +449,112 @@ class AgentPolicyTest(unittest.TestCase):
         self.assertEqual(hardware.read_source(overflow, str(self.home)), {"error": "설정 오류"},
                          "even unchecked, a pattern it cannot build marks only its field")
 
+    def slow_reads(self, seconds, only=None):
+        """read_bytes made slow (for paths ending in `only`, or all), the way a slow disk or share reads."""
+        real = hardware.read_bytes
+
+        def slow(path, limit, tail=False):
+            if only is None or str(path).endswith(only):
+                time.sleep(seconds)
+            return real(path, limit, tail)
+        return mock.patch.object(hardware, "read_bytes", slow)
+
+    def test_pipes_between_good_sources_keep_the_machine_ready(self):
+        # Review sample: three JSON pipes (a writer would answer after 7 s) between two good JSON files.
+        (self.home / "good.json").write_text(json.dumps({"model": "verified-model"}))
+        rows = [{"id": "front", "label": "앞", "model": "verified-model",
+                 "observed": {"model": {"file": "~/good.json", "json": "model"}}}]
+        for n in range(3):
+            os.mkfifo(str(self.home / ("pipe%d.json" % n)))
+            rows.append({"id": "pipe%d" % n, "label": "파이프", "model": "m",
+                         "observed": {"model": {"file": "~/pipe%d.json" % n, "json": "model"}}})
+        rows.append(dict(rows[0], id="back", label="뒤"))
+        self.write(rows)
+        host = {"name": "local", "label": "로컬", "local": True}
+        with mock.patch.dict(os.environ, {"HOME": str(self.home)}):
+            started = time.monotonic()
+            raw = server.run_hardware(host)  # the board's own path and its 20 s limit
+            elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 10)
+        monitor = hardware_monitor.HardwareMonitor([host], lambda h: raw, clock=lambda: 1000.0, threaded=False)
+        shown = monitor.snapshot(refresh=True)["hosts"][0]
+        self.assertEqual(shown["status"], "ready")
+        self.assertIsNotNone(shown["cpu"]["model"])
+        by_id = {a["id"]: a for a in shown["agentPolicy"]["agents"]}
+        self.assertEqual((by_id["front"]["observed"]["model"]["value"], by_id["back"]["observed"]["model"]["value"]),
+                         ("verified-model", "verified-model"))
+        self.assertEqual({by_id["pipe%d" % n]["observed"]["model"]["error"] for n in range(3)}, {"설정 오류"},
+                         "a pipe is refused before it is opened")
+        os.unlink(str(self.path))
+        os.mkfifo(str(self.path))
+        started = time.monotonic()
+        self.assertEqual(hardware.agent_policy(str(self.home)), {"error": "(파일): 일반 파일이어야 합니다."})
+        self.assertLess(time.monotonic() - started, 1)
+
+    def test_many_slow_reads_end_at_the_deadline_and_keep_what_was_read(self):
+        # Review sample: every read 0.55 s late across 42 fields of 14 agents (23 s in a row).
+        (self.home / "run.log").write_text("model=m\n")
+        (self.home / "good.json").write_text(json.dumps({"model": "verified-model", "effort": "high"}))
+        rows = [{"id": "front", "label": "앞", "model": "verified-model",
+                 "observed": {"model": {"file": "~/good.json", "json": "model"},
+                              "effort": {"file": "~/good.json", "json": "effort"},
+                              "at": {"file": "~/run.log", "regex": "model=(\\w+)"}}}]
+        rows += [{"id": "a%d" % n, "label": "A", "model": "m",
+                  "observed": {name: {"file": "~/run.log", "regex": "model=(\\w+)"} for name in ("model", "effort", "at")}}
+                 for n in range(13)]
+        self.write(rows)
+        printed = []
+        with self.slow_reads(0.55), mock.patch.object(hardware, "STARTED", time.monotonic()), \
+                mock.patch.object(hardware.os.path, "expanduser", return_value=str(self.home)), \
+                mock.patch("builtins.print", side_effect=printed.append):
+            started = time.monotonic()
+            hardware.main()  # the hardware first, then the observing until STARTED + 10 s
+            elapsed = time.monotonic() - started
+        self.assertLess(elapsed, hardware.OBSERVE_SECONDS + 1.5, "well inside the board's 20 s")
+        output = json.loads(printed[0])
+        self.assertIsNotNone(output["cpu"]["ticks"])
+        fields = [field for agent in output["agentPolicy"]["agents"] for field in agent["observed"].values()]
+        self.assertEqual(len(fields), 42)
+        read = [field for field in fields if "value" in field]
+        self.assertGreater(len(read), 10)
+        self.assertEqual(fields[:len(read)], read, "what was read before the deadline stays, in order")
+        self.assertEqual({field["error"] for field in fields[len(read):]}, {"시간 초과"})
+        self.assertEqual(output["agentPolicy"]["agents"][0]["observed"]["model"]["value"], "verified-model")
+
+    def test_one_slow_source_costs_only_its_own_field(self):
+        (self.home / "slow.json").write_text(json.dumps({"model": "late"}))
+        (self.home / "good.json").write_text(json.dumps({"model": "verified-model"}))
+        slow = {"id": "slow", "label": "느림", "model": "m", "observed": {"model": {"file": "~/slow.json", "json": "model"}}}
+        good = [{"id": "g%d" % n, "label": "정상", "model": "verified-model",
+                 "observed": {"model": {"file": "~/good.json", "json": "model"}}} for n in range(2)]
+        for order in ([slow] + good, good + [slow], [good[0], slow, good[1]]):
+            with self.subTest(slow_at=order.index(slow)), self.slow_reads(3, only="slow.json"):
+                self.write(order)
+                started = time.monotonic()
+                result = hardware.agent_policy(str(self.home))
+                self.assertLess(time.monotonic() - started, hardware.SOURCE_SECONDS + 1)
+                by_id = {a["id"]: a["observed"]["model"] for a in result["agents"]}
+                self.assertEqual(by_id, {"slow": {"error": "시간 초과"}, "g0": {"value": "verified-model", "at": mock.ANY},
+                                         "g1": {"value": "verified-model", "at": mock.ANY}})
+
+    def test_a_reader_still_blocked_never_holds_the_exit(self):
+        self.write([{"id": "stuck", "label": "멈춤", "model": "m", "observed": {"model": {"file": "~/x.json", "json": "m"}}}])
+        (self.home / "x.json").write_text("{}")
+        # hardware.py run as a script, with one file whose reading blocks for a minute.
+        code = ("import builtins, runpy, time\nreal = builtins.open\n"
+                "def slow(name, *args, **kwargs):\n"
+                "    if str(name).endswith('x.json'):\n        time.sleep(60)\n"
+                "    return real(name, *args, **kwargs)\n"
+                "builtins.open = slow\nrunpy.run_path(%r, run_name='__main__')") % hardware.__file__
+        started = time.monotonic()
+        done = subprocess.run([sys.executable, "-c", code], capture_output=True, timeout=30,
+                              env=dict(os.environ, HOME=str(self.home)))
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertEqual(done.returncode, 0)
+        output = json.loads(done.stdout)
+        self.assertEqual(output["agentPolicy"]["agents"][0]["observed"]["model"], {"error": "시간 초과"})
+        self.assertIn("cpu", output)
+
     def test_text_that_is_not_utf8_never_reaches_the_page(self):
         (self.home / "odd.json").write_text('{"m": "model-\\ud800x"}')
         value = self.observed({"file": "~/odd.json", "json": "m"})["value"]

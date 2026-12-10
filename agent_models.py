@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 
 # --- shared model policy check: kept identical in agent_models.py and hardware.py (tests compare) ---
 POLICY_FILE = (".config", "agent-models", "policy.json")
@@ -174,8 +175,11 @@ def policy_revision(data):
 
 
 def read_policy_file(path):
-    """(bytes, modified time) of the policy file, or None when there is none."""
+    """(bytes, modified time) of the policy file, or None when there is none. A pipe or device in
+    its place is refused before opening, since reading one could wait forever."""
     try:
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            raise ValueError("(파일): 일반 파일이어야 합니다.")
         with open(path, "rb") as handle:
             return handle.read(POLICY_MAX_BYTES + 1), int(os.fstat(handle.fileno()).st_mtime)
     except FileNotFoundError:
