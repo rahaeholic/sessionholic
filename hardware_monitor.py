@@ -24,8 +24,11 @@ def _share(part, whole):
 
 
 MAX_AGENTS = 16
+MAX_CHOICES = 64
 FIELD_ERRORS = ("파일 없음", "읽지 못함", "값 없음", "설정 오류")
-AGENT_FIELDS = {"configured": ("model", "effort"), "observed": ("model", "effort", "at")}
+OBSERVED_FIELDS = ("model", "effort", "at")
+REVISION = re.compile(r"[0-9a-f]{16}\Z")
+SURFACE = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}\Z")
 
 
 def _text(value, limit=120):
@@ -71,34 +74,60 @@ def _same(left, right):
     return left.strip().lower() == right.strip().lower()
 
 
-def normalize_agents(raw):
-    """Each well-formed agent with its fields, whether the model it ran differs from the one set for
-    it (`mismatch`, only when both were read) and when it was last seen (`observedAt`)."""
-    if not isinstance(raw, list):
-        return []
+def _texts(raw, limit, pattern=None):
+    values = raw if isinstance(raw, list) else []
+    texts = [_text(value) for value in values if pattern is None or (isinstance(value, str) and pattern.match(value))]
+    return list(dict.fromkeys(text for text in texts if text))[:limit]
+
+
+def _agent(row):
+    """One agent of the policy as the page shows it, or None when it is not one."""
+    if not isinstance(row, dict):
+        return None
+    agent_id, label, model = _text(row.get("id"), 40), _text(row.get("label")), _text(row.get("model"))
+    if agent_id is None or label is None or model is None:
+        return None
+    fallback = row.get("fallback") if isinstance(row.get("fallback"), dict) else {}
+    fallback = {"model": _text(fallback.get("model")), "effort": _text(fallback.get("effort"))}
+    fields = row.get("observed") if isinstance(row.get("observed"), dict) else {}
+    item = {"id": agent_id, "label": label, "note": _text(row.get("note")),
+            "surfaces": _texts(row.get("surfaces"), 16, SURFACE), "model": model, "effort": _text(row.get("effort")),
+            "fallback": fallback if fallback["model"] else None,
+            "observed": {name: _field(fields.get(name)) for name in OBSERVED_FIELDS}}
+    observed = item["observed"]["model"]
+    ran = observed["value"] if observed and "value" in observed else None
+    on_fallback = bool(ran and item["fallback"] and not _same(ran, model) and _same(ran, item["fallback"]["model"]))
+    # Running the fallback is the policy at work; anything else that differs is a mismatch.
+    item["usingFallback"] = on_fallback
+    item["mismatch"] = bool(ran and not _same(ran, model) and not on_fallback)
+    # A time the agent's own record gives, then the observed model's stamp (a log's time or the file's).
+    at = item["observed"]["at"]
+    stamp = _timestamp(at["value"]) if at and "value" in at else None
+    if stamp is None and ran:
+        stamp = _timestamp(observed.get("at"))
+    item["observedAt"] = stamp
+    return item
+
+
+def normalize_policy(raw):
+    """The shared model policy a machine sent, checked again here: its revision and time, the
+    choices, each well-formed agent with what it last ran, or the one message of a policy not in form."""
+    if not isinstance(raw, dict):
+        return None
+    revision = raw.get("revision")
+    policy = {"revision": revision if isinstance(revision, str) and REVISION.match(revision) else None,
+              "modifiedAt": _count(raw.get("modifiedAt"))}
+    if raw.get("error") is not None:
+        return dict(policy, error=_text(raw.get("error"), 200) or "읽지 못했습니다.", choices=None, agents=[])
+    choices = raw.get("choices") if isinstance(raw.get("choices"), dict) else {}
     agents, seen = [], set()
-    for row in raw[:MAX_AGENTS]:
-        if not isinstance(row, dict):
-            continue
-        agent_id, label = _text(row.get("id"), 40), _text(row.get("label"))
-        if agent_id is None or label is None or agent_id in seen:
-            continue
-        seen.add(agent_id)
-        item = {"id": agent_id, "label": label, "note": _text(row.get("note"))}
-        for group, names in AGENT_FIELDS.items():
-            fields = row.get(group) if isinstance(row.get(group), dict) else {}
-            item[group] = {name: _field(fields.get(name)) for name in names}
-        configured, observed = item["configured"]["model"], item["observed"]["model"]
-        item["mismatch"] = bool(configured and observed and "value" in configured and "value" in observed
-                                and not _same(configured["value"], observed["value"]))
-        # A time the agent's own record gives, then the observed model's stamp (a log's time or the file's).
-        at = item["observed"]["at"]
-        stamp = _timestamp(at["value"]) if at and "value" in at else None
-        if stamp is None and observed and "value" in observed:
-            stamp = _timestamp(observed.get("at"))
-        item["observedAt"] = stamp
-        agents.append(item)
-    return agents
+    for row in (raw.get("agents") if isinstance(raw.get("agents"), list) else [])[:MAX_AGENTS]:
+        item = _agent(row)
+        if item is not None and item["id"] not in seen:
+            seen.add(item["id"])
+            agents.append(item)
+    return dict(policy, error=None, choices={name: _texts(choices.get(name), MAX_CHOICES) for name in ("models", "efforts")},
+                agents=agents)
 
 
 def normalize(raw):
@@ -123,10 +152,8 @@ def normalize(raw):
     else:
         battery = None
     agents = {}
-    if "agents" in raw:  # only machines with an agents.json carry the key
-        agents["agents"] = normalize_agents(raw["agents"])
-        if raw.get("agentsError") in FIELD_ERRORS:
-            agents["agentsError"] = raw["agentsError"]
+    if "agentPolicy" in raw:  # only machines with a policy file carry the key
+        agents["agentPolicy"] = normalize_policy(raw["agentPolicy"])
     return {"system": raw["system"],
             "cpu": {"model": model[:120] if isinstance(model, str) and model.strip() else None,
                     "cores": _count(cpu.get("cores"), 4096), "load": load,

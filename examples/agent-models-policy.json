@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "choices": {
+    "models": ["large-model", "medium-model", "small-model"],
+    "efforts": ["low", "medium", "high"]
+  },
+  "agents": [
+    {
+      "id": "assistant",
+      "label": "비서 에이전트",
+      "note": "대화 앱과 메신저에서 같은 모델을 씁니다",
+      "surfaces": ["slack", "app", "web"],
+      "model": "large-model",
+      "effort": "high",
+      "fallback": {"model": "medium-model", "effort": "medium"},
+      "observed": {
+        "model": {"glob": "~/.local/state/example-assistant/logs/run-*.log", "regex": "(?P<at>\\d{4}-\\d\\d-\\d\\dT[\\d:]+Z) model=(?P<value>\\S+)", "tail": 262144},
+        "effort": {"file": "~/.local/state/example-assistant/last-run.json", "json": "reasoning.effort"}
+      }
+    },
+    {
+      "id": "reviewer",
+      "label": "리뷰 에이전트",
+      "surfaces": ["app"],
+      "model": "medium-model",
+      "effort": "medium",
+      "observed": {
+        "model": {"sqlite": "~/.local/state/example-reviewer/state.db", "query": "SELECT model FROM runs ORDER BY started_at DESC LIMIT 1"},
+        "at": {"sqlite": "~/.local/state/example-reviewer/state.db", "query": "SELECT started_at FROM runs ORDER BY started_at DESC LIMIT 1"}
+      }
+    }
+  ]
+}
