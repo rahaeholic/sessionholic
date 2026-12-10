@@ -2384,6 +2384,64 @@ function hardwareLine(label, percent, value) {
   line.append(el("span", "usage-window-label", label), bar, el("span", "usage-window-value", value), el("span", "usage-window-reset", ""));
   return line;
 }
+function hardwareObserved(field, prefix = "") {
+  const value = field?.value;
+  return el("span", value ? null : "usage-note", prefix + (value || field?.error || "확인 전"));
+}
+function hardwareAgent(agent) {
+  const row = el("div", "hardware-agent");
+  const head = el("div", "usage-row-head hardware-agent-head");
+  head.append(el("strong", null, agent.label));
+  if (agent.usingFallback) head.append(el("span", "hardware-agent-status fallback", "대체 모델 사용 중"));
+  else if (agent.mismatch) head.append(el("span", "hardware-agent-status mismatch", "다름"));
+  row.append(head);
+
+  const settings = el("dl", "hardware-agent-values");
+  const configured = el("dd", null, agent.effort ? `${agent.model} · 추론 ${agent.effort}` : agent.model);
+  const observed = el("dd");
+  observed.append(hardwareObserved(agent.observed?.model));
+  if (agent.observed?.effort) observed.append(" · ", hardwareObserved(agent.observed.effort, "추론 "));
+  const stamp = agent.observedAt;
+  const hasStamp = Number.isFinite(stamp) && stamp > 0;
+  if (hasStamp) {
+    const time = el("time", "usage-note hardware-agent-time", ago(stamp));
+    time.dataset.observedAt = String(stamp);
+    time.dateTime = new Date(stamp * 1000).toISOString();
+    time.title = clock(stamp);
+    observed.append(" · ", time);
+  }
+  const stampError = agent.observed?.at?.error;
+  if (stampError || (!hasStamp && agent.observed?.model?.value))
+    observed.append(" · ", el("span", "usage-note", stampError ? `시각 기록 ${stampError}` : "시각 확인 전"));
+  settings.append(el("dt", "usage-note", "설정"), configured, el("dt", "usage-note", "최근 사용"), observed);
+  row.append(settings);
+  if (agent.surfaces?.length) row.append(el("p", "usage-note", `사용처 ${agent.surfaces.join(" · ")}`));
+  return row;
+}
+function hardwareAgents(policy, hostName, open) {
+  if (policy.error) return el("p", "usage-note hardware-agents hardware-agents-message", `에이전트 정책 · ${policy.error}`);
+  const agents = policy.agents || [], problems = policy.problems || [];
+  if (!agents.length && !problems.length)
+    return el("p", "usage-note hardware-agents hardware-agents-message", "등록된 에이전트 없음");
+
+  const details = el("details", "hardware-agents");
+  details.dataset.hostName = hostName;
+  details.open = open;
+  const summary = el("summary", "hardware-agents-summary");
+  const fallback = agents.filter((agent) => agent.usingFallback).length;
+  const mismatch = agents.filter((agent) => agent.mismatch && !agent.usingFallback).length;
+  summary.append(el("strong", null, `에이전트 ${agents.length}개`));
+  if (mismatch) summary.append(el("span", "hardware-agent-status mismatch", `다름 ${mismatch}`));
+  if (fallback) summary.append(el("span", "hardware-agent-status fallback", `대체 ${fallback}`));
+  if (problems.length) summary.append(el("span", "usage-note", `정책 알림 ${problems.length}`));
+  details.append(summary, ...agents.map(hardwareAgent));
+  if (problems.length) {
+    const list = el("ul", "usage-note hardware-agent-problems");
+    list.append(...problems.map((problem) => el("li", null, problem)));
+    details.append(list);
+  }
+  return details;
+}
 function renderHardware(data) {
   const box = $("hardware");
   if (!box) return;
@@ -2395,8 +2453,17 @@ function renderHardware(data) {
     return;
   }
   box.hidden = false;
+  const body = $("hardware-body");
   const revision = JSON.stringify([hosts, data.refreshing]);
-  if (box.dataset.revision === revision) return;
+  if (box.dataset.revision === revision) {
+    for (const time of body.querySelectorAll(".hardware-agent-time"))
+      setText(time, ago(Number(time.dataset.observedAt)));
+    return;
+  }
+  const previous = [...body.querySelectorAll("details.hardware-agents")];
+  const expanded = new Set(previous.filter((item) => item.open).map((item) => item.dataset.hostName));
+  const focused = previous.find((item) => item.children[0] === document.activeElement)?.dataset.hostName;
+  let nextFocus;
   box.dataset.revision = revision;
   const answering = hosts.filter((host) => host.status === "ready" || host.status === "stale").length;
   const hot = hosts.filter((host) => [host.cpu?.percent, host.memory?.percent, host.disk?.percent]
@@ -2430,6 +2497,11 @@ function renderHardware(data) {
     if (Number.isFinite(host.uptimeSeconds)) facts.push(`가동 ${hardwareUptime(host.uptimeSeconds)}`);
     if (Number.isFinite(host.fetchedAt)) facts.push(`${clock(host.fetchedAt)} 확인`);
     if (facts.length) section.append(el("p", "usage-note", facts.join(" · ")));
+    if (host.agentPolicy) {
+      const agents = hardwareAgents(host.agentPolicy, host.name, expanded.has(host.name));
+      section.append(agents);
+      if (focused && agents.dataset.hostName === focused) nextFocus = agents.children[0];
+    }
     return section;
   });
   const foot = el("div", "usage-foot");
@@ -2437,7 +2509,8 @@ function renderHardware(data) {
   const refresh = button(data.refreshing ? "읽는 중…" : "새로고침", "usage-refresh", () => loadHardware(true));
   refresh.disabled = !!data.refreshing;
   foot.append(refresh);
-  $("hardware-body").replaceChildren(...sections, foot);
+  body.replaceChildren(...sections, foot);
+  nextFocus?.focus({ preventScroll: true });
 }
 function openHardware() {
   if ($("hardware")?.hidden) return;

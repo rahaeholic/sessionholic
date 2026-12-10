@@ -886,6 +886,7 @@ summary::-webkit-details-marker {
 .running-terminals > summary::after,
 .resume-fallback > summary::after,
 .login-help > summary::after,
+.hardware-agents > summary::after,
 .msg.tool summary::after {
   content: "";
   flex: none;
@@ -6764,6 +6765,59 @@ body.edge-settling :is(.app, .app > *, .list-pane, .detail-pane, .terminal-scree
 .dialog-body .usage-foot {
   padding: 0 2px;
 }
+.hardware-agents {
+  margin-top: 6px;
+  border-top: 1px solid var(--sep);
+  overflow-wrap: anywhere;
+}
+.hardware-agents-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  min-height: 44px;
+  padding: 8px 0;
+  font-size: var(--fs-sub);
+  line-height: 1.5;
+}
+.hardware-agents-message { padding: 8px 0; }
+.hardware-agent {
+  display: grid;
+  gap: 4px;
+  padding: 8px 0;
+  border-top: 1px solid var(--sep);
+}
+.hardware-agent-head {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+}
+.hardware-agent-status {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: var(--radius-s);
+  font-size: var(--fs-cap);
+  font-weight: 600;
+}
+.hardware-agent-status.mismatch {
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+.hardware-agent-status.fallback {
+  background: var(--accent-tint);
+  color: var(--accent-strong);
+}
+.hardware-agent-values {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: baseline;
+  gap: 4px 10px;
+  margin: 0;
+  font-size: var(--fs-sub);
+}
+.hardware-agent-values dd { margin: 0; }
+.hardware-agent-problems { padding: 0 0 8px 1.35em; }
 /* Open terminals: the existing rows, grouped. */
 .dialog-body #running-list {
   border-radius: var(--radius);
