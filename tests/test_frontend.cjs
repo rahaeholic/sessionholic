@@ -6666,6 +6666,91 @@ test('the machines chip says how many answer and the sheet shows each one\'s CPU
   assert.equal(d.state.hardwareUnsupported, true);
 });
 
+test('the hardware sheet compares agent settings and observations, with local errors and text-only values', () => {
+  const c = client(undefined, noChatTimers);
+  const observedAt = 1791600000;
+  c.context.Date = class extends Date { static now() { return (observedAt + 120) * 1000; } };
+  const literal = '<b>모델</b>';
+  const observed = { model: { value: literal }, effort: { value: 'medium' } };
+  const normal = { label: '<b>정상</b>', model: literal, effort: 'medium', surfaces: ['web', 'slack'], observed, observedAt };
+  const mismatch = { ...normal, label: '설정과 다른 에이전트', observed: {
+    model: { value: 'other-model', at: observedAt }, at: { error: '읽지 못함' },
+  }, mismatch: true };
+  const fallback = { ...normal, label: '대체 에이전트', observed: { model: { value: 'fallback-model' } }, mismatch: true, usingFallback: true };
+  const unread = { ...normal, label: '부분 관측', observed: {
+    model: { value: 'last-model' }, effort: { error: '값 없음' }, at: { error: '시간 초과' },
+  }, observedAt: null };
+  const missing = { ...normal, label: '모델 파일 없음', observed: { model: { error: '파일 없음' } }, observedAt: null };
+  const legacy = { name: 'legacy', label: '기존 기기', status: 'ready', memory: { used: 1, total: 2, percent: 50 } };
+  const configured = { name: 'configured', label: '설정 기기', status: 'ready', agentPolicy: {
+    agents: [normal, mismatch, fallback, unread, missing], problems: ['<b>일부 정책 확인 필요</b>'],
+  } };
+  const broken = { name: 'broken', label: '정책 오류 기기', status: 'ready', agentPolicy: { error: '시간 초과', agents: [] } };
+  const render = (...hosts) => c.renderHardware({ available: true, refreshing: false, hosts });
+  const body = c.get('hardware-body');
+  render(legacy);
+  const original = body.children[0];
+  assert.deepEqual(original.children.map((child) => child.className), ['usage-row-head', 'usage-window']);
+  render(configured, broken, legacy);
+
+  const [host, brokenHost, legacyHost] = body.children;
+  assert.equal(JSON.stringify(legacyHost), JSON.stringify(original));
+  const [summary, normalRow, mismatchRow, fallbackRow, unreadRow, missingRow, problems] = host.children[1].children;
+  assert.equal(host.children[1].tagName, 'DETAILS');
+  assert.equal(host.children[1].open, false);
+  assert.deepEqual(summary.children.map((child) => child.textContent), ['에이전트 5개', '다름 1', '대체 1', '정책 알림 1']);
+  assert.equal(normalRow.children[0].children[0].textContent, normal.label);
+  assert.equal(normalRow.children[0].children.length, 1);
+  assert.equal(normalRow.children[1].children[1].textContent, `${literal} · 추론 medium`);
+  const normalFields = normalRow.children[1].children[3].children;
+  assert.equal(normalFields[0].textContent, literal);
+  assert.equal(normalFields[2].textContent, '추론 medium');
+  assert.equal(normalFields[4].textContent, '2분 전');
+  assert.equal(normalRow.children[2].textContent, '사용처 web · slack');
+  assert.deepEqual(mismatchRow.children[0].children.slice(1).map((child) => child.textContent), ['다름']);
+  assert.match(textOf(mismatchRow), /2분 전.*시각 기록 읽지 못함/);
+  assert.deepEqual(fallbackRow.children[0].children.slice(1).map((child) => child.textContent), ['대체 모델 사용 중']);
+  assert.match(textOf(fallbackRow), /fallback-model/);
+  const partialFields = unreadRow.children[1].children[3].children;
+  assert.equal(partialFields[0].textContent, 'last-model');
+  assert.equal(partialFields[0].className, undefined);
+  assert.equal(partialFields[2].textContent, '추론 값 없음');
+  assert.equal(partialFields[4].textContent, '시각 기록 시간 초과');
+  assert.equal(partialFields[2].className, 'usage-note');
+  assert.equal(partialFields[4].className, 'usage-note');
+  assert.equal(missingRow.children[1].children[3].children[0].textContent, '파일 없음');
+  assert.equal(problems.children[0].textContent, '<b>일부 정책 확인 필요</b>');
+  assert.equal(brokenHost.children[1].textContent, '에이전트 정책 · 시간 초과');
+});
+
+test('hardware polling preserves the expanded host and focused toggle, and updates relative time for cached data', () => {
+  const c = client(undefined, noChatTimers);
+  const observedAt = 1791600000;
+  let now = observedAt + 120;
+  c.context.Date = class extends Date { static now() { return now * 1000; } };
+  const host = { name: 'one', label: '첫 기기', status: 'ready', agentPolicy: {
+    agents: [{ label: '에이전트', model: 'model', observed: { model: { value: 'model' } }, observedAt }],
+  } };
+  const other = { ...host, name: 'two', label: '둘째 기기' };
+  const body = c.get('hardware-body');
+  const panels = () => body.children.filter((node) => node.className === 'usage-provider hardware-host').map((node) => node.children.at(-1));
+  const times = () => panels().map((panel) => panel.children[1].children[1].children[3].children.at(-1));
+  body.querySelectorAll = (selector) => selector === 'details.hardware-agents' ? panels() : times();
+  const render = (...hosts) => c.renderHardware({ available: true, refreshing: false, hosts });
+  render(host, other);
+  const [first] = panels();
+  first.open = true;
+  c.context.document.activeElement = first.children[0];
+  now += 60;
+  render(host, other);
+  assert.equal(panels()[0], first);
+  assert.equal(times()[0].textContent, '3분 전');
+
+  render(other, { ...host, fetchedAt: now });
+  assert.deepEqual(panels().map((panel) => panel.open), [false, true]);
+  assert.equal(panels()[1].children[0].focusCount, 1);
+});
+
 test('usage forecast needs fresh comparable readings and expires at a window change', () => {
   const c = client(undefined, noChatTimers);
   const base = Math.floor(Date.now() / 1000) - 2400;
