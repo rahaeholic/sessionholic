@@ -145,11 +145,222 @@ def windows():
             "uptimeSeconds": int(kernel32.GetTickCount64() // 1000)}
 
 
+AGENTS_FILE = (".config", "sessionholic", "agents.json")
+MAX_AGENTS = 16
+MAX_VALUE = 120
+MAX_CONFIG_BYTES = 64 * 1024
+MAX_JSON_BYTES = 4 * 1024 * 1024
+DEFAULT_TAIL = 256 * 1024
+MAX_TAIL = 1024 * 1024
+SQLITE_SECONDS = 2
+FIELDS = {"configured": ("model", "effort"), "observed": ("model", "effort", "at")}
+MISSING, UNREADABLE, NO_VALUE, BAD_SOURCE = "파일 없음", "읽지 못함", "값 없음", "설정 오류"
+
+
+class SourceError(Exception):
+    """One field's failure, shown as that field's short message only."""
+
+
+def expand(path, home, join=os.path.join):
+    """`~`, `~/…` or `~\\…` from the given home; other paths unchanged."""
+    if path == "~":
+        return home
+    if path.startswith(("~/", "~\\")):
+        return join(home, path[2:])
+    return path
+
+
+def pick(path):
+    """The path itself, or with a wildcard the most recently modified match (rotated logs)."""
+    if not any(char in path for char in "*?["):
+        return path
+    import glob
+    newest, latest = None, None
+    for candidate in glob.glob(path):
+        try:
+            modified = os.path.getmtime(candidate)
+        except OSError:
+            continue
+        if os.path.isfile(candidate) and (latest is None or modified > latest):
+            newest, latest = candidate, modified
+    if newest is None:
+        raise SourceError(MISSING)
+    return newest
+
+
+def scalar(value):
+    """A single value as text: a section, list or null is never shown."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return str(value)
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    raise SourceError(NO_VALUE)
+
+
+def modified_at(path):
+    try:
+        return int(os.path.getmtime(path))
+    except OSError:
+        return None
+
+
+def read_bytes(path, limit, tail=False):
+    try:
+        with open(path, "rb") as handle:
+            if tail:
+                size = os.fstat(handle.fileno()).st_size
+                handle.seek(max(0, size - limit))
+                return handle.read(limit)
+            data = handle.read(limit + 1)
+    except FileNotFoundError:
+        raise SourceError(MISSING) from None
+    except OSError:
+        raise SourceError(UNREADABLE) from None
+    if len(data) > limit:
+        raise SourceError(UNREADABLE)
+    return data
+
+
+def from_json(path, dotted):
+    try:
+        value = json.loads(read_bytes(path, MAX_JSON_BYTES).decode("utf-8-sig"))
+    except ValueError:
+        raise SourceError(UNREADABLE) from None
+    for part in dotted.split("."):
+        if isinstance(value, dict) and part in value:
+            value = value[part]
+        elif isinstance(value, list) and part.isdigit() and int(part) < len(value):
+            value = value[int(part)]
+        else:
+            raise SourceError(NO_VALUE)
+    return scalar(value)
+
+
+def from_regex(path, pattern, tail):
+    try:
+        expression = re.compile(pattern)
+    except (re.error, TypeError):
+        raise SourceError(BAD_SOURCE) from None
+    if "value" not in expression.groupindex and expression.groups < 1:
+        raise SourceError(BAD_SOURCE)
+    last = None
+    for last in expression.finditer(read_bytes(path, tail, tail=True).decode("utf-8", "replace")):
+        pass
+    if last is None:
+        raise SourceError(NO_VALUE)
+    value = scalar(last.group("value" if "value" in expression.groupindex else 1))
+    at = last.group("at") if "at" in expression.groupindex else None
+    return value, at.strip() if isinstance(at, str) and at.strip() else None
+
+
+def from_sqlite(path, query):
+    """The first column of the first row of one SELECT, on a read-only connection within a time limit."""
+    import sqlite3
+    from pathlib import Path
+    statement = query.strip().rstrip(";").strip()
+    if not re.match(r"(?is)select\b", statement) or ";" in statement:
+        raise SourceError(BAD_SOURCE)
+    if not os.path.isfile(path):
+        raise SourceError(MISSING)
+    allowed = {sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION}
+    deadline = time.monotonic() + SQLITE_SECONDS
+    connection = None
+    try:
+        connection = sqlite3.connect(Path(os.path.abspath(path)).as_uri() + "?mode=ro", uri=True, timeout=1)
+        connection.set_authorizer(lambda action, *_: sqlite3.SQLITE_OK if action in allowed else sqlite3.SQLITE_DENY)
+        connection.set_progress_handler(lambda: 1 if time.monotonic() > deadline else 0, 1000)
+        row = connection.execute(statement).fetchone()
+    except sqlite3.Error:
+        raise SourceError(UNREADABLE) from None
+    finally:
+        if connection is not None:
+            connection.close()
+    if not row:
+        raise SourceError(NO_VALUE)
+    return scalar(row[0])
+
+
+def read_source(source, home):
+    """{value[, at]} for one configured field, or {error} with a short fixed message."""
+    try:
+        if not isinstance(source, dict):
+            raise SourceError(BAD_SOURCE)
+        if "value" in source:
+            return {"value": scalar(source["value"])[:MAX_VALUE]}
+        location = source.get("sqlite") or source.get("file") or source.get("glob")
+        if not isinstance(location, str) or not location.strip():
+            raise SourceError(BAD_SOURCE)
+        path = pick(expand(location.strip(), home))
+        at = None
+        if "sqlite" in source:
+            if not isinstance(source.get("query"), str):
+                raise SourceError(BAD_SOURCE)
+            value = from_sqlite(path, source["query"])
+        elif isinstance(source.get("json"), str) and source["json"]:
+            value = from_json(path, source["json"])
+        elif isinstance(source.get("regex"), str):
+            tail = source.get("tail", DEFAULT_TAIL)
+            if type(tail) is not int or not 0 < tail <= MAX_TAIL:
+                raise SourceError(BAD_SOURCE)
+            value, at = from_regex(path, source["regex"], tail)
+        else:
+            raise SourceError(BAD_SOURCE)
+        result = {"value": value[:MAX_VALUE]}
+        stamp = at[:MAX_VALUE] if at else modified_at(path)
+        if stamp is not None:
+            result["at"] = stamp
+        return result
+    except SourceError as exc:
+        return {"error": str(exc)}
+    except Exception:  # one field's failure never stops the machine's reading
+        return {"error": UNREADABLE}
+
+
+def agents(home=None, join=os.path.join):
+    """The agents the machine's own agents.json describes, or None when it has none.
+
+    Only the fields the file names are read, each on its own: a missing or broken source marks
+    that field, never the rest. Nothing else of the files it points to is sent.
+    """
+    home = home or os.path.expanduser("~")
+    path = join(home, *AGENTS_FILE)
+    try:
+        config = json.loads(read_bytes(path, MAX_CONFIG_BYTES).decode("utf-8-sig"))
+    except SourceError as exc:
+        if str(exc) == MISSING:
+            return None
+        return {"agents": [], "agentsError": UNREADABLE}
+    except ValueError:
+        return {"agents": [], "agentsError": UNREADABLE}
+    rows = config.get("agents") if isinstance(config, dict) else None
+    if not isinstance(rows, list):
+        return {"agents": [], "agentsError": BAD_SOURCE}
+    found = []
+    for row in rows[:MAX_AGENTS]:
+        if not isinstance(row, dict) or not isinstance(row.get("id"), str) or not isinstance(row.get("label"), str):
+            continue
+        item = {"id": row["id"][:40], "label": row["label"][:MAX_VALUE]}
+        if isinstance(row.get("note"), str) and row["note"].strip():
+            item["note"] = row["note"].strip()[:MAX_VALUE]
+        for group, names in FIELDS.items():
+            sources = row.get(group) if isinstance(row.get(group), dict) else {}
+            item[group] = {name: read_source(sources[name], home) for name in names if name in sources}
+        found.append(item)
+    return {"agents": found}
+
+
 def main():
     try:
         result = windows() if os.name == "nt" else macos() if sys.platform == "darwin" else {"error": "unsupported"}
     except Exception as exc:  # one line of JSON either way; the board shows its own message
         result = {"error": type(exc).__name__}
+    if "error" not in result:
+        try:
+            result.update(agents() or {})
+        except Exception:  # the hardware reading stands without the agents
+            result.update(agents=[], agentsError=UNREADABLE)
     print(json.dumps(result, ensure_ascii=True, separators=(",", ":")))
 
 

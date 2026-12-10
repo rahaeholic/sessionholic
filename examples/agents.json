@@ -1,0 +1,25 @@
+{
+  "agents": [
+    {
+      "id": "assistant",
+      "label": "비서 에이전트",
+      "note": "설정 파일의 모델과 마지막 실행 기록",
+      "configured": {
+        "model": {"file": "~/.config/example-agent/settings.json", "json": "model"},
+        "effort": {"file": "~/.config/example-agent/settings.json", "json": "reasoning.effort"}
+      },
+      "observed": {
+        "model": {"file": "~/.local/state/example-agent/logs/run-*.log", "regex": "(?P<at>\\d{4}-\\d\\d-\\d\\dT[\\d:]+Z) model=(?P<value>\\S+)", "tail": 262144}
+      }
+    },
+    {
+      "id": "reviewer",
+      "label": "리뷰 에이전트",
+      "configured": {"model": {"value": "model-name"}, "effort": {"value": "high"}},
+      "observed": {
+        "model": {"sqlite": "~/.local/state/example-reviewer/state.db", "query": "SELECT model FROM runs ORDER BY started_at DESC LIMIT 1"},
+        "at": {"sqlite": "~/.local/state/example-reviewer/state.db", "query": "SELECT started_at FROM runs ORDER BY started_at DESC LIMIT 1"}
+      }
+    }
+  ]
+}

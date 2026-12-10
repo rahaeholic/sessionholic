@@ -45,6 +45,7 @@
   "docs/setup.md",
   "docs/verification.md",
   "events.py",
+  "examples/agents.json",
   "examples/config.json",
   "examples/hosts.json",
   "goals.py",

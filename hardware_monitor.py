@@ -6,6 +6,8 @@ earlier ones, and waits longer before the next try. CPU use is the share of busy
 two readings of the same machine.
 """
 import copy
+import datetime
+import re
 import threading
 import time
 
@@ -19,6 +21,85 @@ def _count(value, limit=1 << 62):
 
 def _share(part, whole):
     return round(100 * part / whole) if part is not None and whole else None
+
+
+MAX_AGENTS = 16
+FIELD_ERRORS = ("파일 없음", "읽지 못함", "값 없음", "설정 오류")
+AGENT_FIELDS = {"configured": ("model", "effort"), "observed": ("model", "effort", "at")}
+
+
+def _text(value, limit=120):
+    return value.strip()[:limit] if isinstance(value, str) and value.strip() else None
+
+
+def _timestamp(value):
+    """Epoch seconds from a file time, a number of seconds or milliseconds, or an ISO time; else None."""
+    if isinstance(value, str):
+        text = value.strip()
+        if re.fullmatch(r"\d{9,13}(\.\d+)?", text):
+            value = float(text)
+        else:
+            try:
+                parsed = datetime.datetime.fromisoformat(text.replace("Z", "+00:00").replace(" ", "T", 1))
+            except ValueError:
+                return None
+            if parsed.tzinfo is None:
+                parsed = parsed.astimezone()  # the machine's own local time
+            return int(parsed.timestamp())
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        return None
+    seconds = value / 1000 if value > 1e11 else value
+    return int(seconds) if seconds < 1e10 else None
+
+
+def _field(raw):
+    """{value[, at]} or {error}; anything else is no field."""
+    if not isinstance(raw, dict):
+        return None
+    if "error" in raw:
+        return {"error": raw["error"] if raw["error"] in FIELD_ERRORS else "읽지 못함"}
+    value = _text(raw.get("value"))
+    if value is None:
+        return None
+    field = {"value": value}
+    at = raw.get("at")
+    if isinstance(at, (str, int, float)) and not isinstance(at, bool):
+        field["at"] = at.strip()[:120] if isinstance(at, str) else at
+    return field
+
+
+def _same(left, right):
+    return left.strip().lower() == right.strip().lower()
+
+
+def normalize_agents(raw):
+    """Each well-formed agent with its fields, whether the model it ran differs from the one set for
+    it (`mismatch`, only when both were read) and when it was last seen (`observedAt`)."""
+    if not isinstance(raw, list):
+        return []
+    agents, seen = [], set()
+    for row in raw[:MAX_AGENTS]:
+        if not isinstance(row, dict):
+            continue
+        agent_id, label = _text(row.get("id"), 40), _text(row.get("label"))
+        if agent_id is None or label is None or agent_id in seen:
+            continue
+        seen.add(agent_id)
+        item = {"id": agent_id, "label": label, "note": _text(row.get("note"))}
+        for group, names in AGENT_FIELDS.items():
+            fields = row.get(group) if isinstance(row.get(group), dict) else {}
+            item[group] = {name: _field(fields.get(name)) for name in names}
+        configured, observed = item["configured"]["model"], item["observed"]["model"]
+        item["mismatch"] = bool(configured and observed and "value" in configured and "value" in observed
+                                and not _same(configured["value"], observed["value"]))
+        # A time the agent's own record gives, then the observed model's stamp (a log's time or the file's).
+        at = item["observed"]["at"]
+        stamp = _timestamp(at["value"]) if at and "value" in at else None
+        if stamp is None and observed and "value" in observed:
+            stamp = _timestamp(observed.get("at"))
+        item["observedAt"] = stamp
+        agents.append(item)
+    return agents
 
 
 def normalize(raw):
@@ -42,6 +123,11 @@ def normalize(raw):
                    "power": battery.get("power") if battery.get("power") in ("ac", "battery") else None}
     else:
         battery = None
+    agents = {}
+    if "agents" in raw:  # only machines with an agents.json carry the key
+        agents["agents"] = normalize_agents(raw["agents"])
+        if raw.get("agentsError") in FIELD_ERRORS:
+            agents["agentsError"] = raw["agentsError"]
     return {"system": raw["system"],
             "cpu": {"model": model[:120] if isinstance(model, str) and model.strip() else None,
                     "cores": _count(cpu.get("cores"), 4096), "load": load,
@@ -50,7 +136,7 @@ def normalize(raw):
             and used <= total else None,
             "disk": {"total": disk_total, "free": free, "percent": _share(disk_total - free, disk_total)}
             if disk_total and free is not None and free <= disk_total else None,
-            "battery": battery, "uptimeSeconds": _count(raw.get("uptimeSeconds"))}
+            "battery": battery, "uptimeSeconds": _count(raw.get("uptimeSeconds")), **agents}
 
 
 class HardwareMonitor:

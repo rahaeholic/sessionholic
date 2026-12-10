@@ -172,6 +172,193 @@ class MonitorTest(unittest.TestCase):
         self.assertEqual(len(calls), 2)
 
 
+class AgentsTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name)
+        (self.home / ".config/sessionholic").mkdir(parents=True)
+
+    def configure(self, agents):
+        (self.home / ".config/sessionholic/agents.json").write_text(json.dumps({"agents": agents}))
+        return hardware.agents(str(self.home))
+
+    def field(self, source):
+        return self.configure([{"id": "a", "label": "A", "configured": {"model": source}}])["agents"][0]["configured"]["model"]
+
+    def test_no_agents_file_leaves_the_reading_as_it_was(self):
+        self.assertIsNone(hardware.agents(str(self.home)))
+        before = reading(1, 2)
+        self.assertNotIn("agents", hardware_monitor.normalize(before))
+        monitor = hardware_monitor.HardwareMonitor([{"name": "m", "label": "M"}], lambda host: reading(1, 2),
+                                                   clock=lambda: 1000.0, threaded=False)
+        self.assertEqual(set(monitor.snapshot(refresh=True)["hosts"][0]),
+                         {"name", "label", "status", "refreshing", "fetchedAt", "error", "system", "cpu", "memory",
+                          "disk", "battery", "uptimeSeconds"})
+        with mock.patch.object(hardware, "macos", return_value=reading(1, 2)), \
+                mock.patch.object(hardware, "windows", return_value=reading(1, 2)), \
+                mock.patch.object(hardware.os.path, "expanduser", return_value=str(self.home)), \
+                mock.patch("builtins.print") as printed:
+            hardware.main()
+        self.assertEqual(json.loads(printed.call_args.args[0]), reading(1, 2))
+
+    def test_home_paths_on_a_mac_and_on_windows(self):
+        import ntpath
+        import posixpath
+        self.assertEqual(hardware.expand("~/.codex/config.toml", "/home/u", posixpath.join), "/home/u/.codex/config.toml")
+        self.assertEqual(hardware.expand("~\\.codex\\config.toml", "C:\\Users\\example", ntpath.join),
+                         "C:\\Users\\example\\.codex\\config.toml")
+        self.assertEqual(hardware.expand("~/.codex/config.toml", "C:\\Users\\example", ntpath.join),
+                         "C:\\Users\\example\\.codex/config.toml")
+        self.assertEqual(hardware.expand("D:\\logs\\run.log", "C:\\Users\\example", ntpath.join), "D:\\logs\\run.log")
+        self.assertEqual(hardware.expand("~user/x", "/home/u"), "~user/x")
+        seen = []
+
+        def read(path, limit, tail=False):
+            seen.append(path)
+            raise hardware.SourceError(hardware.MISSING)
+        with mock.patch.object(hardware, "read_bytes", read):
+            self.assertIsNone(hardware.agents("C:\\Users\\example", ntpath.join))
+        self.assertEqual(seen, ["C:\\Users\\example\\.config\\sessionholic\\agents.json"])
+
+    def test_each_kind_of_source(self):
+        (self.home / "settings.json").write_text(json.dumps({"agent": {"model": "model-a", "list": [{"effort": "high"}],
+                                                                       "secret": "never-sent"}}))
+        log = self.home / "logs"
+        log.mkdir()
+        (log / "run-1.log").write_text("2026-01-01T00:00:00Z model=old-model\n")
+        (log / "run-2.log").write_text("x" * 10 + "\n2026-12-01T09:00:00Z model=model-b\n2026-12-02T10:00:00Z model=model-c\n")
+        os.utime(log / "run-1.log", (1000, 1000))
+        os.utime(log / "run-2.log", (2000, 2000))
+        (self.home / "plain.log").write_text("using model-x\nusing model-y\n")
+        import sqlite3
+        connection = sqlite3.connect(str(self.home / "state.db"))
+        connection.execute("CREATE TABLE runs (at INTEGER, model TEXT)")
+        connection.executemany("INSERT INTO runs VALUES (?, ?)", [(1, "model-d"), (2, "model-e")])
+        connection.commit()
+        connection.close()
+        result = self.configure([{
+            "id": "first", "label": "첫째", "note": "예시",
+            "configured": {"model": {"value": "model-a"}, "effort": {"file": "~/settings.json", "json": "agent.list.0.effort"}},
+            "observed": {"model": {"file": "~/logs/run-*.log", "regex": r"(?P<at>\S+Z) model=(?P<value>\S+)"},
+                         "effort": {"sqlite": "~/state.db", "query": "SELECT model FROM runs ORDER BY at DESC LIMIT 1"}},
+        }, {
+            "id": "second", "label": "둘째",
+            "configured": {"model": {"file": "~/settings.json", "json": "agent.model"}},
+            "observed": {"model": {"glob": "~/plain.log", "regex": r"using (\S+)", "tail": 14}},
+        }])
+        first, second = result["agents"]
+        self.assertEqual(first["configured"], {"model": {"value": "model-a"},
+                                               "effort": {"value": "high", "at": int((self.home / "settings.json").stat().st_mtime)}})
+        self.assertEqual(first["observed"]["model"], {"value": "model-c", "at": "2026-12-02T10:00:00Z"},
+                         "the newest rotated log, its last match and its own time")
+        self.assertEqual(first["observed"]["effort"]["value"], "model-e")
+        self.assertEqual(first["note"], "예시")
+        self.assertEqual(second["observed"]["model"]["value"], "model-y")
+        self.assertEqual(self.field({"file": "~/plain.log", "regex": r"using (\S+)", "tail": 8}), {"error": "값 없음"},
+                         "only the file's tail is read")
+        self.assertEqual(second["observed"]["model"]["at"], int((self.home / "plain.log").stat().st_mtime))
+        self.assertNotIn("never-sent", json.dumps(result))
+        self.assertEqual(self.field({"value": "x" * 300})["value"], "x" * 120)
+        self.assertEqual(self.field({"file": "~/settings.json", "json": "agent"}), {"error": "값 없음"}, "no whole section")
+
+    def test_a_broken_source_marks_only_its_field(self):
+        (self.home / "broken.json").write_text("{not json")
+        (self.home / "log.txt").write_text("model=a\n")
+        (self.home / "state.db").write_bytes(b"")
+        cases = [
+            ({"file": "~/broken.json", "json": "a"}, "읽지 못함"),
+            ({"file": "~/missing.json", "json": "a"}, "파일 없음"),
+            ({"file": "~/missing-*.log", "regex": "(x)"}, "파일 없음"),
+            ({"file": "~/log.txt", "regex": "(unclosed"}, "설정 오류"),
+            ({"file": "~/log.txt", "regex": "model=a"}, "설정 오류"),
+            ({"file": "~/log.txt", "regex": "other=(\\w+)"}, "값 없음"),
+            ({"file": "~/log.txt", "regex": "(a)", "tail": 2 * 1024 * 1024}, "설정 오류"),
+            ({"sqlite": "~/state.db", "query": "DELETE FROM runs"}, "설정 오류"),
+            ({"sqlite": "~/state.db", "query": "SELECT 1; DROP TABLE runs"}, "설정 오류"),
+            ({"sqlite": "~/missing.db", "query": "SELECT 1"}, "파일 없음"),
+            ({"file": "~/log.txt"}, "설정 오류"),
+            ({"value": None}, "값 없음"),
+            ("model", "설정 오류"),
+        ]
+        for source, message in cases:
+            with self.subTest(source=source):
+                self.assertEqual(self.field(source), {"error": message})
+        result = self.configure([{"id": "ok", "label": "정상", "configured": {"model": {"value": "m"},
+                                                                         "effort": {"file": "~/broken.json", "json": "a"}}},
+                                 "not an agent", {"id": "no-label"}])
+        self.assertEqual([agent["id"] for agent in result["agents"]], ["ok"])
+        self.assertEqual(result["agents"][0]["configured"]["model"], {"value": "m"})
+        with mock.patch.object(hardware, "from_json", side_effect=MemoryError):
+            self.assertEqual(self.field({"file": "~/broken.json", "json": "a"}), {"error": "읽지 못함"})
+
+    def test_sqlite_reads_without_writing(self):
+        import sqlite3
+        path = self.home / "state.db"
+        connection = sqlite3.connect(str(path))
+        connection.execute("CREATE TABLE t (v TEXT)")
+        connection.execute("INSERT INTO t VALUES ('kept')")
+        connection.commit()
+        connection.close()
+        tricks = ["SELECT v FROM t WHERE 0 UNION SELECT load_extension('x')",
+                  "select v from t", "SELECT (SELECT count(*) FROM t)"]
+        self.assertEqual(self.field({"sqlite": str(path), "query": tricks[1]})["value"], "kept")
+        self.assertEqual(self.field({"sqlite": str(path), "query": tricks[2]})["value"], "1")
+        self.assertIn("error", self.field({"sqlite": str(path), "query": tricks[0]}))
+        with mock.patch.object(hardware, "SQLITE_SECONDS", -1):
+            slow = "SELECT count(*) FROM (WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n LIMIT 10000000) SELECT i FROM n)"
+            self.assertEqual(self.field({"sqlite": str(path), "query": slow}), {"error": "읽지 못함"}, "past the time limit")
+        connection = sqlite3.connect(str(path))
+        self.assertEqual(connection.execute("SELECT v FROM t").fetchall(), [("kept",)])
+        connection.close()
+
+    def test_a_broken_agents_file_and_the_limit(self):
+        path = self.home / ".config/sessionholic/agents.json"
+        path.write_text("{")
+        self.assertEqual(hardware.agents(str(self.home)), {"agents": [], "agentsError": "읽지 못함"})
+        path.write_text("[]")
+        self.assertEqual(hardware.agents(str(self.home)), {"agents": [], "agentsError": "설정 오류"})
+        many = self.configure([{"id": str(n), "label": str(n)} for n in range(20)])
+        self.assertEqual(len(many["agents"]), 16)
+        with mock.patch.object(hardware, "macos", return_value=reading(1, 2)), \
+                mock.patch.object(hardware, "windows", return_value=reading(1, 2)), \
+                mock.patch.object(hardware, "agents", side_effect=RuntimeError), \
+                mock.patch("builtins.print") as printed:
+            hardware.main()
+        output = json.loads(printed.call_args.args[0])
+        self.assertEqual((output["system"], output["agents"], output["agentsError"]), ("macos", [], "읽지 못함"))
+
+    def test_the_board_checks_agents_and_flags_a_different_model(self):
+        def agent(agent_id, configured, observed, **extra):
+            return {"id": agent_id, "label": agent_id.upper(), "configured": {"model": configured},
+                    "observed": {"model": observed, **extra}}
+        raw = reading(1, 2, agents=[
+            agent("same", {"value": "Model-A"}, {"value": " model-a", "at": 1765000000}),
+            agent("differs", {"value": "model-a"}, {"value": "model-b", "at": "2026-12-01T00:00:00Z"}),
+            agent("unread", {"value": "model-a"}, {"error": "파일 없음"}),
+            agent("stamped", {"error": "secret text here"}, {"value": "m", "at": 1},
+                  at={"value": "1765000000123"}),
+            agent("same", {"value": "dup"}, {"value": "dup"}),
+            {"id": "", "label": "x"}, {"label": "no id"}, "row", {"id": "x" * 80, "label": "long", "configured": "bad"},
+        ], agentsError="anything else")
+        agents = hardware_monitor.normalize(raw)["agents"]
+        self.assertNotIn("agentsError", hardware_monitor.normalize(raw))
+        by_id = {a["id"]: a for a in agents}
+        self.assertEqual(list(by_id), ["same", "differs", "unread", "stamped", "x" * 40])
+        self.assertEqual([by_id[k]["mismatch"] for k in by_id], [False, True, False, False, False])
+        self.assertEqual(by_id["same"]["observedAt"], 1765000000)
+        self.assertEqual(by_id["differs"]["observedAt"], 1796083200)
+        self.assertIsNone(by_id["unread"]["observedAt"])
+        self.assertEqual(by_id["stamped"]["observedAt"], 1765000000, "the agent's own time, in milliseconds")
+        self.assertEqual(by_id["stamped"]["configured"]["model"], {"error": "읽지 못함"}, "only fixed messages")
+        self.assertEqual(by_id["x" * 40]["configured"], {"model": None, "effort": None})
+        self.assertEqual(by_id["same"]["observed"]["effort"], None)
+        monitor = hardware_monitor.HardwareMonitor([{"name": "m", "label": "M"}], lambda host: raw,
+                                                   clock=lambda: 1000.0, threaded=False)
+        self.assertEqual(monitor.snapshot(refresh=True)["hosts"][0]["agents"], agents)
+        self.assertEqual(hardware_monitor.normalize(reading(1, 2, agents="bad"))["agents"], [])
+
+
 class HostsTest(unittest.TestCase):
     def load(self, rows):
         with tempfile.TemporaryDirectory() as directory:
