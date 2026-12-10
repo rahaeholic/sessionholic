@@ -332,9 +332,23 @@ class AgentPolicyTest(unittest.TestCase):
                 self.assertTrue(str(caught.exception).startswith(place), str(caught.exception))
                 self.path.write_text(json.dumps(policy))
                 result = hardware.agent_policy(str(self.home))
+                if ".observed.model" in place:  # the machine marks only that field, the rest still shows
+                    self.assertNotIn("error", result)
+                    self.assertEqual(result["agents"][0]["model"], "m")
+                    self.assertEqual(result["agents"][0]["observed"]["model"], {"error": "설정 오류"})
+                    continue
                 self.assertEqual((result["error"], result["revision"]), (str(caught.exception), hashlib.sha256(
                     self.path.read_bytes()).hexdigest()[:16]))
                 self.assertNotIn("agents", result)
+        mixed = {"version": 1, "agents": [
+            {"id": "good", "label": "정상", "model": "m1", "observed": {"model": {"value": "m1"}}},
+            {"id": "typo", "label": "오타", "model": "m2", "observed": {"model": {"file": "~/x", "regex": "(unclosed"},
+                                                                   "effort": {"value": "high"}}}]}
+        self.path.write_text(json.dumps(mixed))
+        good, typo = hardware.agent_policy(str(self.home))["agents"]
+        self.assertEqual((good["observed"]["model"], typo["model"]), ({"value": "m1"}, "m2"))
+        self.assertEqual(typo["observed"], {"model": {"error": "설정 오류"}, "effort": {"value": "high"}},
+                         "a wrongly written source marks only its own field")
         for text, message in (("{", "(파일): JSON 형식이 아닙니다."), (" " * (64 * 1024 + 1), "(파일): 64KB 이하여야 합니다.")):
             self.path.write_text(text)
             self.assertEqual(hardware.agent_policy(str(self.home))["error"], message)

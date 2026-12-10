@@ -214,8 +214,10 @@ def policy_source(source, where):
     return result
 
 
-def validate_policy(policy):
-    """The shared model policy, checked and tidied; a ValueError names the first wrong place, never a value."""
+def validate_policy(policy, check_sources=True):
+    """The shared model policy, checked and tidied; a ValueError names the first wrong place, never a value.
+
+    Without check_sources an observed source is left as written, for its reader to mark that one field."""
     if not isinstance(policy, dict) or type(policy.get("version")) is not int or policy["version"] != POLICY_VERSION:
         raise ValueError("version: 1이어야 합니다.")
     if set(policy) - {"version", "choices", "agents"}:
@@ -261,8 +263,8 @@ def validate_policy(policy):
         observed = agent.get("observed", {})
         if not isinstance(observed, dict) or set(observed) - set(POLICY_OBSERVED):
             raise ValueError(where + ".observed: model·effort·at만 쓸 수 있습니다.")
-        row["observed"] = {name: policy_source(observed[name], where + ".observed." + name)
-                           for name in POLICY_OBSERVED if name in observed}
+        row["observed"] = {name: policy_source(observed[name], where + ".observed." + name) if check_sources
+                           else observed[name] for name in POLICY_OBSERVED if name in observed}
         rows.append(row)
     return {"version": POLICY_VERSION, "choices": tidy, "agents": rows}
 
@@ -281,7 +283,7 @@ def read_policy_file(path):
         return None
 
 
-def parse_policy(data):
+def parse_policy(data, check_sources=True):
     """The checked policy from the file's bytes; ValueError when too large, not JSON or not in form."""
     if len(data) > POLICY_MAX_BYTES:
         raise ValueError("(파일): 64KB 이하여야 합니다.")
@@ -289,7 +291,7 @@ def parse_policy(data):
         policy = json.loads(data.decode("utf-8-sig"))
     except ValueError:
         raise ValueError("(파일): JSON 형식이 아닙니다.") from None
-    return validate_policy(policy)
+    return validate_policy(policy, check_sources)
 # --- end of shared model policy check ---
 
 
@@ -431,7 +433,8 @@ def read_source(source, home):
             raise SourceError(BAD_SOURCE)
         if "value" in source:
             return {"value": scalar(source["value"])[:MAX_VALUE]}
-        location = source.get("sqlite") or source.get("file") or source.get("glob")
+        places = [key for key in ("sqlite", "file", "glob") if key in source]
+        location = source[places[0]] if len(places) == 1 else None
         if not isinstance(location, str) or not location.strip():
             raise SourceError(BAD_SOURCE)
         path = pick(expand(location.strip(), home))
@@ -464,8 +467,8 @@ def agent_policy(home=None, join=os.path.join):
     """The machine's shared model policy with what each agent last used, or None without the file.
 
     The policy's own values go out with the result of each observed source it names, never the
-    sources' paths or anything else of the files read. A missing or broken source marks that
-    field only; a policy not in form is one message naming the wrong place.
+    sources' paths or anything else of the files read. A missing, unreadable or wrongly written
+    source marks that field only; a policy whose own form is wrong is one message naming the place.
     """
     home = home or os.path.expanduser("~")
     found = read_policy_file(join(home, *POLICY_FILE))
@@ -474,7 +477,7 @@ def agent_policy(home=None, join=os.path.join):
     data, modified = found
     head = {"revision": policy_revision(data), "modifiedAt": modified}
     try:
-        policy = parse_policy(data)
+        policy = parse_policy(data, check_sources=False)  # a broken source marks its own field
     except ValueError as exc:
         return dict(head, error=str(exc)[:200])
     agents = []
