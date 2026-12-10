@@ -586,6 +586,56 @@ if sys.stdin.buffer.read(1) == b"1":
 """
 
 
+def copy_windows_dacl(source, destination):
+    try:
+        if not stat.S_ISREG(os.lstat(source).st_mode):
+            return
+    except FileNotFoundError:
+        return
+
+    import ctypes
+    from ctypes import wintypes
+
+    file_object = 1  # SE_FILE_OBJECT
+    dacl_information = 0x00000004
+    dacl_protected = 0x1000  # SE_DACL_PROTECTED
+    protected_information = 0x80000000
+    unprotected_information = 0x20000000
+
+    security = ctypes.WinDLL("advapi32", use_last_error=True)
+    get_info = security.GetNamedSecurityInfoW
+    set_info = security.SetNamedSecurityInfoW
+    get_control = security.GetSecurityDescriptorControl
+    free = ctypes.WinDLL("kernel32").LocalFree
+    pointer = ctypes.c_void_p
+    pointer_out = ctypes.POINTER(pointer)
+    get_info.argtypes = (wintypes.LPCWSTR, ctypes.c_int, wintypes.DWORD,
+                         pointer_out, pointer_out, pointer_out, pointer_out, pointer_out)
+    get_info.restype = wintypes.DWORD
+    set_info.argtypes = (wintypes.LPCWSTR, ctypes.c_int, wintypes.DWORD, pointer, pointer, pointer, pointer)
+    set_info.restype = wintypes.DWORD
+    get_control.argtypes = (pointer, ctypes.POINTER(wintypes.WORD), ctypes.POINTER(wintypes.DWORD))
+    get_control.restype = wintypes.BOOL
+    free.argtypes = (pointer,)
+    free.restype = pointer
+
+    dacl, descriptor = pointer(), pointer()
+    error = get_info(source, file_object, dacl_information, None, None, ctypes.byref(dacl),
+                     None, ctypes.byref(descriptor))
+    if error:
+        raise ctypes.WinError(error)
+    try:
+        control, revision = wintypes.WORD(), wintypes.DWORD()
+        if not get_control(descriptor, ctypes.byref(control), ctypes.byref(revision)):
+            raise ctypes.WinError()
+        inheritance = protected_information if control.value & dacl_protected else unprotected_information
+        error = set_info(destination, file_object, dacl_information | inheritance, None, None, dacl, None)
+        if error:
+            raise ctypes.WinError(error)
+    finally:
+        free(descriptor)
+
+
 class PolicyWrite:
     def __init__(self, deadline, background=False):
         self.deadline = deadline
@@ -693,6 +743,14 @@ def replace_policy(path, data, updated, mode, write):
     destination = os.path.join(folder, prefix + str(max(time.time_ns(), last + 1)))
     write.publish_backup(backup_temp, destination)
     write.prepare_pruning([os.path.join(folder, old) for old in backups[:-4]])
+
+    # Keep the Windows API outside the watchdog gate and before the final revision check.
+    if os.name == "nt":
+        write.check_time()
+        try:
+            copy_windows_dacl(path, staged)
+        except OSError:
+            result["warning"] = "Windows 정책 파일의 권한을 복사하지 못했어요."
 
     with open_editable_policy(path) as handle:
         current, info = read_editable_policy(path, handle)

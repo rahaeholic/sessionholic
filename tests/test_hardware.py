@@ -112,6 +112,17 @@ class MonitorTest(unittest.TestCase):
         shown = monitor.public()["hosts"][0]
         self.assertEqual((shown["status"], shown["agentPolicy"]["revision"]), ("ready", updated["revision"]))
 
+    def test_a_successful_policy_edit_returns_the_worker_warning(self):
+        host = {"name": "fixture", "label": "시험 기기"}
+        policy = {"revision": "2" * 16}
+        warning = "Windows 정책 파일의 권한을 복사하지 못했어요."
+        monitor = hardware_monitor.HardwareMonitor([host], None, threaded=False,
+            editor=lambda host, edit: {"status": 200, "agentPolicy": policy, "warning": warning})
+
+        status, result = monitor.edit_policy({"host": "fixture", "revision": "1" * 16,
+                                              "agentId": "a", "model": "m", "effort": "high"})
+        self.assertEqual((status, result["revision"], result["warning"]), (200, policy["revision"], warning))
+
     def monitor(self, outputs, hosts=None):
         clock = [1000.0]
         calls = []
@@ -283,6 +294,86 @@ class AgentPolicyTest(unittest.TestCase):
         same = hardware.edit_policy({**request, "revision": shown["revision"]}, str(self.home))
         self.assertEqual(same["agentPolicy"]["revision"], shown["revision"])
         self.assertEqual(len(list(self.path.parent.glob("policy.json.bak-*"))), 5)
+
+    def test_windows_attempts_policy_dacl_copy_only_between_backup_and_replace(self):
+        for copy_error in (None, PermissionError("fixture DACL failure")):
+            with self.subTest(copy_error=copy_error):
+                self.write([{"id": "a", "label": "A", "model": "old"}])
+                path = str(self.path)
+                before = self.path.read_bytes()
+                updated = before.replace(b'"old"', b'"new"')
+                write = hardware.PolicyWrite(time.monotonic() + 10)
+                operations = mock.Mock()
+                operations.attach_mock(mock.Mock(wraps=os.rename), "backup")
+                operations.attach_mock(mock.Mock(side_effect=copy_error), "copy")
+                operations.attach_mock(mock.Mock(wraps=os.replace), "replace")
+                with mock.patch.object(hardware, "copy_windows_dacl", operations.copy), \
+                        mock.patch.object(hardware.os, "rename", operations.backup), \
+                        mock.patch.object(hardware.os, "replace", operations.replace), \
+                        mock.patch.object(hardware.os, "name", "nt"):
+                    result = hardware.replace_policy(path, before, updated, 0o600, write)
+
+                self.assertEqual(result["status"], 200)
+                self.assertEqual("warning" in result, copy_error is not None)
+                self.assertEqual(self.path.read_bytes(), updated)
+                staged, _ = operations.replace.call_args.args
+                backup_temp, backup = operations.backup.call_args.args
+                self.assertEqual(operations.mock_calls, [
+                    mock.call.backup(backup_temp, backup),
+                    mock.call.copy(path, staged),
+                    mock.call.replace(staged, path),
+                ])
+                self.assertNotEqual(backup_temp, staged)
+                self.assertEqual(Path(backup).read_bytes(), before)
+                self.assertEqual(list(self.path.parent.glob(".policy-*")), [])
+
+    @unittest.skipUnless(os.name == "nt", "requires the Windows file security APIs")
+    def test_windows_save_keeps_explicit_ace_and_inheritance(self):
+        def icacls(path, *args):
+            subprocess.run(["icacls.exe", str(path), *args], check=True, capture_output=True, timeout=10)
+
+        def dacl(path):
+            snapshot = self.home / "acl.txt"
+            icacls(path, "/save", str(snapshot))
+            return snapshot.read_text(encoding="utf-16-le").splitlines()[1]
+
+        for protected in (False, True):
+            with self.subTest(protected=protected):
+                self.path.unlink(missing_ok=True)
+                shown = self.write([{"id": "a", "label": "A", "model": "old"}],
+                                   choices={"models": ["old", "new"], "efforts": ["high"]})
+                inherited = dacl(self.path)
+                if protected:
+                    icacls(self.path, "/inheritance:d")
+                icacls(self.path, "/grant", "*S-1-5-19:(R)")
+                expected = dacl(self.path)
+                self.assertNotEqual(inherited, expected)
+                request = {"revision": shown["revision"], "agentId": "a", "model": "new", "effort": "high"}
+                previous_backups = set(self.path.parent.glob("policy.json.bak-*"))
+
+                result = hardware.edit_policy(request, str(self.home))
+
+                self.assertEqual(result["status"], 200)
+                self.assertNotIn("warning", result)
+                self.assertEqual(dacl(self.path), expected)
+                backup, = set(self.path.parent.glob("policy.json.bak-*")) - previous_backups
+                self.assertEqual(dacl(backup), inherited)
+
+    @unittest.skipIf(os.name == "nt", "POSIX file modes")
+    def test_posix_policy_edit_keeps_file_modes_without_copying_windows_dacl(self):
+        shown = self.write([{"id": "a", "label": "A", "model": "old"}],
+                           choices={"models": ["old", "new"], "efforts": ["high"]})
+        self.path.chmod(0o640)
+        request = {"revision": shown["revision"], "agentId": "a", "model": "new", "effort": "high"}
+        with mock.patch.object(hardware, "copy_windows_dacl") as copy_dacl:
+            result = hardware.edit_policy(request, str(self.home))
+
+        copy_dacl.assert_not_called()
+        self.assertEqual(result["status"], 200)
+        self.assertNotIn("warning", result)
+        backup, = self.path.parent.glob("policy.json.bak-*")
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o640)
+        self.assertEqual(backup.stat().st_mode & 0o777, 0o640)
 
     def test_edit_detects_external_changes_between_open_read_and_replace(self):
         rename, open_file, path_stat = os.rename, os.open, os.stat

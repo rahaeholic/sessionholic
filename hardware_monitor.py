@@ -227,7 +227,10 @@ class HardwareMonitor:
                     row["policyGeneration"] += 1
                 if status == 409:
                     return 409, {"error": "다른 곳에서 바뀌었어요.", "agentPolicy": policy}
-                return 200, {"revision": policy["revision"], "agentPolicy": policy}
+                response = {"revision": policy["revision"], "agentPolicy": policy}
+                if isinstance(result.get("warning"), str):
+                    response["warning"] = result["warning"]
+                return 200, response
             if status == 400:
                 messages = {"choice": "목록에서 모델과 추론을 골라 주세요.",
                             "agent": "등록된 에이전트를 찾지 못했어요."}
