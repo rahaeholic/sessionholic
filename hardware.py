@@ -570,6 +570,8 @@ def replace_policy(path, data, updated, mode, deadline):
     folder, name = os.path.split(path)
     prefix = name + ".bak-"
     staged = backup_temp = backup = None
+    retirement = None
+    retired = []
     try:
         staged = policy_temp(path, updated, mode)
         backup_temp = policy_temp(path, data, mode)
@@ -579,30 +581,41 @@ def replace_policy(path, data, updated, mode, deadline):
                              and re.fullmatch(r"[0-9]{19}", entry.name[len(prefix):])
                              and entry.is_file(follow_symlinks=False))
         result = {"status": 200, "agentPolicy": policy_view(updated, modified)}
-        # Recheck after staging too, in case an editor outside the board saved in the meantime.
+        if time.monotonic() >= deadline:
+            return {"status": 504}
+        last = int(backups[-1][len(prefix):]) if backups else 0
+        destination = os.path.join(folder, prefix + str(max(time.time_ns(), last + 1)))
+        os.rename(backup_temp, destination)
+        backup, backup_temp = destination, None
+        if len(backups) > 4:
+            # Keep the old backups recoverable until the policy has been replaced.
+            retirement = tempfile.mkdtemp(prefix=".policy-retired-", dir=folder)
+            for old in backups[:-4]:
+                os.rename(os.path.join(folder, old), os.path.join(retirement, old))
+                retired.append(old)
+        # This is the last file operation before replace, including after backup preparation.
         current = editable_policy_file(path)
         if current[0] != data:
             return policy_conflict(current[:2])
         if time.monotonic() >= deadline:
             return {"status": 504}
-        last = int(backups[-1][len(prefix):]) if backups else 0
-        backup = os.path.join(folder, prefix + str(max(time.time_ns(), last + 1)))
-        os.rename(backup_temp, backup)
-        backup_temp = None
-        # A failed cleanup must leave the current policy in place.
-        for old in backups[:-4]:
-            os.unlink(os.path.join(folder, old))
-        if time.monotonic() >= deadline:
-            return {"status": 504}
         os.replace(staged, path)
         staged = backup = None  # from here the new policy is committed
     finally:
-        for leftover in (staged, backup_temp, backup):
-            if leftover:
-                try:
-                    os.unlink(leftover)
-                except FileNotFoundError:
-                    pass
+        try:
+            if retirement and staged is not None:
+                for old in retired:
+                    os.rename(os.path.join(retirement, old), os.path.join(folder, old))
+                os.rmdir(retirement)
+            elif retirement:
+                shutil.rmtree(retirement, ignore_errors=True)
+        finally:
+            for leftover in (staged, backup_temp, backup):
+                if leftover:
+                    try:
+                        os.unlink(leftover)
+                    except FileNotFoundError:
+                        pass
     return result
 
 
