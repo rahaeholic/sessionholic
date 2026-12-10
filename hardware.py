@@ -594,46 +594,57 @@ def copy_windows_dacl(source, destination):
         return
 
     import ctypes
+    import struct
     from ctypes import wintypes
 
-    file_object = 1  # SE_FILE_OBJECT
     dacl_information = 0x00000004
-    dacl_protected = 0x1000  # SE_DACL_PROTECTED
-    protected_information = 0x80000000
-    unprotected_information = 0x20000000
+    auto_inherit_req = 0x0100  # SE_DACL_AUTO_INHERIT_REQ
+    auto_inherited = 0x0400  # SE_DACL_AUTO_INHERITED
+    dacl_flags = 0x000C | auto_inherit_req | auto_inherited | 0x1000  # PRESENT, DEFAULTED, PROTECTED
+    insufficient_buffer = 122
 
     security = ctypes.WinDLL("advapi32", use_last_error=True)
-    get_info = security.GetNamedSecurityInfoW
-    set_info = security.SetNamedSecurityInfoW
-    get_control = security.GetSecurityDescriptorControl
-    free = ctypes.WinDLL("kernel32").LocalFree
-    pointer = ctypes.c_void_p
-    pointer_out = ctypes.POINTER(pointer)
-    get_info.argtypes = (wintypes.LPCWSTR, ctypes.c_int, wintypes.DWORD,
-                         pointer_out, pointer_out, pointer_out, pointer_out, pointer_out)
-    get_info.restype = wintypes.DWORD
-    set_info.argtypes = (wintypes.LPCWSTR, ctypes.c_int, wintypes.DWORD, pointer, pointer, pointer, pointer)
-    set_info.restype = wintypes.DWORD
-    get_control.argtypes = (pointer, ctypes.POINTER(wintypes.WORD), ctypes.POINTER(wintypes.DWORD))
-    get_control.restype = wintypes.BOOL
-    free.argtypes = (pointer,)
-    free.restype = pointer
+    get_info = security.GetFileSecurityW
+    set_info = security.SetFileSecurityW
+    get_info.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_void_p,
+                         wintypes.DWORD, ctypes.POINTER(wintypes.DWORD))
+    set_info.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_void_p)
+    get_info.restype = set_info.restype = wintypes.BOOL
 
-    dacl, descriptor = pointer(), pointer()
-    error = get_info(source, file_object, dacl_information, None, None, ctypes.byref(dacl),
-                     None, ctypes.byref(descriptor))
-    if error:
-        raise ctypes.WinError(error)
-    try:
-        control, revision = wintypes.WORD(), wintypes.DWORD()
-        if not get_control(descriptor, ctypes.byref(control), ctypes.byref(revision)):
+    def read_descriptor(path):
+        needed = wintypes.DWORD()
+        get_info(path, dacl_information, None, 0, ctypes.byref(needed))
+        if ctypes.get_last_error() != insufficient_buffer or not needed.value:
             raise ctypes.WinError()
-        inheritance = protected_information if control.value & dacl_protected else unprotected_information
-        error = set_info(destination, file_object, dacl_information | inheritance, None, None, dacl, None)
-        if error:
-            raise ctypes.WinError(error)
-    finally:
-        free(descriptor)
+        descriptor = ctypes.create_string_buffer(needed.value)
+        if not get_info(path, dacl_information, descriptor, len(descriptor), ctypes.byref(needed)):
+            raise ctypes.WinError()
+        return descriptor
+
+    def dacl_state(descriptor):
+        # SECURITY_DESCRIPTOR_RELATIVE stores Control at byte 2 and the DACL offset at byte 16.
+        control = struct.unpack_from("<H", descriptor, 2)[0]
+        offset = struct.unpack_from("<I", descriptor, 16)[0]
+        acl = None
+        if offset:
+            revision, _, _, count = struct.unpack_from("<BBHH", descriptor, offset)
+            start = end = offset + 8  # ACL header
+            for _ in range(count):
+                end += struct.unpack_from("<H", descriptor, end + 2)[0]  # ACE_HEADER.AceSize
+            acl = (revision, descriptor[start:end])
+        return control & dacl_flags, acl
+
+    descriptor = read_descriptor(source)
+    expected = dacl_state(descriptor)
+    # SetFileSecurity writes the supplied DACL without walking the parent hierarchy.
+    # Windows expects AUTO_INHERIT_REQ on input to retain AUTO_INHERITED on disk (KB102102).
+    if expected[0] & auto_inherited:
+        control = struct.unpack_from("<H", descriptor, 2)[0]
+        struct.pack_into("<H", descriptor, 2, control | auto_inherit_req)
+    if not set_info(destination, dacl_information, descriptor):
+        raise ctypes.WinError()
+    if dacl_state(read_descriptor(destination)) != expected:
+        raise OSError("Windows did not preserve the policy DACL")
 
 
 class PolicyWrite:

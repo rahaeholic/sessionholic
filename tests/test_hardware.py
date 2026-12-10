@@ -1,9 +1,11 @@
 import base64
+import ctypes
 import hashlib
 import http.client
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -327,6 +329,65 @@ class AgentPolicyTest(unittest.TestCase):
                 self.assertEqual(Path(backup).read_bytes(), before)
                 self.assertEqual(list(self.path.parent.glob(".policy-*")), [])
 
+    def test_windows_dacl_copy_preserves_inherited_aces_and_verifies_readback(self):
+        def ace(flags, account):
+            sid = struct.pack("<BB6sI", 1, 1, b"\x00" * 5 + b"\x05", account)
+            return struct.pack("<BBHI", 0, flags, 8 + len(sid), 0x120089) + sid
+
+        def descriptor(control, *aces):
+            entries = b"".join(aces)
+            acl = struct.pack("<BBHHH", 2, 0, 8 + len(entries), len(aces), 0) + entries
+            return struct.pack("<BBHIIII", 1, 0, control, 0, 0, 0, 20) + acl
+
+        explicit, original_inherited, folder_inherited = ace(0, 20), ace(0x10, 19), ace(0x10, 18)
+        paths = [str(self.path), str(self.path.with_suffix(".staged"))]
+        self.path.write_text("{}")
+        for control, changed in (
+                (0x8004, None), (0x8404, None), (0x9004, None), (0x9404, None),
+                (0x8404, "ace"), (0x8404, "control")):
+            with self.subTest(control=hex(control), changed=changed):
+                entries = (explicit,) if control & 0x1000 else (explicit, original_inherited)
+                source = descriptor(control, *entries)
+                staged = descriptor(0x8404, folder_inherited)
+                readback = source
+                if changed == "ace":
+                    readback = descriptor(control, explicit, folder_inherited)
+                elif changed == "control":
+                    readback = descriptor(control ^ 0x0400, *entries)
+                events = []
+
+                def get_info(path, flags, buffer, size, needed):
+                    self.assertEqual(flags, 4)
+                    value = source if path == paths[0] else staged
+                    needed._obj.value = len(value)
+                    if not size:
+                        return False
+                    events.append(("read", path))
+                    ctypes.memmove(buffer, value, len(value))
+                    return True
+
+                def set_info(path, flags, buffer):
+                    nonlocal staged
+                    events.append(("write", path))
+                    self.assertEqual(flags, 4)
+                    request_control = control | (0x0100 if control & 0x0400 else 0)
+                    self.assertEqual(buffer.raw, descriptor(request_control, *entries))
+                    self.assertEqual(staged, descriptor(0x8404, folder_inherited))
+                    staged = readback
+                    return True
+
+                security = mock.Mock()
+                security.GetFileSecurityW.side_effect = get_info
+                security.SetFileSecurityW.side_effect = set_info
+                with mock.patch.object(ctypes, "WinDLL", create=True, return_value=security), \
+                        mock.patch.object(ctypes, "get_last_error", create=True, return_value=122):
+                    if changed:
+                        with self.assertRaisesRegex(OSError, "did not preserve"):
+                            hardware.copy_windows_dacl(*paths)
+                    else:
+                        hardware.copy_windows_dacl(*paths)
+                self.assertEqual(events, [("read", paths[0]), ("write", paths[1]), ("read", paths[1])])
+
     @unittest.skipUnless(os.name == "nt", "requires the Windows file security APIs")
     def test_windows_save_keeps_explicit_ace_and_inheritance(self):
         def icacls(path, *args):
@@ -337,15 +398,27 @@ class AgentPolicyTest(unittest.TestCase):
             icacls(path, "/save", str(snapshot))
             return snapshot.read_text(encoding="utf-16-le").splitlines()[1]
 
-        for protected in (False, True):
-            with self.subTest(protected=protected):
+        for kind in ("inherited", "protected", "moved"):
+            with self.subTest(kind=kind):
                 self.path.unlink(missing_ok=True)
                 shown = self.write([{"id": "a", "label": "A", "model": "old"}],
                                    choices={"models": ["old", "new"], "efforts": ["high"]})
                 inherited = dacl(self.path)
-                if protected:
-                    icacls(self.path, "/inheritance:d")
-                icacls(self.path, "/grant", "*S-1-5-19:(R)")
+                source = self.path
+                if kind == "protected":
+                    icacls(source, "/inheritance:d")
+                elif kind == "moved":
+                    former_parent = self.home / "former-parent"
+                    former_parent.mkdir()
+                    icacls(former_parent, "/grant", "*S-1-5-19:(OI)(CI)(R)")
+                    source = former_parent / self.path.name
+                    source.write_bytes(self.path.read_bytes())
+                icacls(source, "/grant", "*S-1-5-20:(R)")
+                if kind == "moved":
+                    before_move = dacl(source)
+                    os.replace(source, self.path)
+                    self.assertEqual(dacl(self.path), before_move)
+                    self.assertRegex(before_move, r"\(A;ID;[^)]*;;;(?:LS|S-1-5-19)\)")
                 expected = dacl(self.path)
                 self.assertNotEqual(inherited, expected)
                 request = {"revision": shown["revision"], "agentId": "a", "model": "new", "effort": "high"}
