@@ -586,6 +586,67 @@ if sys.stdin.buffer.read(1) == b"1":
 """
 
 
+def copy_windows_dacl(source, destination):
+    try:
+        if not stat.S_ISREG(os.lstat(source).st_mode):
+            return
+    except FileNotFoundError:
+        return
+
+    import ctypes
+    import struct
+    from ctypes import wintypes
+
+    dacl_information = 0x00000004
+    auto_inherit_req = 0x0100  # SE_DACL_AUTO_INHERIT_REQ
+    auto_inherited = 0x0400  # SE_DACL_AUTO_INHERITED
+    dacl_flags = 0x000C | auto_inherit_req | auto_inherited | 0x1000  # PRESENT, DEFAULTED, PROTECTED
+    insufficient_buffer = 122
+
+    security = ctypes.WinDLL("advapi32", use_last_error=True)
+    get_info = security.GetFileSecurityW
+    set_info = security.SetFileSecurityW
+    get_info.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_void_p,
+                         wintypes.DWORD, ctypes.POINTER(wintypes.DWORD))
+    set_info.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_void_p)
+    get_info.restype = set_info.restype = wintypes.BOOL
+
+    def read_descriptor(path):
+        needed = wintypes.DWORD()
+        get_info(path, dacl_information, None, 0, ctypes.byref(needed))
+        if ctypes.get_last_error() != insufficient_buffer or not needed.value:
+            raise ctypes.WinError()
+        descriptor = ctypes.create_string_buffer(needed.value)
+        if not get_info(path, dacl_information, descriptor, len(descriptor), ctypes.byref(needed)):
+            raise ctypes.WinError()
+        return descriptor
+
+    def dacl_state(descriptor):
+        # SECURITY_DESCRIPTOR_RELATIVE stores Control at byte 2 and the DACL offset at byte 16.
+        control = struct.unpack_from("<H", descriptor, 2)[0]
+        offset = struct.unpack_from("<I", descriptor, 16)[0]
+        acl = None
+        if offset:
+            revision, _, _, count = struct.unpack_from("<BBHH", descriptor, offset)
+            start = end = offset + 8  # ACL header
+            for _ in range(count):
+                end += struct.unpack_from("<H", descriptor, end + 2)[0]  # ACE_HEADER.AceSize
+            acl = (revision, descriptor[start:end])
+        return control & dacl_flags, acl
+
+    descriptor = read_descriptor(source)
+    expected = dacl_state(descriptor)
+    # SetFileSecurity writes the supplied DACL without walking the parent hierarchy.
+    # Windows expects AUTO_INHERIT_REQ on input to retain AUTO_INHERITED on disk (KB102102).
+    if expected[0] & auto_inherited:
+        control = struct.unpack_from("<H", descriptor, 2)[0]
+        struct.pack_into("<H", descriptor, 2, control | auto_inherit_req)
+    if not set_info(destination, dacl_information, descriptor):
+        raise ctypes.WinError()
+    if dacl_state(read_descriptor(destination)) != expected:
+        raise OSError("Windows did not preserve the policy DACL")
+
+
 class PolicyWrite:
     def __init__(self, deadline, background=False):
         self.deadline = deadline
@@ -693,6 +754,14 @@ def replace_policy(path, data, updated, mode, write):
     destination = os.path.join(folder, prefix + str(max(time.time_ns(), last + 1)))
     write.publish_backup(backup_temp, destination)
     write.prepare_pruning([os.path.join(folder, old) for old in backups[:-4]])
+
+    # Keep the Windows API outside the watchdog gate and before the final revision check.
+    if os.name == "nt":
+        write.check_time()
+        try:
+            copy_windows_dacl(path, staged)
+        except OSError:
+            result["warning"] = "Windows 정책 파일의 권한을 복사하지 못했어요."
 
     with open_editable_policy(path) as handle:
         current, info = read_editable_policy(path, handle)
