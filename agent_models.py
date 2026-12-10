@@ -40,29 +40,24 @@ def policy_text(value, where, required=True):
 
 
 def policy_source(source, where):
-    """Where one observed value is read: a value, a file (or glob) with json or regex, or a sqlite SELECT."""
+    """Where one observed value is read: a value, or a file (or glob) with json or regex. SQLite is not
+    read: an agent that keeps its state there writes what it ran to a log or JSON file instead."""
     if not isinstance(source, dict):
         raise ValueError(where + ": 읽을 곳이 필요합니다.")
     keys = set(source)
     if keys == {"value"}:
         return {"value": policy_text(source["value"], where + ".value")}
-    places = keys & {"file", "glob", "sqlite"}
+    if "sqlite" in keys:
+        raise ValueError(where + ".sqlite: SQLite 관측은 지원하지 않습니다.")
+    places = keys & {"file", "glob"}
     if len(places) != 1 or "value" in keys:
-        raise ValueError(where + ": value·file·glob·sqlite 중 하나만 쓸 수 있습니다.")
+        raise ValueError(where + ": value·file·glob 중 하나만 쓸 수 있습니다.")
     place = places.pop()
     path = source[place]
     if not isinstance(path, str) or not path.strip() or len(path) > 1024:
         raise ValueError(where + "." + place + ": 경로가 필요합니다.")
     result = {place: path.strip()}
-    if place == "sqlite":
-        query = source.get("query")
-        if keys != {"sqlite", "query"} or not isinstance(query, str) or len(query) > 2000:
-            raise ValueError(where + ": sqlite에는 query만 함께 씁니다.")
-        statement = query.strip().rstrip(";").strip()
-        if not re.match(r"(?is)select\b", statement) or ";" in statement:
-            raise ValueError(where + ".query: SELECT 한 문장만 쓸 수 있습니다.")
-        result["query"] = statement
-    elif keys == {place, "json"}:
+    if keys == {place, "json"}:
         dotted = source["json"]
         if not isinstance(dotted, str) or len(dotted) > 200 or "" in dotted.split("."):
             raise ValueError(where + ".json: 점으로 이은 경로가 필요합니다.")
@@ -71,7 +66,7 @@ def policy_source(source, where):
         pattern, tail = source["regex"], source.get("tail", POLICY_DEFAULT_TAIL)
         try:
             expression = re.compile(pattern) if isinstance(pattern, str) and len(pattern) <= 500 else None
-        except re.error:
+        except Exception:  # re.error, and OverflowError or RecursionError from a pattern too large to build
             expression = None
         if expression is None or ("value" not in expression.groupindex and expression.groups < 1):
             raise ValueError(where + ".regex: 값을 담을 그룹이 있는 정규식이 필요합니다.")

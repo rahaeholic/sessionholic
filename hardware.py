@@ -175,29 +175,24 @@ def policy_text(value, where, required=True):
 
 
 def policy_source(source, where):
-    """Where one observed value is read: a value, a file (or glob) with json or regex, or a sqlite SELECT."""
+    """Where one observed value is read: a value, or a file (or glob) with json or regex. SQLite is not
+    read: an agent that keeps its state there writes what it ran to a log or JSON file instead."""
     if not isinstance(source, dict):
         raise ValueError(where + ": 읽을 곳이 필요합니다.")
     keys = set(source)
     if keys == {"value"}:
         return {"value": policy_text(source["value"], where + ".value")}
-    places = keys & {"file", "glob", "sqlite"}
+    if "sqlite" in keys:
+        raise ValueError(where + ".sqlite: SQLite 관측은 지원하지 않습니다.")
+    places = keys & {"file", "glob"}
     if len(places) != 1 or "value" in keys:
-        raise ValueError(where + ": value·file·glob·sqlite 중 하나만 쓸 수 있습니다.")
+        raise ValueError(where + ": value·file·glob 중 하나만 쓸 수 있습니다.")
     place = places.pop()
     path = source[place]
     if not isinstance(path, str) or not path.strip() or len(path) > 1024:
         raise ValueError(where + "." + place + ": 경로가 필요합니다.")
     result = {place: path.strip()}
-    if place == "sqlite":
-        query = source.get("query")
-        if keys != {"sqlite", "query"} or not isinstance(query, str) or len(query) > 2000:
-            raise ValueError(where + ": sqlite에는 query만 함께 씁니다.")
-        statement = query.strip().rstrip(";").strip()
-        if not re.match(r"(?is)select\b", statement) or ";" in statement:
-            raise ValueError(where + ".query: SELECT 한 문장만 쓸 수 있습니다.")
-        result["query"] = statement
-    elif keys == {place, "json"}:
+    if keys == {place, "json"}:
         dotted = source["json"]
         if not isinstance(dotted, str) or len(dotted) > 200 or "" in dotted.split("."):
             raise ValueError(where + ".json: 점으로 이은 경로가 필요합니다.")
@@ -206,7 +201,7 @@ def policy_source(source, where):
         pattern, tail = source["regex"], source.get("tail", POLICY_DEFAULT_TAIL)
         try:
             expression = re.compile(pattern) if isinstance(pattern, str) and len(pattern) <= 500 else None
-        except re.error:
+        except Exception:  # re.error, and OverflowError or RecursionError from a pattern too large to build
             expression = None
         if expression is None or ("value" not in expression.groupindex and expression.groups < 1):
             raise ValueError(where + ".regex: 값을 담을 그룹이 있는 정규식이 필요합니다.")
@@ -336,9 +331,7 @@ def parse_policy(data, lenient=False):
 
 MAX_VALUE = 120
 MAX_JSON_BYTES = 4 * 1024 * 1024
-SQLITE_SECONDS = 2
-READ_SECONDS = 6  # all observed sources together: the board waits 20 s for the whole machine
-MISSING, UNREADABLE, NO_VALUE, BAD_SOURCE, TIMED_OUT = "파일 없음", "읽지 못함", "값 없음", "설정 오류", "시간 초과"
+MISSING, UNREADABLE, NO_VALUE, BAD_SOURCE = "파일 없음", "읽지 못함", "값 없음", "설정 오류"
 
 
 class SourceError(Exception):
@@ -425,7 +418,7 @@ def from_json(path, dotted):
 def from_regex(path, pattern, tail):
     try:
         expression = re.compile(pattern)
-    except (re.error, TypeError):
+    except Exception:  # re.error, OverflowError, RecursionError: a pattern it cannot build
         raise SourceError(BAD_SOURCE) from None
     if "value" not in expression.groupindex and expression.groups < 1:
         raise SourceError(BAD_SOURCE)
@@ -439,73 +432,23 @@ def from_regex(path, pattern, tail):
     return value, at.strip() if isinstance(at, str) and at.strip() else None
 
 
-def sqlite_uri(path):
-    """A read-only URI that leaves no file behind: a WAL database with no -wal file (no writer since
-    its last close) is opened immutable, since a read-only open would create -wal and -shm there."""
-    from pathlib import Path
-    uri = Path(os.path.abspath(path)).as_uri() + "?mode=ro"
-    with open(path, "rb") as handle:
-        header = handle.read(100)
-    if not header.startswith(b"SQLite format 3\x00") or header[18:20] != b"\x02\x02":
-        return uri  # a rollback-journal database: reading creates nothing
-    wal, shm = os.path.exists(path + "-wal"), os.path.exists(path + "-shm")
-    if not wal:
-        return uri + "&immutable=1"
-    if not shm:
-        raise SourceError(UNREADABLE)  # reading would have to create -shm
-    return uri
-
-
-def from_sqlite(path, query, deadline):
-    """The first column of the first row of one SELECT, on a read-only connection within a time limit
-    (its own, and what is left of all the sources' time)."""
-    import sqlite3
-    statement = query.strip().rstrip(";").strip()
-    if not re.match(r"(?is)select\b", statement) or ";" in statement:
-        raise SourceError(BAD_SOURCE)
-    if not os.path.isfile(path):
-        raise SourceError(MISSING)
-    limit = min(time.monotonic() + SQLITE_SECONDS, deadline)
-    if limit <= time.monotonic():
-        raise SourceError(TIMED_OUT)
-    allowed = {sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION}
-    connection = None
-    try:
-        connection = sqlite3.connect(sqlite_uri(path), uri=True, timeout=max(0.0, min(1.0, limit - time.monotonic())))
-        connection.set_authorizer(lambda action, *_: sqlite3.SQLITE_OK if action in allowed else sqlite3.SQLITE_DENY)
-        connection.set_progress_handler(lambda: 1 if time.monotonic() > limit else 0, 1000)
-        row = connection.execute(statement).fetchone()
-    except (sqlite3.Error, OSError):
-        raise SourceError(TIMED_OUT if time.monotonic() > limit else UNREADABLE) from None
-    finally:
-        if connection is not None:
-            connection.close()
-    if not row:
-        raise SourceError(NO_VALUE)
-    return scalar(row[0])
-
-
-def read_source(source, home, deadline=None):
-    """{value[, at]} for one observed field, or {error} with a short fixed message."""
+def read_source(source, home):
+    """{value[, at]} for one observed field, or {error} with a short fixed message. Each source is
+    read on its own (a bounded tail or file), so one never takes another's time."""
     try:
         if not isinstance(source, dict) or source.get("invalid"):
             raise SourceError(BAD_SOURCE)
-        if deadline is not None and time.monotonic() >= deadline and "value" not in source:
-            raise SourceError(TIMED_OUT)
-        deadline = time.monotonic() + READ_SECONDS if deadline is None else deadline
         if "value" in source:
             return {"value": scalar(source["value"])[:MAX_VALUE]}
-        places = [key for key in ("sqlite", "file", "glob") if key in source]
+        places = [key for key in ("file", "glob") if key in source]
         location = source[places[0]] if len(places) == 1 else None
         if not isinstance(location, str) or not location.strip():
             raise SourceError(BAD_SOURCE)
         path = pick(expand(location.strip(), home))
         at = None
         if "sqlite" in source:
-            if not isinstance(source.get("query"), str):
-                raise SourceError(BAD_SOURCE)
-            value = from_sqlite(path, source["query"], deadline)
-        elif isinstance(source.get("json"), str) and source["json"]:
+            raise SourceError(BAD_SOURCE)
+        if isinstance(source.get("json"), str) and source["json"]:
             value = from_json(path, source["json"])
         elif isinstance(source.get("regex"), str):
             tail = source.get("tail", POLICY_DEFAULT_TAIL)
@@ -529,10 +472,9 @@ def agent_policy(home=None, join=os.path.join):
     """The machine's shared model policy with what each agent last used, or None without the file.
 
     The policy's own values go out with the result of each observed source it names, never the
-    sources' paths or anything else of the files read. A missing, unreadable, slow or wrongly
-    written source marks that field only, a wrong agent is left out (its message in `problems`),
-    and only a file whose own frame is wrong is one message naming the place. All the sources
-    share READ_SECONDS so the machine's reading always arrives.
+    sources' paths or anything else of the files read. A missing, unreadable or wrongly written
+    source marks that field only, a wrong agent is left out (its message in `problems`), and only
+    a file whose own frame is wrong is one message naming the place.
     """
     home = home or os.path.expanduser("~")
     found = read_policy_file(join(home, *POLICY_FILE))
@@ -544,11 +486,10 @@ def agent_policy(home=None, join=os.path.join):
         policy = parse_policy(data, lenient=True)  # a wrong agent or source never hides the rest
     except ValueError as exc:
         return dict(head, error=str(exc)[:200])
-    deadline = time.monotonic() + READ_SECONDS
     agents = []
     for agent in policy["agents"]:
         row = {key: value for key, value in agent.items() if key != "observed"}
-        row["observed"] = {name: read_source(source, home, deadline) for name, source in agent["observed"].items()}
+        row["observed"] = {name: read_source(source, home) for name, source in agent["observed"].items()}
         agents.append(row)
     return dict(head, version=policy["version"], choices=policy["choices"], agents=agents,
                 problems=[problem[:200] for problem in policy["problems"][:20]])

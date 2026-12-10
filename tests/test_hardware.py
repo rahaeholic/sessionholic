@@ -235,18 +235,13 @@ class AgentPolicyTest(unittest.TestCase):
         os.utime(log / "run-1.log", (1000, 1000))
         os.utime(log / "run-2.log", (2000, 2000))
         (self.home / "plain.log").write_text("using model-x\nusing model-y\n")
-        import sqlite3
-        connection = sqlite3.connect(str(self.home / "state.db"))
-        connection.execute("CREATE TABLE runs (at INTEGER, model TEXT)")
-        connection.executemany("INSERT INTO runs VALUES (?, ?)", [(1, "model-d"), (1765000000, "model-e")])
-        connection.commit()
-        connection.close()
+        (self.home / "last-run.json").write_text(json.dumps({"finishedAt": 1765000000}))
         result = self.write([{
             "id": "first", "label": "첫째", "note": "예시", "surfaces": ["slack", "app", "slack"],
             "model": " model-a ", "effort": "high", "fallback": {"model": "model-f"},
             "observed": {"model": {"file": "~/logs/run-*.log", "regex": r"(?P<at>\S+Z) model=(?P<value>\S+)"},
                          "effort": {"file": "~/settings.json", "json": "agent.runs.0.effort"},
-                         "at": {"sqlite": "~/state.db", "query": "SELECT max(at) FROM runs;"}},
+                         "at": {"file": "~/last-run.json", "json": "finishedAt"}},
         }, {
             "id": "second", "label": "둘째", "model": "model-y",
             "observed": {"model": {"glob": "~/plain.log", "regex": r"using (\S+)", "tail": 14}, "effort": {"value": "low"}},
@@ -266,7 +261,7 @@ class AgentPolicyTest(unittest.TestCase):
         self.assertEqual(second["observed"]["model"], {"value": "model-y", "at": int((self.home / "plain.log").stat().st_mtime)})
         self.assertEqual(second["observed"]["effort"], {"value": "low"})
         sent = json.dumps(result)
-        for private in ("never-sent", "logs/run", "state.db", "SELECT", str(self.home)):
+        for private in ("never-sent", "logs/run", "last-run", "finishedAt", str(self.home)):
             self.assertNotIn(private, sent, "only values go out, never the sources or the rest of a file")
         self.assertEqual(self.observed({"file": "~/settings.json", "json": "agent"}), {"error": "값 없음"}, "no whole section")
         self.assertEqual(self.observed({"file": "~/plain.log", "regex": r"using (\S+)", "tail": 8}), {"error": "값 없음"},
@@ -277,14 +272,11 @@ class AgentPolicyTest(unittest.TestCase):
     def test_a_source_that_fails_at_reading_marks_only_its_field(self):
         (self.home / "broken.json").write_text("{not json")
         (self.home / "log.txt").write_text("model=a\n")
-        (self.home / "empty.db").write_bytes(b"not a database")
         cases = [
             ({"file": "~/broken.json", "json": "a"}, "읽지 못함"),
             ({"file": "~/missing.json", "json": "a"}, "파일 없음"),
             ({"file": "~/missing-*.log", "regex": "(x)"}, "파일 없음"),
             ({"file": "~/log.txt", "regex": "other=(\\w+)"}, "값 없음"),
-            ({"sqlite": "~/missing.db", "query": "SELECT 1"}, "파일 없음"),
-            ({"sqlite": "~/empty.db", "query": "SELECT v FROM t"}, "읽지 못함"),
         ]
         for source, message in cases:
             with self.subTest(source=source):
@@ -316,12 +308,12 @@ class AgentPolicyTest(unittest.TestCase):
              "agents[0].observed.model.regex"),
             ({"version": 1, "agents": [dict(agent, observed={"model": {"file": "~/x", "regex": "(a)", "tail": 2 << 20}})]},
              "agents[0].observed.model.tail"),
-            ({"version": 1, "agents": [dict(agent, observed={"model": {"sqlite": "~/x.db", "query": "DELETE FROM t"}})]},
-             "agents[0].observed.model.query"),
-            ({"version": 1, "agents": [dict(agent, observed={"model": {"sqlite": "~/x.db", "query": "SELECT 1; DROP TABLE t"}})]},
-             "agents[0].observed.model.query"),
+            ({"version": 1, "agents": [dict(agent, observed={"model": {"file": "~/x", "regex": "(a){999999999999999999999}"}})]},
+             "agents[0].observed.model.regex"),
+            ({"version": 1, "agents": [dict(agent, observed={"model": {"sqlite": "~/x.db", "query": "SELECT model FROM runs"}})]},
+             "agents[0].observed.model.sqlite"),
             ({"version": 1, "agents": [dict(agent, observed={"model": {"file": "~/x"}})]}, "agents[0].observed.model:"),
-            ({"version": 1, "agents": [dict(agent, observed={"model": {"file": "~/x", "sqlite": "~/y", "query": "SELECT 1"}})]},
+            ({"version": 1, "agents": [dict(agent, observed={"model": {"file": "~/x", "glob": "~/y", "json": "m"}})]},
              "agents[0].observed.model:"),
             ({"version": 1, "agents": [dict(agent, observed={"when": {"value": "x"}})]}, "agents[0].observed:"),
             ({"version": 1, "choices": {"models": [1]}, "agents": []}, "choices.models[0]"),
@@ -421,100 +413,41 @@ class AgentPolicyTest(unittest.TestCase):
         self.assertEqual([{k: v for k, v in a.items() if k != "observed"} for a in loaded["policy"]["agents"]],
                          [{k: v for k, v in a.items() if k != "observed"} for a in sent["agents"]])
 
-    def test_sqlite_reads_without_writing_within_a_time_limit(self):
-        import sqlite3
-        path = self.home / "state.db"
-        connection = sqlite3.connect(str(path))
-        connection.execute("CREATE TABLE t (v TEXT)")
-        connection.execute("INSERT INTO t VALUES ('kept')")
-        connection.executemany("INSERT INTO t VALUES (?)", [(str(n),) for n in range(99)])
-        connection.commit()
-        connection.close()
-        source = lambda query: {"sqlite": str(path), "query": query}  # noqa: E731
-        self.assertEqual(self.observed(source("select v from t limit 1"))["value"], "kept")
-        self.assertEqual(self.observed(source("SELECT count(*) FROM t a, t b, t c"))["value"], "1000000")
-        self.assertIn("error", self.observed(source("SELECT v FROM t WHERE 0 UNION SELECT load_extension('x')")))
-        with mock.patch.object(hardware, "SQLITE_SECONDS", -1):
-            self.assertEqual(self.observed(source("SELECT count(*) FROM t a, t b, t c")), {"error": "시간 초과"},
-                             "past the time limit")
-        connection = sqlite3.connect(str(path))
-        self.assertEqual(connection.execute("SELECT count(*) FROM t").fetchone(), (100,))
-        connection.close()
+    def test_a_slow_or_wrong_source_never_costs_another_its_value(self):
+        (self.home / "model.json").write_text(json.dumps({"model": "verified-model"}))
+        (self.home / "run.log").write_text("model=m\n")
+        slow_calls = []
+        real = hardware.from_regex
 
-    def test_all_sources_share_one_time_budget(self):
-        import sqlite3
-        path = self.home / "slow.db"
-        connection = sqlite3.connect(str(path))
-        connection.execute("CREATE TABLE t (v)")
-        connection.executemany("INSERT INTO t VALUES (?)", [(n,) for n in range(200)])
-        connection.commit()
-        connection.close()
-        slow = {"sqlite": "~/slow.db", "query": "SELECT count(*) FROM t a, t b, t c, t d"}
-        agents = [{"id": "a%d" % n, "label": "A", "model": "m", "observed": {"model": slow, "effort": {"value": "high"}}}
-                  for n in range(11)]
-        self.path.write_text(json.dumps({"version": 1, "agents": agents}))
-        with mock.patch.object(hardware, "READ_SECONDS", 1.0), mock.patch.object(hardware, "SQLITE_SECONDS", 0.6):
-            started = time.monotonic()
-            result = hardware.agent_policy(str(self.home))
-            elapsed = time.monotonic() - started
-        self.assertLess(elapsed, 1.6, "eleven slow sources together stay within the budget")
-        self.assertEqual({a["observed"]["model"]["error"] for a in result["agents"]}, {"시간 초과"})
-        self.assertEqual({a["observed"]["effort"]["value"] for a in result["agents"]}, {"high"}, "a fixed value needs no time")
-        # The real board call: the machine's whole reading still arrives within its 20 seconds.
-        host = {"name": "local", "label": "로컬", "local": True}
-        with mock.patch.dict(os.environ, {"HOME": str(self.home)}):
-            started = time.monotonic()
-            reading_ = server.run_hardware(host)
-            elapsed = time.monotonic() - started
-        self.assertLess(elapsed, 15)
-        self.assertIn("cpu", reading_)
-        self.assertEqual(len(reading_["agentPolicy"]["agents"]), 11)
-
-    def test_sqlite_leaves_no_file_behind(self):
-        import shutil
-        import sqlite3
-        folder = self.home / "state"
-        folder.mkdir()
-        path = folder / "wal.db"
-        writer = sqlite3.connect(str(path))
-        writer.execute("PRAGMA journal_mode=WAL")
-        writer.execute("CREATE TABLE runs (model TEXT)")
-        writer.execute("INSERT INTO runs VALUES ('first')")
-        writer.commit()
-        writer.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        writer.close()
-        for leftover in ("wal.db-wal", "wal.db-shm"):  # some SQLite builds keep them after the last close
-            if (folder / leftover).exists():
-                (folder / leftover).unlink()
-        self.assertEqual(sorted(os.listdir(folder)), ["wal.db"])
-        source = {"sqlite": str(path), "query": "SELECT model FROM runs"}
-        self.assertEqual(self.observed(source)["value"], "first")
-        self.assertEqual(sorted(os.listdir(folder)), ["wal.db"], "no -wal or -shm made by reading")
-        writer = sqlite3.connect(str(path))
-        writer.execute("PRAGMA wal_autocheckpoint=0")
-        writer.execute("UPDATE runs SET model = 'second'")
-        writer.commit()
-        files = sorted(os.listdir(folder))
-        self.assertEqual(files, ["wal.db", "wal.db-shm", "wal.db-wal"])
-        self.assertEqual(self.observed(source)["value"], "second", "a running writer's committed row is seen")
-        self.assertEqual(sorted(os.listdir(folder)), files)
-        copy = self.home / "copy"
-        copy.mkdir()
-        shutil.copy(str(path), str(copy / "wal.db"))
-        shutil.copy(str(path) + "-wal", str(copy / "wal.db-wal"))
-        writer.close()
-        self.assertEqual(self.observed({"sqlite": str(copy / "wal.db"), "query": "SELECT model FROM runs"}),
-                         {"error": "읽지 못함"}, "reading would have to make -shm")
-        self.assertEqual(sorted(os.listdir(copy)), ["wal.db", "wal.db-wal"])
-        plain = folder / "plain.db"
-        connection = sqlite3.connect(str(plain))
-        connection.execute("CREATE TABLE t (v)")
-        connection.execute("INSERT INTO t VALUES ('x')")
-        connection.commit()
-        connection.close()
-        before = sorted(os.listdir(folder))
-        self.assertEqual(self.observed({"sqlite": str(plain), "query": "SELECT v FROM t"})["value"], "x")
-        self.assertEqual(sorted(os.listdir(folder)), before)
+        def slow(path, pattern, tail):
+            slow_calls.append(path)
+            time.sleep(0.4)
+            return real(path, pattern, tail)
+        regex = {"file": "~/run.log", "regex": "model=(\\w+)"}
+        overflow = {"file": "~/run.log", "regex": "(a){999999999999999999999}"}
+        rows = [{"id": "slow%d" % n, "label": "느림", "model": "m", "observed": {"model": regex}} for n in range(3)]
+        rows.append({"id": "json", "label": "JSON", "model": "verified-model",
+                     "observed": {"model": {"file": "~/model.json", "json": "model"}, "effort": {"value": "high"}}})
+        rows.append({"id": "bad", "label": "잘못된 정규식", "model": "m",
+                     "observed": {"model": overflow, "effort": {"file": "~/model.json", "json": "model"}}})
+        for order in (rows, list(reversed(rows))):
+            with self.subTest(first=order[0]["id"]), mock.patch.object(hardware, "from_regex", slow):
+                result = self.write(order)
+                self.assertNotIn("error", result)
+                by_id = {a["id"]: a for a in result["agents"]}
+                self.assertEqual(sorted(by_id), ["bad", "json", "slow0", "slow1", "slow2"])
+                self.assertEqual(by_id["json"]["observed"]["model"]["value"], "verified-model",
+                                 "slow sources before or after it never take its value")
+                self.assertEqual({by_id["slow%d" % n]["observed"]["model"]["value"] for n in range(3)}, {"m"})
+                self.assertEqual(by_id["bad"]["observed"], {"model": {"error": "설정 오류"},
+                                                            "effort": {"value": "verified-model", "at": mock.ANY}})
+                self.assertEqual(result["problems"], ["agents[%d].observed.model.regex: 값을 담을 그룹이 있는 정규식이 필요합니다."
+                                                      % order.index(rows[-1])])
+                shown = hardware_monitor.normalize(reading(1, 2, agentPolicy=result))["agentPolicy"]
+                self.assertEqual(len(shown["agents"]), 5)
+        self.assertEqual(len(slow_calls), 6, "the overflowing pattern is never run")
+        self.assertEqual(hardware.read_source(overflow, str(self.home)), {"error": "설정 오류"},
+                         "even unchecked, a pattern it cannot build marks only its field")
 
     def test_text_that_is_not_utf8_never_reaches_the_page(self):
         (self.home / "odd.json").write_text('{"m": "model-\\ud800x"}')
