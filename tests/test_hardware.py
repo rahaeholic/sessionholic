@@ -283,39 +283,58 @@ class AgentPolicyTest(unittest.TestCase):
         self.assertEqual(same["agentPolicy"]["revision"], shown["revision"])
         self.assertEqual(len(list(self.path.parent.glob("policy.json.bak-*"))), 5)
 
-    def test_edit_checks_for_external_changes_after_preparing_backups(self):
-        rename = os.rename
-        for backups, external_at, changed_agent in ((0, "publish", 0), (5, "publish", 1), (5, "retire", 1)):
-            with self.subTest(backups=backups, external_at=external_at):
+    def test_edit_detects_external_changes_between_open_read_and_replace(self):
+        rename, open_file, path_stat = os.rename, os.open, os.stat
+        for count, change_at in ((0, "publish"), (5, "publish"), (5, "open"), (5, "last stat")):
+            with self.subTest(backups=count, change_at=change_at):
                 shown = self.write([{"id": "a", "label": "A", "model": "old"},
                                     {"id": "b", "label": "B", "model": "old"}],
-                                   choices={"models": ["old", "new", "outside"], "efforts": ["high"]})
-                saved = self.policy_backup_fixture(backups)
+                                   choices={"models": ["old", "new", "out"], "efforts": ["high"]})
+                saved = self.policy_backup_fixture(count)
                 external = json.loads(self.path.read_bytes())
-                external["agents"][changed_agent]["model"] = "outside"
+                external["agents"][1]["model"] = "out"
                 external_bytes = json.dumps(external).encode()
                 other = self.path.with_suffix(".external")
                 other.write_bytes(external_bytes)
+                opens = checks = 0
 
-                def external_edit(source, destination):
+                def publish_backup(source, destination):
                     rename(source, destination)
-                    published = Path(source).parent == Path(destination).parent == self.path.parent
-                    retired = Path(source) in saved and Path(destination).parent != self.path.parent
-                    if (external_at == "publish" and published) or (external_at == "retire" and retired):
+                    if change_at == "publish" and Path(destination).name.startswith("policy.json.bak-"):
                         os.replace(other, self.path)
 
+                def open_policy(path, flags, *args):
+                    nonlocal opens
+                    fd = open_file(path, flags, *args)
+                    if path == str(self.path):
+                        opens += 1
+                        if change_at == "open" and opens == 2:
+                            os.replace(other, self.path)
+                    return fd
+
+                def stat_policy(path, *args, **kwargs):
+                    nonlocal checks
+                    if path == str(self.path) and kwargs.get("follow_symlinks") is False:
+                        checks += 1
+                        if change_at == "last stat" and checks == 3:
+                            os.replace(other, self.path)
+                    return path_stat(path, *args, **kwargs)
+
                 request = {"revision": shown["revision"], "agentId": "a", "model": "new", "effort": "high"}
-                with mock.patch.object(hardware.os, "rename", side_effect=external_edit):
+                with mock.patch.object(hardware.os, "rename", side_effect=publish_backup), \
+                        mock.patch.object(hardware.os, "open", side_effect=open_policy), \
+                        mock.patch.object(hardware.os, "stat", side_effect=stat_policy):
                     result = hardware.edit_policy(request, str(self.home))
+                self.assertFalse(other.exists(), "the external write must run")
                 self.assertEqual(result["status"], 409)
                 self.assertEqual(result["agentPolicy"]["revision"], agent_models.policy_revision(external_bytes))
                 self.assertEqual(self.path.read_bytes(), external_bytes)
                 self.assert_policy_backups(saved)
 
-    def test_failed_edit_restores_all_preexisting_backups(self):
+    def test_failed_edit_leaves_preexisting_backups_in_place(self):
         replace, rename = os.replace, os.rename
         for count, failure, expected in ((0, "replace", 503), (4, "replace", 503), (5, "replace", 503),
-                                         (6, "replace", 503), (6, "retire", 503), (5, "deadline", 504)):
+                                         (6, "replace", 503), (5, "publish", 503), (5, "deadline", 504)):
             with self.subTest(backups=count, failure=failure):
                 shown = self.write([{"id": "a", "label": "A", "model": "old"}],
                                    choices={"models": ["old", "new"], "efforts": ["high"]})
@@ -324,26 +343,112 @@ class AgentPolicyTest(unittest.TestCase):
                 expired = False
 
                 def fail_replace(source, destination):
-                    if failure == "replace" and Path(destination) == self.path:
+                    self.assertTrue(all(path.read_bytes() == data for path, data in saved.items()))
+                    if failure == "replace":
                         raise PermissionError("fixture policy cannot be replaced")
                     replace(source, destination)
 
-                def retire_archive(source, destination):
+                def publish_archive(source, destination):
                     nonlocal expired
-                    if failure == "retire" and Path(source) == list(saved)[1]:
-                        raise PermissionError("fixture backup is locked")
+                    self.assertNotIn(Path(source), saved)
+                    if failure == "publish":
+                        raise PermissionError("fixture backup cannot be published")
                     rename(source, destination)
-                    if failure == "deadline" and Path(source) in saved:
-                        expired = True
+                    expired = failure == "deadline"
 
                 request = {"revision": shown["revision"], "agentId": "a", "model": "new", "effort": "high"}
                 with mock.patch.object(hardware.os, "replace", side_effect=fail_replace), \
-                        mock.patch.object(hardware.os, "rename", side_effect=retire_archive), \
+                        mock.patch.object(hardware.os, "rename", side_effect=publish_archive), \
                         mock.patch.object(hardware.time, "monotonic", side_effect=lambda: 11 if expired else 1):
                     result = hardware.edit_policy(request, str(self.home), deadline=10)
                 self.assertEqual(result["status"], expected)
                 self.assertEqual(self.path.read_bytes(), before)
                 self.assert_policy_backups(saved)
+
+    def run_policy_command(self, request, injection):
+        wrapper = self.home / "hardware_fixture.py"
+        wrapper.write_text(
+            "import runpy, sys\n"
+            f"command = runpy.run_path({str(server.HARDWARE)!r})['policy_edit_command']\n"
+            f"exec({injection!r}, command.__globals__)\n"
+            "command(sys.argv[2])\n", encoding="utf-8")
+        with mock.patch.object(server, "HARDWARE", wrapper), \
+                mock.patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)}):
+            return server.run_hardware({"local": True}, timeout=4, policy_edit=request)
+
+    def test_watchdog_cleans_uncommitted_files_without_moving_existing_backups(self):
+        for stage in ("temp sync", "final read"):
+            with self.subTest(stage=stage):
+                shown = self.write([{"id": "a", "label": "A", "model": "old"}],
+                                   choices={"models": ["old", "new"], "efforts": ["high"]})
+                saved = self.policy_backup_fixture(5)
+                before = self.path.read_bytes()
+                marker = self.home / "timeout-stage-entered"
+                marker.unlink(missing_ok=True)
+                result = self.run_policy_command(
+                    {"revision": shown["revision"], "agentId": "a", "model": "new", "effort": "high"},
+                    f"""
+POLICY_WRITE_SECONDS = 0.75
+stage = {stage!r}
+def pause():
+    with open({str(marker)!r}, "w"):
+        pass
+    time.sleep(2)
+if stage == "temp sync":
+    os.fsync = lambda fd: pause()
+original_read = read_editable_policy
+def read_editable_policy(path, handle):
+    if stage == "final read" and len([name for name in os.listdir(os.path.dirname(path))
+                                      if name.startswith("policy.json.bak-")]) == 6:
+        pause()
+    return original_read(path, handle)
+""")
+                self.assertTrue(marker.exists(), "the watchdog must fire at the intended stage")
+                self.assertEqual(result["status"], 504)
+                self.assertEqual(self.path.read_bytes(), before)
+                self.assert_policy_backups(saved)
+
+    def test_committed_policy_is_reported_before_slow_or_failed_pruning(self):
+        marker = self.home / "release-pruning"
+        attempted = self.home / "pruning-attempted"
+        for failure in (False, True):
+            with self.subTest(failure=failure):
+                marker.unlink(missing_ok=True)
+                attempted.unlink(missing_ok=True)
+                shown = self.write([{"id": "a", "label": "A", "model": "old"}],
+                                   choices={"models": ["old", "new"], "efforts": ["high"]})
+                saved = self.policy_backup_fixture(5)
+                before = self.path.read_bytes()
+                # The pruner outlives the request. Release it only after checking the response.
+                intervention = (
+                    "import time\n"
+                    "for _ in range(400):\n"
+                    f"    if os.path.exists({str(marker)!r}): break\n"
+                    "    time.sleep(0.01)\n"
+                    "else: sys.exit(1)\n"
+                    f"with open({str(attempted)!r}, 'w'): pass\n"
+                    + ("raise PermissionError('fixture pruning failed')\n" if failure else "")
+                )
+                intervention = "".join("    " + line for line in intervention.splitlines(keepends=True))
+                result = self.run_policy_command(
+                    {"revision": shown["revision"], "agentId": "a", "model": "new", "effort": "high"},
+                    f"POLICY_WRITE_SECONDS = 0.75\n"
+                    f"POLICY_PRUNER = POLICY_PRUNER.replace('    for path', {intervention!r} + '    for path')\n")
+                self.assertEqual(result["status"], 200)
+                self.assertEqual(result["agentPolicy"]["revision"], agent_models.policy_revision(self.path.read_bytes()))
+                self.assertEqual(json.loads(self.path.read_bytes())["agents"][0]["model"], "new")
+                backups = sorted(self.path.parent.glob("policy.json.bak-*"))
+                self.assertEqual([path.read_bytes() for path in backups], [*saved.values(), before])
+                self.assertEqual(list(self.path.parent.glob(".policy-*")), [])
+
+                marker.touch()
+                oldest = next(iter(saved))
+                deadline = time.monotonic() + 2
+                while (not attempted.exists() or (not failure and oldest.exists())) and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertTrue(attempted.exists())
+                self.assertEqual(oldest.exists(), failure)
+                self.assertEqual(len(list(self.path.parent.glob("policy.json.bak-*"))), 6 if failure else 5)
 
     def policy_backup_fixture(self, count):
         for existing in self.path.parent.glob("policy.json.bak-*"):
