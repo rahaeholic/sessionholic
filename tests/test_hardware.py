@@ -777,7 +777,7 @@ def read_editable_policy(path, handle):
         self.assertEqual(hardware.agent_policy(str(self.home)), {"error": "(파일): 일반 파일이어야 합니다."})
         self.assertLess(time.monotonic() - started, 1)
 
-    def test_many_slow_reads_do_not_make_main_wait_past_the_deadline(self):
+    def test_many_slow_reads_keep_completed_fields_in_order_before_the_deadline(self):
         # Review sample: every read 0.55 s late across 42 fields of 14 agents (23 s in a row).
         (self.home / "run.log").write_text("model=m\n")
         (self.home / "good.json").write_text(json.dumps({"model": "verified-model", "effort": "high"}))
@@ -796,10 +796,16 @@ def read_editable_policy(path, handle):
             started = time.monotonic()
             hardware.main()  # the hardware first, then the observing until STARTED + 10 s
             elapsed = time.monotonic() - started
-        self.assertLess(elapsed, hardware.OBSERVE_SECONDS + 0.5, "the policy must not add a post-deadline wait")
+        self.assertLess(elapsed, hardware.OBSERVE_SECONDS, "the policy must not add a post-deadline wait")
         output = json.loads(printed[0])
         self.assertIsNotNone(output["cpu"]["ticks"])
-        self.assertIn(output["agentPolicy"].get("error"), (None, "시간 초과"))
+        fields = [field for agent in output["agentPolicy"]["agents"] for field in agent["observed"].values()]
+        self.assertEqual(len(fields), 42)
+        read = [field for field in fields if "value" in field]
+        self.assertGreater(len(read), 10)
+        self.assertEqual(fields[:len(read)], read, "completed reads stay in order")
+        self.assertEqual({field["error"] for field in fields[len(read):]}, {"시간 초과"})
+        self.assertEqual(output["agentPolicy"]["agents"][0]["observed"]["model"]["value"], "verified-model")
 
     def test_policy_observation_already_past_deadline_keeps_hardware_and_skips_policy_thread(self):
         printed = []

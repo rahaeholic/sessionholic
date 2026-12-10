@@ -25,6 +25,7 @@ SCHEMA = 1
 TIMEOUT = 5
 STARTED = time.monotonic()
 POLICY_WRITE_SECONDS = 8
+POLICY_HANDOFF_SECONDS = 0.5
 
 
 def run(argv):
@@ -805,7 +806,7 @@ def policy_in_time(deadline):
 
     def observe():
         try:
-            box["policy"] = agent_policy(deadline=deadline)
+            box["policy"] = agent_policy(deadline=deadline - POLICY_HANDOFF_SECONDS)
         except Exception:  # the hardware reading stands without the agents
             box["policy"] = {"error": "(파일): 읽지 못했습니다."}
     worker = threading.Thread(target=observe, daemon=True)
