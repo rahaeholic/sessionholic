@@ -33,23 +33,22 @@ def _text(value, limit=120):
 
 
 def _timestamp(value):
-    """Epoch seconds from a file time, a number of seconds or milliseconds, or an ISO time; else None."""
-    if isinstance(value, str):
-        text = value.strip()
-        if re.fullmatch(r"\d{9,13}(\.\d+)?", text):
-            value = float(text)
-        else:
-            try:
+    """Epoch seconds from a file time, a number of seconds or milliseconds, or an ISO time; else None.
+    An ISO time without a zone is read in the board's local time."""
+    try:
+        if isinstance(value, str):
+            text = value.strip()
+            if re.fullmatch(r"\d{9,13}(\.\d+)?", text):
+                value = float(text)
+            else:
                 parsed = datetime.datetime.fromisoformat(text.replace("Z", "+00:00").replace(" ", "T", 1))
-            except ValueError:
-                return None
-            if parsed.tzinfo is None:
-                parsed = parsed.astimezone()  # the machine's own local time
-            return int(parsed.timestamp())
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+                value = (parsed if parsed.tzinfo else parsed.astimezone()).timestamp()
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not value > 0:
+            return None
+        seconds = value / 1000 if value > 1e11 else value
+        return int(seconds) if seconds < 1e10 else None
+    except (ValueError, OverflowError, OSError):  # a strange time is no time, never a failed reading
         return None
-    seconds = value / 1000 if value > 1e11 else value
-    return int(seconds) if seconds < 1e10 else None
 
 
 def _field(raw):

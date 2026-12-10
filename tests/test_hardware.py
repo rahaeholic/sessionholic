@@ -298,18 +298,20 @@ class AgentsTest(unittest.TestCase):
         connection = sqlite3.connect(str(path))
         connection.execute("CREATE TABLE t (v TEXT)")
         connection.execute("INSERT INTO t VALUES ('kept')")
+        connection.executemany("INSERT INTO t VALUES (?)", [(str(n),) for n in range(99)])
         connection.commit()
         connection.close()
         tricks = ["SELECT v FROM t WHERE 0 UNION SELECT load_extension('x')",
-                  "select v from t", "SELECT (SELECT count(*) FROM t)"]
+                  "select v from t limit 1", "SELECT (SELECT count(*) FROM t)"]
         self.assertEqual(self.field({"sqlite": str(path), "query": tricks[1]})["value"], "kept")
-        self.assertEqual(self.field({"sqlite": str(path), "query": tricks[2]})["value"], "1")
+        self.assertEqual(self.field({"sqlite": str(path), "query": tricks[2]})["value"], "100")
+        self.assertEqual(self.field({"sqlite": str(path), "query": "SELECT count(*) FROM t a, t b, t c"})["value"], "1000000")
         self.assertIn("error", self.field({"sqlite": str(path), "query": tricks[0]}))
         with mock.patch.object(hardware, "SQLITE_SECONDS", -1):
-            slow = "SELECT count(*) FROM (WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n LIMIT 10000000) SELECT i FROM n)"
+            slow = "SELECT count(*) FROM t a, t b, t c"
             self.assertEqual(self.field({"sqlite": str(path), "query": slow}), {"error": "읽지 못함"}, "past the time limit")
         connection = sqlite3.connect(str(path))
-        self.assertEqual(connection.execute("SELECT v FROM t").fetchall(), [("kept",)])
+        self.assertEqual(connection.execute("SELECT count(*) FROM t").fetchone(), (100,))
         connection.close()
 
     def test_a_broken_agents_file_and_the_limit(self):
@@ -357,6 +359,12 @@ class AgentsTest(unittest.TestCase):
                                                    clock=lambda: 1000.0, threaded=False)
         self.assertEqual(monitor.snapshot(refresh=True)["hosts"][0]["agents"], agents)
         self.assertEqual(hardware_monitor.normalize(reading(1, 2, agents="bad"))["agents"], [])
+        for strange in ("0001-01-01T00:00:00", "0001-01-01T00:00:00+00:00", 10 ** 400, float("nan"), "어제", -5):
+            with self.subTest(strange=strange):
+                self.assertIsNone(hardware_monitor._timestamp(strange))
+        odd = hardware_monitor.normalize(reading(1, 2, agents=[agent("odd", {"value": "m"}, {"value": "m", "at": 10 ** 400},
+                                                                       at={"value": "0001-01-01T00:00:00"})]))
+        self.assertEqual((odd["memory"]["total"], odd["agents"][0]["observedAt"]), (16 * 2 ** 30, None))
 
 
 class HostsTest(unittest.TestCase):
