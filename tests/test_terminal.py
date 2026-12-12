@@ -153,6 +153,16 @@ class BufferTest(unittest.TestCase):
         self.assertFalse(stream.read(0, 20)["alive"])
         self.assertLess(time.monotonic() - started, 0.5)
 
+    def test_interactive_output_shortens_only_the_active_stream(self):
+        first, second = [terminal._Terminal({"id": c * 32}, 1024) for c in "ab"]
+        first.append(b"echo")
+        first.interactive()
+        self.assertEqual(second.interactive_until, 0)
+        with patch.object(terminal, "READ_GATHER_SECONDS", 1):
+            start = time.monotonic()
+            self.assertEqual(base64.b64decode(first.read(0, 2)["data"]), b"echo")
+            self.assertLess(time.monotonic() - start, 0.5)
+
     def test_streaming_output_gathers_briefly_but_an_echo_after_a_wait_answers_at_once(self):
         # A long gathering time keeps "from the read's start" and "from the wake" (wrong) apart by
         # far more than a slow machine's timer jitter.

@@ -44,6 +44,8 @@ BUFFER_LIMIT = 1024 * 1024
 # A read with new output answers no sooner than this after it began, or once this much gathered
 # (TerminalSession.read): a streaming screen was dozens of reads a second.
 READ_GATHER_SECONDS = 0.08
+INTERACTIVE_GATHER_SECONDS = 0.012
+INTERACTIVE_WINDOW_SECONDS = 0.25
 READ_GATHER_BYTES = 32 * 1024
 INPUT_LIMIT = 32 * 1024
 MAX_TERMINALS = 16
@@ -225,6 +227,7 @@ class _Terminal:
         self.output = bytearray()
         self.offset = 0
         self.condition = threading.Condition()
+        self.interactive_until = 0.0
         self.io_lock = threading.Lock()
         self.process = None
         self.fd = None
@@ -245,6 +248,11 @@ class _Terminal:
         self.touched = time.monotonic()
         self.last_used_at = int(time.time())
         self.reconnect_until = 0
+
+    def interactive(self):
+        with self.condition:
+            self.interactive_until = time.monotonic() + INTERACTIVE_WINDOW_SECONDS
+            self.condition.notify_all()
 
     def append(self, data):
         with self.condition:
@@ -278,7 +286,10 @@ class _Terminal:
             gather = min(started + READ_GATHER_SECONDS, deadline)
             while (self.alive and not changed_epoch and self.offset - len(self.output) <= after < self.offset
                    and self.offset - after < READ_GATHER_BYTES):
-                remaining = gather - time.monotonic()
+                now = time.monotonic()
+                if now < self.interactive_until:
+                    gather = min(gather, started + INTERACTIVE_GATHER_SECONDS)
+                remaining = gather - now
                 if remaining <= 0:
                     break
                 self.condition.wait(remaining)
@@ -908,6 +919,7 @@ class TerminalManager:
             terminal = self._use(terminal_id)
         if terminal.record.get("closed", False) or not terminal.alive:
             raise RuntimeError("터미널 연결이 종료되었습니다.")
+        terminal.interactive()
         pane = self._pane(terminal)
         # A held run's client draws on the main screen (no alternate one), so its mouse modes
         # alone say a full-screen app wants the wheel.
@@ -1065,6 +1077,7 @@ class TerminalManager:
     def scroll_end(self, terminal_id):
         with self.lock:
             terminal = self._use(terminal_id)
+        terminal.interactive()
         self._leave_scroll(terminal)
         return {"ok": True}
 
@@ -1445,6 +1458,7 @@ class TerminalManager:
     def _typed(self, terminal):
         """A 새 세션 terminal someone typed into (a menu choice included) is never taken for an
         untouched menu (idle_launchers); the caller holds self.lock. Saving is best effort."""
+        terminal.interactive()
         metadata = terminal.record["metadata"]
         if metadata.get("mode") != "new-session" or metadata.get("typed"):
             return
