@@ -559,6 +559,14 @@ class WoniBlocksBridgeTest(unittest.TestCase):
     tearDown = WoniBridgeTest.tearDown
     call = WoniBridgeTest.call
 
+    def test_mixed_versions_only_fall_back_for_the_unknown_card(self):
+        from woni_bridge import checked_blocks
+        other = dict(id="z", type="future", v=1, fallback="대체 글", actions=[{"id": "submit"}])
+        view = checked_blocks(dict(body="본문", blocks=[TABLE, other]), "chat")
+        self.assertEqual(view["blocks"][0], TABLE)
+        self.assertEqual(view["blocks"][1], dict(id="z", type="fallback", v=2, fallback="대체 글"))
+        self.assertNotIn("block", checked_blocks(dict(block=other), "action", dict(block_id="z")))
+
     def test_reads_ask_for_blocks_and_keep_only_valid_ones(self):
         rich = {'id': 'c1', 'answer': '답\n\n합성 표', 'body': '답', 'blocks': [TABLE], 'status': 'complete', 'hidden': 'x'}
         broken = {'id': 'c2', 'answer': '답2', 'body': '답2', 'blocks': [{'id': 'z', 'type': 'table'}], 'status': 'complete'}
