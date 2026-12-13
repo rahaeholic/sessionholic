@@ -188,6 +188,16 @@ class HoliciiBridgeTest(unittest.TestCase):
         self.chat_with(blocks=groups[0])
         self.assertNotIn("body", self.bridge.call("chat", query={"id": CHAT})["messages"][0])
 
+    def test_mixed_versions_keep_known_approval_and_strip_unknown_actions(self):
+        good = json.loads((Path(__file__).parent / "agent_blocks/examples/approval.json").read_text(encoding="utf-8"))[0]
+        future = dict(good, id="future", v=2)
+        self.chat_with(body="본문", blocks=[good, future])
+        message = self.bridge.call("chat", query={"id": CHAT, "blocks": "1"})["messages"][0]
+        self.assertEqual(message["body"], "본문")
+        self.assertEqual(message["blocks"], [good, {"type": "fallback", "v": 2, "id": "future", "fallback": good["fallback"]}])
+        self.assertFalse(holicii_bridge.valid_blocks(message["blocks"]))
+        self.assertFalse(holicii_bridge.display_blocks([good, dict(good, v=2)]))
+
     def test_invalid_blocks_drop_blocks_and_body_and_keep_the_reply(self):
         good = json.loads((Path(__file__).parent / "agent_blocks/examples/approval.json").read_text(encoding="utf-8"))[0]
         broken = [

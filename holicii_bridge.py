@@ -95,6 +95,37 @@ def valid_blocks(blocks):
         return False
 
 
+def display_blocks(rows):
+    """Keep unknown versions as inert text. Never relax action validation."""
+    if valid_blocks(rows):
+        return rows
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 12:
+        return []
+    known = {item["$ref"].split("/")[-1] for item in BLOCK_SCHEMA["items"]["oneOf"]}
+    def convert(row, check):
+        if not isinstance(row, dict):
+            return None
+        kind, version = row.get("type"), row.get("v")
+        if not isinstance(kind, str) or type(version) is not int or version < 1:
+            return None
+        if version > 1 or kind not in known:
+            safe = dict(id=row.get("id"), fallback=row.get("fallback"))
+            if check:
+                return dict(safe, type="metric", v=1, items=[dict(label="", value="")])
+            return dict(safe, type="fallback", v=2)
+        if kind == "tabs" and isinstance(row.get("tabs"), list):
+            return dict(row, tabs=[dict(t, blocks=[convert(b, check) for b in t["blocks"]])
+                if isinstance(t, dict) and isinstance(t.get("blocks"), list) else t for t in row["tabs"]])
+        return row
+    try:
+        if valid_blocks([convert(b, True) for b in rows]):
+            safe = [convert(b, False) for b in rows]
+            return safe if any(b["v"] == 1 for b in safe) else []
+    except RecursionError:
+        pass
+    return []
+
+
 def file_meta(row):
     """파일 한 건의 알려진 칸(id·name·size·kind). 형식이 틀리면 None."""
     if not isinstance(row, dict):
@@ -153,8 +184,8 @@ def clean_message(row, attachments=False):
         item["replyAt"] = iso(row.get("replyAt"))
         # 블록(공통 블록 v1)은 검증을 통과할 때만 싣고, body(블록 대체본을 뺀 글)는 블록과 함께만 싣는다.
         # 통과하지 못하면 둘 다 빼서 화면이 완전한 답(reply)만 보여 주게 한다.
-        if valid_blocks(row.get("blocks")):
-            item["blocks"] = row["blocks"]
+        if blocks := display_blocks(row.get("blocks")):
+            item["blocks"] = blocks
             if isinstance(row.get("body"), str):
                 item["body"] = row["body"][:400000]
     if isinstance(row.get("error"), str) and CODE.fullmatch(row["error"]):

@@ -623,7 +623,7 @@ def checked_blocks(result, operation, data=None):
     통과하지 못하면 body·blocks를 함께 빼서 화면이 완전한 답(answer)만 보여 주게 한다. 조작 응답의 block은 누른 그 블록일 때만."""
     if not isinstance(result, dict):
         return result
-    from holicii_bridge import valid_blocks
+    from holicii_bridge import valid_blocks, display_blocks
     if operation == "action":
         block = result.get("block")
         if block is not None and not (isinstance(block, dict) and block.get("id") == (data or {}).get("block_id") and valid_blocks([block])):
@@ -632,7 +632,11 @@ def checked_blocks(result, operation, data=None):
     if operation not in ("state", "chat", "chats") or data is not None:
         return result
     for chat in [result] if operation == "chat" else result.get("chats") or []:
-        if isinstance(chat, dict) and "blocks" in chat and not (valid_blocks(chat["blocks"]) and isinstance(chat.get("body"), str)):
+        if isinstance(chat, dict) and "blocks" in chat:
+            blocks = display_blocks(chat["blocks"])
+            if blocks and isinstance(chat.get("body"), str):
+                chat["blocks"] = blocks
+                continue
             chat.pop("blocks", None)
             chat.pop("body", None)
     return result
