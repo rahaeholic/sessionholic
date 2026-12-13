@@ -1847,3 +1847,40 @@ class SshClaudePaneTest(unittest.TestCase):
             as_claude = lambda argv: {"program": "claude", "cwd": None} if str(fixture) in argv else original(argv)
             with patch.object(lp, "program_of", side_effect=as_claude):
                 self.assertFalse(manager.claude_pane_available(identifier))
+
+
+class TerminalEventRepresentationTest(unittest.TestCase):
+    def test_explicit_binary_accept_preserves_cursor_and_arbitrary_bytes(self):
+        import server
+
+        raw = b"\xff\x00\x1b[?2004h"
+        term = terminal._Terminal({}, 65536)
+        term.append(raw)
+        manager = terminal.TerminalManager.__new__(terminal.TerminalManager)
+        manager.lock = threading.Lock()
+        manager._use = Mock(return_value=term)
+        manager._attach = Mock()
+        handler = server.Handler.__new__(server.Handler)
+        handler.server = Mock(terminals=manager)
+        handler.send_body = Mock()
+        media = "application/vnd.hadeon.terminal.v1+octet-stream"
+
+        def request(accept, after):
+            handler.headers = {"Accept": accept}
+            handler.send_terminal_events("a"*32, after, 0, None, False)
+            code, body, mime, headers = handler.send_body.call_args.args
+            self.assertEqual(code, 200)
+            self.assertEqual(headers["Cache-Control"], "no-store")
+            return mime, body
+
+        for accept in ("", "*/*", "application/json", media + ";q=0"):
+            mime, body = request(accept, 0)
+            self.assertTrue(mime.startswith("application/json"))
+            self.assertEqual(base64.b64decode(json.loads(body)["data"]), raw)
+        for after, expected in ((0, raw), (len(raw), b"")):
+            with patch("base64.b64encode", side_effect=AssertionError):
+                mime, body = request(media, after)
+            self.assertEqual(mime, media)
+            end = 4 + int.from_bytes(body[:4], "big")
+            self.assertEqual(json.loads(body[4:end])["after"], len(raw))
+            self.assertEqual(body[end:], expected)

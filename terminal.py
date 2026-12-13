@@ -269,7 +269,7 @@ class _Terminal:
                 del self.output[:-self.limit]
             self.condition.notify_all()
 
-    def read(self, after, wait, epoch=None):
+    def read(self, after, wait, epoch=None, *, binary=False):
         started = time.monotonic()
         deadline = started + wait
         with self.condition:
@@ -297,7 +297,7 @@ class _Terminal:
             reset = changed_epoch or after < start or after > self.offset
             begin = start if reset else after
             data = bytes(self.output[begin - start:])
-            return {"after": self.offset, "data": base64.b64encode(data).decode("ascii"),
+            return {"after": self.offset, "data": data if binary else base64.b64encode(data).decode("ascii"),
                     "reset": reset, "alive": self.alive, "epoch": self.epoch,
                     **({"bracketedPaste": self.bracketed_paste} if self.bracketed_paste is not None else {})}
 
@@ -794,7 +794,7 @@ class TerminalManager:
                                 terminal.alive = False
                             terminal.condition.notify_all()
 
-    def read(self, terminal_id, after=0, wait=20, epoch=None, fresh=False):
+    def read(self, terminal_id, after=0, wait=20, epoch=None, fresh=False, *, binary=False):
         if isinstance(after, bool) or not isinstance(after, int) or after < 0:
             raise ValueError("출력 위치가 올바르지 않습니다.")
         if isinstance(wait, bool) or not isinstance(wait, (int, float)) or not 0 <= wait <= 20:
@@ -820,7 +820,7 @@ class TerminalManager:
                     done = self._run("refresh-client", "-t", terminal.tty)
                     if done.returncode != 0:
                         raise RuntimeError("터미널 화면을 다시 그리지 못했습니다.")
-        result = terminal.read(after, wait, epoch)
+        result = terminal.read(after, wait, epoch, binary=binary)
         with terminal.io_lock:
             if terminal.fd is not None:
                 try:
