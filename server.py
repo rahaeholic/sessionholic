@@ -4025,6 +4025,20 @@ class Handler(BaseHTTPRequestHandler):
                 return
             raise
 
+    def send_terminal_events(self, terminal_id, after, wait, epoch, fresh):
+        media = "application/vnd.hadeon.terminal.v1+octet-stream"
+        binary = self.headers.get("Accept", "").strip().lower() == media
+        options = {"epoch": epoch, "fresh": fresh}
+        if binary:
+            options["binary"] = True
+        result = self.server.terminals.read(terminal_id, after, wait, **options)
+        if not binary:
+            return self.send_json(200, result)
+        fields = ("after", "epoch", "cols", "rows", "alive", "reset", "redrawn", "bracketedPaste")
+        meta = json.dumps({k: result[k] for k in fields if k in result}, separators=(",", ":")).encode()
+        body = len(meta).to_bytes(4, "big") + meta + result["data"]
+        return self.send_body(200, body, media, {"Cache-Control": "no-store", "Vary": "Accept"})
+
     def send_json(self, code, data, extra=None):
         if code >= 400 and isinstance(data, dict):
             self.note_chat_refusal(code, data)
@@ -4651,8 +4665,7 @@ class Handler(BaseHTTPRequestHandler):
                     fresh = query.get("fresh", "0")
                     if fresh not in ("0", "1"):
                         raise ValueError("화면 재연결 요청이 올바르지 않습니다.")
-                    result = self.server.terminals.read(match[1], after, wait, epoch=query.get("epoch"), fresh=fresh == "1")
-                    return self.send_json(200, result)
+                    return self.send_terminal_events(match[1], after, wait, query.get("epoch"), fresh == "1")
             except GoalError as exc:
                 return self.send_json(exc.status, exc.payload)
             except (ValueError, KeyError) as exc:

@@ -153,6 +153,16 @@ class BufferTest(unittest.TestCase):
         self.assertFalse(stream.read(0, 20)["alive"])
         self.assertLess(time.monotonic() - started, 0.5)
 
+    def test_interactive_output_shortens_only_the_active_stream(self):
+        first, second = [terminal._Terminal({"id": c * 32}, 1024) for c in "ab"]
+        first.append(b"echo")
+        first.interactive()
+        self.assertEqual(second.interactive_until, 0)
+        with patch.object(terminal, "READ_GATHER_SECONDS", 1):
+            start = time.monotonic()
+            self.assertEqual(base64.b64decode(first.read(0, 2)["data"]), b"echo")
+            self.assertLess(time.monotonic() - start, 0.5)
+
     def test_streaming_output_gathers_briefly_but_an_echo_after_a_wait_answers_at_once(self):
         # A long gathering time keeps "from the read's start" and "from the wake" (wrong) apart by
         # far more than a slow machine's timer jitter.
@@ -1837,3 +1847,40 @@ class SshClaudePaneTest(unittest.TestCase):
             as_claude = lambda argv: {"program": "claude", "cwd": None} if str(fixture) in argv else original(argv)
             with patch.object(lp, "program_of", side_effect=as_claude):
                 self.assertFalse(manager.claude_pane_available(identifier))
+
+
+class TerminalEventRepresentationTest(unittest.TestCase):
+    def test_explicit_binary_accept_preserves_cursor_and_arbitrary_bytes(self):
+        import server
+
+        raw = b"\xff\x00\x1b[?2004h"
+        term = terminal._Terminal({}, 65536)
+        term.append(raw)
+        manager = terminal.TerminalManager.__new__(terminal.TerminalManager)
+        manager.lock = threading.Lock()
+        manager._use = Mock(return_value=term)
+        manager._attach = Mock()
+        handler = server.Handler.__new__(server.Handler)
+        handler.server = Mock(terminals=manager)
+        handler.send_body = Mock()
+        media = "application/vnd.hadeon.terminal.v1+octet-stream"
+
+        def request(accept, after):
+            handler.headers = {"Accept": accept}
+            handler.send_terminal_events("a"*32, after, 0, None, False)
+            code, body, mime, headers = handler.send_body.call_args.args
+            self.assertEqual(code, 200)
+            self.assertEqual(headers["Cache-Control"], "no-store")
+            return mime, body
+
+        for accept in ("", "*/*", "application/json", media + ";q=0"):
+            mime, body = request(accept, 0)
+            self.assertTrue(mime.startswith("application/json"))
+            self.assertEqual(base64.b64decode(json.loads(body)["data"]), raw)
+        for after, expected in ((0, raw), (len(raw), b"")):
+            with patch("base64.b64encode", side_effect=AssertionError):
+                mime, body = request(media, after)
+            self.assertEqual(mime, media)
+            end = 4 + int.from_bytes(body[:4], "big")
+            self.assertEqual(json.loads(body[4:end])["after"], len(raw))
+            self.assertEqual(body[end:], expected)
