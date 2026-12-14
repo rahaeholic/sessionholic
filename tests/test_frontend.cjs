@@ -18903,6 +18903,24 @@ test('iPad session panes absorb only actual bottom coverage and release it on bl
   assert.equal(vars['--app-height'], '900px', 'no remembered accessory bar');
 });
 
+test('a single iPad board lifts its composer above the Magic Keyboard bar WebKit panned for', () => {
+  // Values from the device trace: a 1160px window, the 68px shortcut bar, WebKit's 68px pan
+  // undone by the board's shift, so the shifted pane still ends at 1160.
+  const c = client(undefined, noChatTimers), vars = {}, room = {};
+  c.context.document.documentElement.hasAttribute = name => name === 'data-ipad';
+  c.context.document.documentElement.style = { setProperty: (n,v) => { vars[n] = v; } };
+  Object.assign(c.context.window, { innerWidth: 1590, innerHeight: 1160, visualViewport: { height: 1160, scale: 1, offsetTop: 0 } });
+  c.updateViewport();
+  const pane = c.get('detail');
+  pane.style = { setProperty(n,v) { room[n] = v; }, removeProperty(n) { delete room[n]; } };
+  pane.getBoundingClientRect = () => ({ height: 1100, bottom: 1160 });
+  c.context.document.activeElement = { tagName: 'TEXTAREA', id: 'chat-input', closest: s => s.includes('#detail') ? pane : null };
+  Object.assign(c.context.window, { innerHeight: 1092 });
+  Object.assign(c.context.window.visualViewport, { height: 1092, offsetTop: 68 });
+  c.updateViewport();
+  assert.equal(room['--ipad-input-room'], '68px', 'the bar is not counted as visible room');
+});
+
 test('iPad room belongs to the top-level screen; desktop, Android and child panes keep their own height', () => {
   const c = client(undefined, noChatTimers), vars = {};
   c.context.document.documentElement.style = { setProperty: (name,value) => { vars[name] = value; } };
