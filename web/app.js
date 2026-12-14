@@ -6598,7 +6598,7 @@ function renderDictationOverlay() {
   const before = value.slice(Math.max(0, base - DICTATION_OVERLAY_BEFORE), base).trimStart();
   const parts = [];
   if (before.trim()) parts.push(el("span", "dictation-before", (base > DICTATION_OVERLAY_BEFORE ? "…" : "") + before));
-  parts.push(heard ? el("strong", "dictation-heard", heard) : el("span", "dictation-placeholder", "말씀하세요…"));
+  parts.push(heard ? el("strong", "dictation-heard", heard) : el("span", "dictation-placeholder", session.started && !session.stopping ? "말씀하세요…" : ""));
   const text = $("dictation-overlay-text");
   text.replaceChildren(...parts);
   text.scrollTop = text.scrollHeight;
@@ -6842,6 +6842,12 @@ function startDictation(field, { report, active, releaseKeyboard = false }) {
     made.interimResults = true;
     made.continuous = true;
     made.maxAlternatives = 1;
+    if ("phrases" in made && globalThis.SpeechRecognitionPhrase) {
+      try {
+        made.phrases = ["하던일", "원이", "기디언", "코덱스", "클로드", "맥미니", "ChatGPT", "GitHub", "터미널"]
+          .map(word => new globalThis.SpeechRecognitionPhrase(word, 3));
+      } catch { /* Optional on browsers that expose only part of the API. */ }
+    }
     return made;
   };
   let recognition;
@@ -6904,11 +6910,18 @@ function startDictation(field, { report, active, releaseKeyboard = false }) {
   }
   for (const name of ["soundstart", "speechstart", "speechend", "soundend", "audioend", "nomatch"])
     recognition["on" + name] = () => {
-      if (!replaced(recognition, name)) dictationTrace(session, name, { cur: state.dictation === session });
+      if (replaced(recognition, name)) return;
+      if (name === "speechstart" && state.dictation === session) session.idle = 0;
+      dictationTrace(session, name, { cur: state.dictation === session });
     };
   recognition.onresult = (event) => {
     if (replaced(recognition, "result")) return;
     const all = Array.from(event?.results || []);
+    // Some engines clear the result list before ending. Keep the last words and parked offset.
+    if (!all.some(result => String(result?.[0]?.transcript || "").trim())) {
+      orphaned(recognition);
+      return;
+    }
     // A list shorter than what was set aside, or not beginning with its words, started over
     // (WebKit after a pause): all of it is new.
     const restarted = all.length < session.skip || (session.skipped || [])
@@ -6923,8 +6936,9 @@ function startDictation(field, { report, active, releaseKeyboard = false }) {
       return;
     }
     const list = all.slice(session.skip);
+    const words = dictationText(list);
     dictationTrace(session, "result", { cur: state.dictation === session, n: list.length, idx: event?.resultIndex ?? null,
-      fin: list.filter((result) => result?.isFinal).length, last: !!list.at(-1)?.isFinal, len: dictationText(list).length });
+      fin: list.filter((result) => result?.isFinal).length, last: !!list.at(-1)?.isFinal, len: words.length });
     if (orphaned(recognition)) return;
     const field = session.field;
     // Off screen, or the text changed by other means (a paste, a restored message): those win.
@@ -6938,6 +6952,7 @@ function startDictation(field, { report, active, releaseKeyboard = false }) {
       stopDictation({ abort: true, message: DICTATION_CHANGED });
       return;
     }
+    if (!words) return;
     listening(recognition);
     session.idle = 0;
     session.restarts = 0;  // Heard: a long dictation restarts once per phrase without limit.
@@ -6952,7 +6967,7 @@ function startDictation(field, { report, active, releaseKeyboard = false }) {
     }
     const same = (a, b) => dictationRepeats(a, b) && dictationRepeats(b, a);
     const kept = session.finals.every((text, i) => i < finals.length && same(text, finals[i]));
-    const repeats = dictationRevision(session.finalText, dictationText(list));
+    const repeats = dictationRevision(session.finalText, words);
     if (!kept && session.finalText && !repeats) {
       session.prefix += (session.prefix && !/\s$/.test(session.prefix) ? " " : "") + session.finalText;
     }
@@ -6960,13 +6975,21 @@ function startDictation(field, { report, active, releaseKeyboard = false }) {
     session.finalText = dictationText(list.slice(0, finals.length));
     session.results = list;
     session.heard = true;
-    applyDictation(session);
+    applyDictation(session, words);
   };
   recognition.onerror = (event) => {
     if (replaced(recognition, "error")) return;
     dictationTrace(session, "error", { code: String(event?.error || "unknown").slice(0, 40), cur: state.dictation === session,
       ...(event?.message ? { msg: dictationMessageCode(event.message) } : {}) });
     if (state.dictation === session) {
+      // A browser may expose phrases even when the selected recognition service rejects them.
+      if (event?.error === "phrases-not-supported" && !session.retriedPlain && !session.heard && !session.stopping) {
+        try {
+          recognition.phrases = [];
+          session.retryPlain = true;
+          return;
+        } catch { /* Report the original error below. */ }
+      }
       session.error = String(event?.error || "unknown");
       session.errorMessage = String(event?.message || "").trim();
     } else if (state.dictationParked === session) {
@@ -6985,6 +7008,12 @@ function startDictation(field, { report, active, releaseKeyboard = false }) {
       session.report("");
       renderDictation();
       return;
+    }
+    if (session.retryPlain && state.dictation === session && session.active() && !session.stopping && !session.error && !session.heard) {
+      session.retryPlain = false;
+      session.retriedPlain = true;
+      session.beganAt = Date.now();
+      try { recognition.start(); return; } catch { session.error = "start"; }
     }
     noteDictationEnd(session, session.stopping ? "stop" : session.error ? "error:" + session.error : "end");
     dictationTrace(session, "end", { cur: state.dictation === session, heard: session.heard, idle: session.idle });
@@ -7023,9 +7052,8 @@ function startDictation(field, { report, active, releaseKeyboard = false }) {
     return false;
   }
 }
-function applyDictation(session) {
+function applyDictation(session, text) {
   const { field } = session;
-  const text = dictationText(session.results);
   const lead = text && session.prefix && !/\s$/.test(session.prefix) ? " " : "";
   const trail = text && session.suffix && !/^\s/.test(session.suffix) ? " " : "";
   const before = session.prefix + lead + text;

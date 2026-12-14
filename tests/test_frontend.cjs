@@ -12927,8 +12927,9 @@ test('a listening shows the mic screen with the words it heard, large, and its �
   const rec = recognitions.at(-1);
   assert.equal(overlay.hidden, false);
   assert.equal(c.get('dictation-overlay-status').textContent, c.DICTATION_PREPARING);
-  assert.equal(words(), '앞에 쓴 글|말씀하세요…');
+  assert.equal(words(), '앞에 쓴 글|');
   rec.onstart();
+  assert.equal(words(), '앞에 쓴 글|말씀하세요…');
   assert.equal(c.get('dictation-overlay-status').textContent, '듣는 중');
   rec.onresult(result('지금 하는 말'));
   assert.equal(input.value, '앞에 쓴 글 지금 하는 말');
@@ -13195,6 +13196,56 @@ test('an iPad app back from the background takes its full height again, with no 
   heights.length = 0;
   c.windowEvents.focus();
   assert.equal(last(), '1024px');
+});
+
+test('optional vocabulary falls back once if the speech service refuses it', () => {
+  const { c, recognitions, FakeRecognition, result } = dictationClient();
+  c.context.webkitSpeechRecognition = class extends FakeRecognition { phrases = []; };
+  c.context.SpeechRecognitionPhrase = class { constructor(phrase) { this.phrase = phrase; } };
+  const { s } = selectChat(c);
+  const form = c.buildChatComposer(s);
+  findId(form, 'chat-mic').events.click();
+  const rec = recognitions.at(-1);
+  assert.ok(rec.phrases.some(item => item.phrase === '하던일'));
+  rec.onerror({error: 'phrases-not-supported'}); rec.onend();
+  assert.equal(rec.started, 2);
+  assert.equal(rec.phrases.length, 0);
+  rec.onstart(); rec.onresult(result('일반 인식'));
+  assert.equal(findId(form, 'chat-input').value, '일반 인식');
+});
+
+test('empty speech updates do not erase the draft or a phrase before a pause', () => {
+  const { c, recognitions, FakeRecognition, result } = dictationClient();
+  c.context.webkitSpeechRecognition = FakeRecognition;
+  c.context.navigator = { userAgent: 'Android 15', onLine: true };
+  const { s, entry } = selectChat(c); entry.text = '앞 교체 뒤';
+  const form = c.buildChatComposer(s), input = findId(form, 'chat-input');
+  input.selectionStart = 2; input.selectionEnd = 4;
+  findId(form, 'chat-mic').events.click();
+  const rec = recognitions.at(-1); rec.onstart();
+  rec.onresult(result(''));
+  assert.equal(input.value, '앞 교체 뒤');
+  const phrases = [];
+  for (let i = 1; i <= 12; i++) {
+    phrases.push('구간' + i);
+    rec.onresult(result(phrases.at(-1)));
+    rec.onresult({results: []});
+    rec.onend();
+    assert.equal(input.value, '앞 ' + phrases.join(' ') + ' 뒤');
+  }
+});
+
+test('a new speech start near the timeout gives the recognizer time to return words', () => {
+  const { c, tick, recognitions, FakeRecognition, result } = dictationClient();
+  c.context.webkitSpeechRecognition = FakeRecognition;
+  const { s } = selectChat(c);
+  const form = c.buildChatComposer(s);
+  findId(form, 'chat-mic').events.click();
+  const rec = recognitions.at(-1); rec.onstart();
+  tick(9); rec.onspeechstart(); tick(2);
+  assert.equal(rec.stopped, 0);
+  rec.onresult(result('잠깐 쉬고 이어 말하기'));
+  assert.equal(findId(form, 'chat-input').value, '잠깐 쉬고 이어 말하기');
 });
 
 test('on Android a recognition that ends by itself listens on, and what it heard stays', async () => {
