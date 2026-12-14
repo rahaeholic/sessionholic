@@ -1,6 +1,6 @@
 "use strict";
 
-// Session content is rendered as text. No transcript, draft, auth or terminal data is persisted here.
+// Session content is rendered as text. Air15 dictation temporarily stores unfinished recordings in IndexedDB.
 // The server names this installation in <meta name="sessionholic-instance">: titles, the
 // preference prefix, the history marker and the attachment folder. A missing or broken
 // value keeps the public name.
@@ -279,6 +279,7 @@ const state = {
   terminalMods: { ctrl: false, alt: false, meta: false },
   // 음성 입력 in progress: { field, recognition, … } (startDictation), at most one.
   dictation: null,
+  air15Dictation: false, voicePending: false, voiceLoading: false,
   terminalKeyHandled: false,
   terminalMomentum: null,
   toastTimer: null,
@@ -1272,6 +1273,8 @@ function assertAuthEpoch(epoch) {
 function beginAuthEpoch() {
   state.usageSamples?.clear();
   state.authEpoch++;
+  if ($("nano-storage")) $("nano-storage").hidden = true;
+  state.air15Dictation = state.voicePending = state.voiceLoading = false;
   state.hardwareEdit?.dismiss();
   state.hardwareNotice = null;
   clearTimeout(state.runtimeExpiryTimer); state.runtimeExpiryTimer = null;
@@ -1293,7 +1296,7 @@ const CSRF_RETRY = new Set(["/api/chat/state", "/api/chat/prompt", "/api/chat/co
   "/api/new-session", "/api/app-server", "/api/refresh", "/api/usage/refresh", "/api/hardware/refresh", "/api/cli-status/refresh",
   "/api/hardware/agent-policy",
   "/api/push/subscribe", "/api/push/unsubscribe", "/api/session/seen", "/api/session/tidy", "/api/session/remove",
-  "/api/session/opened", "/api/chat/warm", "/api/diagnostics/dictation",
+  "/api/session/opened", "/api/chat/warm", "/api/diagnostics/dictation", "/api/dictation/chunk",
   // 홀릭이·뷰링이 앱 진입점: 접수·블록 조작은 request_id로, 중지·읽음은 그 자체로 멱등이다.
   "/api/holicii", "/api/holicii/stop", "/api/holicii/read", "/api/holicii/action",
   "/api/beuring", "/api/beuring/stop", "/api/beuring/read", "/api/beuring/action",
@@ -1437,7 +1440,7 @@ async function api(path, { method = "GET", body, signal: callerSignal, authEpoch
     if (data.recovery && typeof data.recovery === "object" && !Array.isArray(data.recovery)) err.recovery = data.recovery;
     throw err;
   }
-  if (method !== "GET" && path !== "/api/diagnostics/dictation" && !/\/(?:input|resize|scroll|seen|opened)$/.test(path))
+  if (method !== "GET" && path !== "/api/diagnostics/dictation" && path !== "/api/dictation/chunk" && !/\/(?:input|resize|scroll|seen|opened)$/.test(path))
     window.SessionholicWorkspace?.mutated();
   return data;
 }
@@ -6402,9 +6405,8 @@ function chatAttachmentsSupported(entry, selected = selectedSession() || null) {
     entry.data.phase !== "unavailable" && entry.data.capability?.attachments !== false;
 }
 // ---------- 음성 입력 ----------
-// The browser's own speech recognition (on an iPad or iPhone Apple's, in Chrome on Android
-// or a computer Google's; it differs by browser); the board adds no model or service of its
-// own. Words land at the cursor as they are heard and are never sent by themselves.
+// Only an explicit top-level preferences flag selects Nano. Otherwise keep the browser
+// recognizer. Both insert at the cursor and require a separate send gesture.
 // Changing the text another way, a send, or the field leaving the screen (another session,
 // the list, a hidden page) ends the listening. A recognition that never starts, falls silent
 // or ends at once (as on some home-screen web apps) is stopped and said so.
@@ -6535,8 +6537,294 @@ function dictationListening(field) {
   return !!state.dictation && (!field || state.dictation.field === field);
 }
 // A pending restart is distinct from listening; another press cancels it.
+// Keep the incomplete tail separate until sealed. Only sealed chunks get sent.
+// Integrate samples across callback boundaries, including at 44.1 kHz.
+function nanoRecorder(rate, save) {
+  const bytes = new DataView(new ArrayBuffer(6 * 16000 * 2));
+  let length = 0, quiet = 0, phase = 0, sum = 0, count = 0, energy = 0;
+  function snapshot(final) {
+    if (!length) return;
+    save(new Blob([bytes.buffer.slice(0, length * 2)]), final);
+    if (final) length = quiet = energy = 0;
+  }
+  return {
+    write(samples) {
+      for (const sample of samples) {
+        sum += sample;
+        count++;
+        phase += 16000;
+        if (phase < rate) continue;
+        phase -= rate;
+        const value = sum / count;
+        sum = count = 0;
+        bytes.setInt16(length++ * 2, Math.max(-32768, Math.min(32767, Math.round(value * 32768))), true);
+        energy += value * value;
+        if (length % 320) continue;
+        quiet = energy < 320 * 0.012 ** 2 ? quiet + 320 : 0;
+        energy = 0;
+        if (length >= 96000 || (length >= 48000 && quiet >= 4800)) snapshot(true);
+        else if (!(length % 8000)) snapshot(false);
+      }
+    },
+    flush() { snapshot(true); },
+  };
+}
+async function nanoBody(chunk) {
+  const bytes = new Uint8Array(await chunk.audio.arrayBuffer());
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  return { id: chunk.id, pcm: btoa(binary) };
+}
+function nanoDatabase() {
+  return new Promise((resolve, reject) => {
+    const open = indexedDB.open(INSTANCE.storagePrefix + "dictation", 1);
+    open.onupgradeneeded = () => open.result.createObjectStore("recordings");
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => resolve(open.result);
+  });
+}
+function nanoTransaction(db, operation) {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("recordings", "readwrite");
+    const request = operation(tx.objectStore("recordings"));
+    tx.oncomplete = () => resolve(request.result);
+    tx.onabort = () => reject(tx.error);
+  });
+}
+async function deleteNanoRecordings() {
+  if (!state.air15Dictation || !window.confirm("이 기기에 보관한 모든 미완료 녹음과 복구 초안을 삭제할까요?")) return;
+  try {
+    await navigator.locks.request(INSTANCE.storagePrefix + "dictation", { ifAvailable: true }, async lock => {
+      if (!lock) return toast("녹음을 마친 뒤 삭제해 주세요.");
+      const db = await nanoDatabase();
+      try { await nanoTransaction(db, store => store.clear()); }
+      finally { db.close(); }
+      toast("보관한 녹음을 삭제했습니다.");
+    });
+  } catch { toast("녹음을 삭제하지 못했습니다. 기기 저장소를 확인해 주세요."); }
+}
+function nanoRetryable(error) {
+  return error.timeout || error instanceof TypeError || [408, 429, 502, 503, 504].includes(error.status);
+}
+function nanoValue(record) {
+  if (!record.text) return record.original;
+  const { prefix, suffix, text } = record;
+  return prefix + (prefix && !/\s$/.test(prefix) ? " " : "") + text + (suffix && !/^\s/.test(suffix) ? " " : "") + suffix;
+}
+
+// A Web Lock covers recovery, capture and the final database commit across tabs.
+// The record contains only unacknowledged audio and the cumulative draft.
+class NanoDictation {
+  constructor(field, { report, active, target, context, releaseKeyboard }) {
+    const { value, start, end } = dictationPress(field, releaseKeyboard);
+    this.nano = true;
+    this.field = field;
+    this.report = report;
+    this.active = active;
+    this.context = context;
+    this.key = JSON.stringify([field.id, target]);
+    this.authEpoch = state.authEpoch;
+    this.written = value;
+    this.base = start;
+    this.suffix = value.slice(end);
+    this.record = { original: value, prefix: value.slice(0, start), suffix: this.suffix,
+      context: context(), text: "", chunks: [], tail: null };
+  }
+  current() {
+    return state.dictation === this && this.authEpoch === state.authEpoch && this.active() &&
+      this.field.value === this.written && this.context() === this.record.context;
+  }
+  async open() {
+    try {
+      await navigator.locks.request(INSTANCE.storagePrefix + "dictation", { ifAvailable: true }, async lock => {
+        if (!lock) throw new Error();
+        this.db = await nanoDatabase();
+        try {
+          const saved = await nanoTransaction(this.db, store => store.get(this.key));
+          if (state.dictation !== this) return;
+          const done = new Promise(resolve => { this.release = resolve; });
+          if (saved) {
+            this.record = saved;
+            if (saved.tail) {
+              saved.chunks.push({ id: crypto.randomUUID(), audio: saved.tail });
+              saved.tail = null;
+            }
+            this.base = saved.prefix.length;
+            this.suffix = saved.suffix;
+            this.stopping = true;
+            this.pause("이 기기에 남은 녹음이 있습니다.");
+          } else {
+            this.capture();
+          }
+          await done;
+        } finally { this.db.close(); }
+      });
+    } catch {
+      if (state.dictation === this) this.close("기기 저장소 또는 다른 탭의 녹음 상태를 확인해 주세요.");
+    }
+  }
+  async capture() {
+    try {
+      const audio = this.audio = new AudioContext();
+      await audio.resume();
+      if (this.stopping || state.dictation !== this) return;
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } });
+      if (this.stopping || state.dictation !== this) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
+      }
+      this.stream = stream;
+      this.recorder = nanoRecorder(audio.sampleRate, (blob, final) => {
+        this.record.tail = final ? null : blob;
+        if (final) this.record.chunks.push({ id: crypto.randomUUID(), audio: blob });
+        this.persist();
+      });
+      const node = this.node = audio.createScriptProcessor(4096, 1, 1);
+      node.onaudioprocess = event => this.recorder.write(event.inputBuffer.getChannelData(0));
+      audio.createMediaStreamSource(stream).connect(node);
+      node.connect(audio.destination);
+      stream.getAudioTracks()[0].onended = () => {
+        if (state.dictation === this) this.stop(true);
+      };
+      this.started = true;
+      this.report(DICTATION_LISTENING);
+      renderDictation();
+    } catch {
+      if (state.dictation === this) {
+        this.stopAudio();
+        this.close("마이크 권한과 오디오 지원을 확인해 주세요.");
+      }
+    }
+  }
+  stopAudio() {
+    this.stopping = true;
+    if (this.node) { this.node.onaudioprocess = null; this.node.disconnect(); }
+    this.stream?.getTracks().forEach(track => { track.onended = null; track.stop(); });
+    this.audio?.close().catch(() => {});
+    this.recorder?.flush();
+    this.recorder = this.node = this.audio = this.stream = null;
+  }
+  persist() {
+    // IndexedDB snapshots the record synchronously and commits writes in order.
+    const write = this.write = nanoTransaction(this.db, store => store.put(this.record, this.key));
+    write.then(() => {
+      if (this.write !== write || state.dictation !== this) return;
+      this.write = null;
+      this.pump();
+    }, () => {
+      if (this.write !== write || state.dictation !== this) return;
+      this.write = null;
+      this.pause("저장 공간이 부족할 수 있습니다. 닫기 전에 재시도하세요.");
+      this.stopAudio();
+      renderDictation();
+    });
+  }
+  pause(reason) {
+    clearTimeout(this.timer);
+    this.timer = null;
+    this.sendWhenDone = null;
+    this.problem = reason;
+    renderDictationOverlay();
+  }
+  async pump() {
+    if (state.dictation !== this || this.finishing || this.problem || this.busy || this.timer || this.write) return;
+    if (!this.current()) return this.stop(true);
+    const chunk = this.record.chunks[0];
+    if (!chunk) {
+      if (this.stopping) this.finish();
+      return;
+    }
+    this.busy = true;
+    renderDictationOverlay();
+    try {
+      const body = await nanoBody(chunk);
+      if (state.dictation !== this) return;
+      this.controller = new AbortController();
+      const result = await api("/api/dictation/chunk", { method: "POST", body, timeout: 30000,
+        authEpoch: this.authEpoch, signal: this.controller.signal });
+      if (state.dictation !== this) return;
+      if (result?.id !== chunk.id || typeof result.text !== "string") throw new Error();
+      this.failures = 0;
+      this.record.chunks.shift();
+      this.record.text = [this.record.text, result.text.trim()].filter(Boolean).join(" ");
+      this.persist();
+      if (!this.current()) return this.stop(true);
+      if (result.text.trim()) this.apply();
+    } catch (error) {
+      if (state.dictation !== this) return;
+      this.failures = (this.failures || 0) + 1;
+      if (nanoRetryable(error) && this.failures <= 6) {
+        this.timer = setTimeout(() => { this.timer = null; this.pump(); }, 1000 * 2 ** (this.failures - 1));
+        renderDictationOverlay();
+      } else this.pause("인식을 완료하지 못했습니다. 연결과 권한을 확인해 주세요.");
+    } finally { this.busy = false; }
+  }
+  apply() {
+    this.prefix = this.record.prefix;
+    applyDictation(this, this.record.text);
+  }
+  retry() {
+    if (!this.problem || !this.active() || this.finishing) return;
+    if (this.context() !== this.record.context) {
+      this.pause("원래 답글 대상과 첨부를 복원한 뒤 재시도하세요.");
+      return;
+    }
+    if (this.field.value && this.field.value !== this.record.original && this.field.value !== nanoValue(this.record) &&
+        !window.confirm("현재 초안을 저장된 녹음 초안으로 바꿀까요?")) return;
+    this.problem = "";
+    this.written = this.field.value;
+    this.failures = 0;
+    if (this.record.text) this.apply();
+    else if (this.field.value !== this.record.original) {
+      this.field.value = this.written = this.record.original;
+      this.field.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    this.persist();
+    renderDictationOverlay();
+  }
+  stop(abort) {
+    if (abort) this.sendWhenDone = null;
+    if (this.finishing) return;
+    this.stopAudio();
+    if (abort || (!this.started && !this.problem)) {
+      this.close(this.started ? "녹음을 보관했습니다. 같은 마이크에서 복구하세요." : "");
+      return;
+    }
+    renderDictation();
+    this.pump();
+  }
+  async finish(discard = false) {
+    if (this.finishing) return;
+    this.finishing = true;
+    this.controller?.abort();
+    this.stopAudio();
+    try {
+      await nanoTransaction(this.db, store => store.delete(this.key));
+    } catch {
+      this.finishing = false;
+      this.pause("기기 저장소를 확인한 뒤 다시 시도하세요.");
+      return;
+    }
+    const send = !discard && this.current() && this.sendWhenDone;
+    this.close("");
+    if (send && this.authEpoch === state.authEpoch && send === dictationSendButton(this.field) && !send.disabled && this.active() &&
+        this.field.value === this.written && this.context() === this.record.context) send.click();
+  }
+  close(message) {
+    clearTimeout(this.timer);
+    this.controller?.abort();
+    state.dictation = null;
+    this.release?.();
+    renderDictation();
+    this.report(message);
+  }
+}
+
+function voiceSupported() {
+  return !state.voicePending && (state.air15Dictation || !!speechRecognitionClass());
+}
 function renderDictation() {
-  const supported = !!speechRecognitionClass();
+  const supported = voiceSupported();
   for (const [id, fieldId] of [["chat-mic", "chat-input"], ["draft-mic", "terminal-draft"], ["woni-mic", "woni-input"]]) {
     const node = $(id);
     if (!node) continue;
@@ -6583,13 +6871,27 @@ function renderDictationOverlay() {
     send.addEventListener("click", () => {
       const listening = state.dictation;
       if (!listening) return;
+      if (listening.nano && send.disabled) return;
       listening.sendWhenDone = dictationSendButton(listening.field);
       stopDictation({ field: listening.field });
     });
   }
   setClass(overlay, "is-listening", !!session.started && !session.stopping);
   const status = $("dictation-overlay-status");
-  const said = !session.started ? DICTATION_PREPARING : session.stopping ? DICTATION_ENDING : "듣는 중";
+  const retry = $("dictation-retry"), discard = $("dictation-delete");
+  if (retry && discard) {
+    retry.hidden = discard.hidden = !session.nano || !session.problem;
+    retry.onclick = () => state.dictation?.retry?.();
+    discard.onclick = () => {
+      if (window.confirm("이 녹음과 보관한 복구 내용을 삭제할까요? 입력창의 글은 유지됩니다.")) state.dictation?.finish?.(true);
+    };
+  }
+  if (send) send.hidden = !!session.problem || !!(session.nano && !session.started && session.stopping);
+  if (send) send.disabled = !!session.nano && (!session.started || !!session.problem || !!session.sendWhenDone || !!session.finishing);
+  if (stop) stop.textContent = session.problem && session.stopping ? "보관하고 닫기" : "보내지 않고 끝내기";
+  const said = session.problem ? session.problem + (session.stopping ? "" : " · 녹음 중")
+    : session.nano && session.timer ? (session.stopping ? "인식 재시도 중…" : "녹음 중 · 인식 재시도 중…")
+    : session.stopping ? DICTATION_ENDING : !session.started ? DICTATION_PREPARING : "듣는 중";
   if (status.textContent !== said) status.textContent = said;
   const value = String(session.field?.value || "");
   const base = Math.max(0, Math.min(Number.isInteger(session.base) ? session.base : value.length, value.length));
@@ -6825,8 +7127,17 @@ function resumeDictation(session, field, { report, active, releaseKeyboard }) {
 }
 // report(text): the field's own status line ("" clears what this said); active(): whether
 // the field is still the one on screen.
-function startDictation(field, { report, active, releaseKeyboard = false }) {
+function startDictation(field, { report, active, releaseKeyboard = false, target, context = () => "" }) {
+  if (state.voicePending || state.dictation?.nano) return false;
   if (window.SessionholicWorkspace?.claimDictation?.() === false) return false;
+  if (state.air15Dictation) {
+    if (!field || field.disabled || field.readOnly) return false;
+    const session = new NanoDictation(field, { report, active, releaseKeyboard, target, context });
+    state.dictation = session;
+    renderDictation();
+    session.open();
+    return true;
+  }
   const Recognition = speechRecognitionClass();
   if (!Recognition || !field || field.disabled || field.readOnly) return false;
   // One listening at a time: another field's is parked (or aborted), then this one goes on.
@@ -7109,6 +7420,10 @@ function finishDictation(session) {
 function stopDictation({ abort = false, field = null, message = "", park = false } = {}) {
   const session = state.dictation;
   if (!session || (field && session.field !== field)) return;
+  if (session.nano) {
+    session.stop(abort || (session.stopping && !!session.problem));
+    return;
+  }
   if (!message && (park || !abort) && dictationParkable(session)) {
     const settle = !park && !session.stopping;
     dictationTrace(session, "stop", { park: true, settle });
@@ -7157,6 +7472,7 @@ function dictationTyped(field, event = null) {
     value: String(field.value || "").length, written: session.written.length, focused: document.activeElement === field,
     wrote: session.wrote });
   if (field.value === session.written) return;
+  if (session.nano) return session.stop(true);
   if (rebaseDictation(session)) dictationTrace(session, "rebase");
   else stopDictation({ abort: true });
 }
@@ -7197,7 +7513,8 @@ function toggleDraftDictation() {
   }
   const terminalId = state.terminal.id;
   startDictation(field, {
-    report: draftDictationNote,
+    report: draftDictationNote, target: terminalId,
+    context: () => JSON.stringify(terminalAttachmentDrafts.get(terminalId)?.attachments.map(file => file.id) || []),
     active: () => state.terminalVisible && !document.hidden && state.terminal?.id === terminalId && !state.draftPaste
       && $("terminal-draft") === field,
   });
@@ -7669,12 +7986,13 @@ function buildChatComposer(s) {
     entry.inputError = "";
     beginNextDraft();
     warmChat(entry);
-    startDictation(input, { report: reportDictation, releaseKeyboard: true,
+    startDictation(input, { report: reportDictation, releaseKeyboard: true, target: entry.draftIdentity,
+      context: () => JSON.stringify([entry.draftIdentity, entry.source, entry.attachments.map(file => file.id)]),
       active: () => editorCurrent() && chatVisible() });
   });
   mic.id = "chat-mic";
   mic.innerHTML = MIC_ICON;
-  mic.hidden = !speechRecognitionClass();
+  mic.hidden = !voiceSupported();
   mic.setAttribute("aria-label", "음성 입력");
   mic.setAttribute("aria-pressed", "false");
   mic.title = "음성 입력 (브라우저 음성 인식)";
@@ -9922,6 +10240,7 @@ function openDelegation(s, entry) {
   update(); sheet(dialog.id).open(); task.focus?.({ preventScroll: true });
 }
 async function sendChat(entry, message = null) {
+  if (!message && state.dictation?.nano && dictationListening($("chat-input"))) return;
   if (networkOffline()) { updateChatComposer(entry); return; }
   // What a finished dictation said gives way to what the send says.
   if (!message && !dictationListening($("chat-input"))) entry.dictationNotice = "";
@@ -10584,6 +10903,15 @@ async function loadQuickReplyPreferences({ replaceEditor = false } = {}) {
   try {
     const data = await api("/api/preferences", { authEpoch });
     if (authEpoch !== state.authEpoch || !state.authenticated) return false;
+    const enabled = data?.air15Dictation === true;
+    if (enabled !== state.air15Dictation) {
+      stopDictation({ abort: true });
+      dropParkedDictation("preferences");
+    }
+    state.air15Dictation = enabled;
+    if ($("nano-storage")) $("nano-storage").hidden = !enabled;
+    state.voicePending = false;
+    renderDictation();
     const replacing = replaceEditor && state.quickRepliesEditor === editor && $("quick-replies")?.value === text;
     if (replacing && editor) editor.value = text;
     state.quickRepliesError = "";
@@ -15632,6 +15960,7 @@ function draftKeydown(event) {
   pasteDraft(true);
 }
 async function pasteDraft(submit = false) {
+  if (state.dictation?.nano && dictationListening($("terminal-draft"))) return;
   if (state.draftPaste) return;
   const attachmentEntry = terminalAttachmentEntry();
   if (attachmentEntry?.uploads || attachmentEntry?.uploadQueue.length) {
@@ -16707,6 +17036,13 @@ async function pollOnce(refresh = false, { capabilities = true } = {}) {
     if (Number.isInteger(snapshot?.version)) state.snapshotVersion = snapshot.version;
     const firstAuthentication = !state.authenticated;
     state.authenticated = true;
+    if (firstAuthentication || (state.voicePending && !state.voiceLoading)) {
+      state.voicePending = state.voiceLoading = true;
+      renderDictation();
+      loadQuickReplyPreferences().finally(() => {
+        if (state.authEpoch === authEpoch) state.voiceLoading = false;
+      });
+    }
     if (firstAuthentication && !window.SessionholicWorkspace?.embedded) window.SessionholicWoni?.check?.(api, {
       toast,
       upload: async (file, progress, signal) => {
@@ -16718,9 +17054,10 @@ async function pollOnce(refresh = false, { capabilities = true } = {}) {
         return response.data.attachment;
       },
       voice: {
-        supported: () => !!speechRecognitionClass(),
-        toggle: (field, report) => dictationListening(field) ? stopDictation({ field }) : startDictation(field, {
-          report, releaseKeyboard: true, active: () => state.authenticated && !!$("woni-dialog")?.open && !document.hidden,
+        supported: voiceSupported,
+        busy: field => state.dictation?.nano && dictationListening(field),
+        toggle: (field, report, context) => dictationListening(field) ? stopDictation({ field }) : startDictation(field, {
+          report, context, releaseKeyboard: true, active: () => state.authenticated && !!$("woni-dialog")?.open && !document.hidden,
         }),
         stop: (field) => stopDictation({ field, abort: true }),
         typed: dictationTyped,
@@ -17517,6 +17854,12 @@ function recoverConnection() {
   if (networkOffline()) return;
   if (!state.loginBusy) $("login-submit").disabled = false;
   if (document.hidden || state.loginBusy) return;
+  const session = state.dictation;
+  if (session?.nano && session.timer) {
+    clearTimeout(session.timer);
+    session.timer = null;
+    session.pump();
+  }
   if (!state.snapshot) $("login-error").textContent = "";
   if (state.terminalVisible) {
     if (!state.inputFailed) terminalStatus("네트워크 연결이 돌아왔습니다. 다시 연결하고 있습니다…");
@@ -18135,6 +18478,7 @@ window.addEventListener("DOMContentLoaded", () => {
     $("draft-mic").addEventListener(type, (event) => {
       if (document.activeElement === $("terminal-draft")) event.preventDefault();
     });
+  $("nano-delete-all")?.addEventListener("click", deleteNanoRecordings);
   $("draft-mic").addEventListener("click", toggleDraftDictation);
   renderDictation();
   // xterm and the draft can consume navigation keys before document keydown bubbles.

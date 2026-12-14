@@ -143,3 +143,24 @@ class WoniHTTPTest(unittest.TestCase):
                 self.assertEqual(self.request('POST', path, data)[0].status, 400)
                 self.httpd.woni.call.side_effect = RuntimeError('원이에 연결하지 못했어요. Air15 연결을 확인해 주세요.')
                 self.assertEqual(self.request('POST', path, data)[0].status, 409)
+
+
+class DictationHTTPTest(unittest.TestCase):
+    setUp = test_goals_http.GoalsHTTPTest.setUp
+    tearDown = test_goals_http.GoalsHTTPTest.tearDown
+    request = test_goals_http.GoalsHTTPTest.request
+
+    def test_chunk(self):
+        path = "/api/dictation/chunk"
+        data = {"id": "fixture1", "pcm": "AAAA"*128000}
+        result = {"id": "fixture1", "text": ""}
+        self.httpd.woni = SimpleNamespace(call=Mock(return_value=result))
+        self.assertEqual(self.request("POST", path, data)[0].status, 403)
+        self.httpd.air15_dictation = True
+        self.assertEqual(self.request("POST", path, data, csrf=False)[0].status, 403)
+        self.assertEqual(self.request("POST", path, data, authenticated=False)[0].status, 401)
+        self.httpd.woni.call.assert_not_called()
+        self.assertEqual(self.request("POST", path, data)[1], result)
+        self.httpd.woni.call.assert_called_once_with(data, operation="dictation")
+        self.httpd.woni.call.side_effect = RuntimeError()
+        self.assertEqual(self.request("POST", path, data)[0].status, 503)

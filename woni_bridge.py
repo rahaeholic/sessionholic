@@ -478,9 +478,17 @@ def judgment_reply(operation, data, result):
 
 HISTORY_CLEANERS = {"chats": clean_chats, "chat-search": clean_chat_search, "streams": clean_streams,
                     "progress": clean_progress, "judgment-queue": clean_judgment}
-WRITE_VALIDATORS = {"state": validate, "read": validate_read, "task-status": validate_task_status, "action": validate_action,
+def validate_dictation(data):
+    if (not isinstance(data, dict) or set(data) != {"id", "pcm"} or
+            not isinstance(data["id"], str) or not re.fullmatch(r"[A-Za-z0-9_-]{8,80}", data["id"]) or
+            not isinstance(data["pcm"], str) or not 0 < len(data["pcm"]) <= 512000):
+        raise ValueError("녹음 조각을 확인해 주세요.")
+    return data
+
+
+WRITE_VALIDATORS = {"dictation": validate_dictation, "state": validate, "read": validate_read, "task-status": validate_task_status, "action": validate_action,
                     "judgment-queue": validate_snooze, "learned-memory": validate_correction, "principle-proposal": validate_principle}
-WRITE_PATHS = {"state": "chat", "read": "read", "task-status": "task-status", "action": "actions",
+WRITE_PATHS = {"dictation": "dictation/chunk", "state": "chat", "read": "read", "task-status": "task-status", "action": "actions",
                "judgment-queue": "judgment-queue", "learned-memory": "learned-memory", "principle-proposal": "principle-proposal"}
 JUDGMENT_WRITES = ("judgment-queue", "learned-memory", "principle-proposal")
 UNKNOWN_WRITES = ("task-status", "action") + JUDGMENT_WRITES  # 결과 불명이면 같은 요청 ID로만 다시 보내는 쓰기
@@ -488,10 +496,10 @@ UNKNOWN_WRITES = ("task-status", "action") + JUDGMENT_WRITES  # 결과 불명이
 
 def local_call(data=None, home=None, operation="state", query=None):
     # A write is a chat message (operation "state"), the shared read mark ("read") or a task status ("task-status").
-    if (operation not in ("state", "activity", "chat", "worker-result", "read", "tasks", "notes", "note", "transcript", "task-status",
+    if (operation not in ("dictation", "state", "activity", "chat", "worker-result", "read", "tasks", "notes", "note", "transcript", "task-status",
                           "chats", "chat-search", "streams", "action", "progress", "judgment-queue", "learned-memory", "principle-proposal") or
             data is not None and operation not in WRITE_VALIDATORS or
-            data is None and operation in ("read", "task-status", "action", "learned-memory", "principle-proposal")):
+            data is None and operation in ("dictation", "read", "task-status", "action", "learned-memory", "principle-proposal")):
         raise ValueError("원이 요청을 다시 확인해 주세요.")
     query = query or {}
     if operation == "judgment-queue" and data is None:
@@ -533,6 +541,8 @@ def local_call(data=None, home=None, operation="state", query=None):
             if (not 400 <= exc.code < 500 or exc.code in (408, 409)
                     or not isinstance(message, str) or not message.strip()):
                 raise RuntimeError(CONNECT_ERROR) from None  # the chat may have been saved
+        if operation == "dictation" and (exc.code >= 500 or exc.code in (408, 429)):
+            raise RuntimeError(CONNECT_ERROR) from None
         if operation == "task-status" and exc.code >= 500:
             raise RuntimeError(message or CONNECT_ERROR) from None  # the change may have been saved
         if (operation == "action" or operation in JUDGMENT_WRITES and data is not None) and \
@@ -541,6 +551,11 @@ def local_call(data=None, home=None, operation="state", query=None):
         raise ValueError(message or "원이 요청을 처리하지 못했어요.") from None
     except (URLError, OSError, ValueError):
         raise RuntimeError(CONNECT_ERROR) from None
+    if operation == "dictation":
+        if (not isinstance(result, dict) or result.get("id") != data["id"] or
+                not isinstance(result.get("text"), str) or len(result["text"]) > 4096):
+            raise RuntimeError(CONNECT_ERROR)
+        return {"id": data["id"], "text": result["text"]}
     if operation in ("tasks", "notes", "note", "transcript", "task-status", "chats", "chat-search", "streams", "action") + JUDGMENT_WRITES + ("progress",) \
             and not isinstance(result, dict):
         raise RuntimeError(CONNECT_ERROR)
@@ -698,6 +713,8 @@ class WoniBridge:
             if operation not in WRITE_VALIDATORS:
                 raise ValueError("원이 요청을 다시 확인해 주세요.")
             WRITE_VALIDATORS[operation](data)
+        if operation == "dictation" and not host.get("local"):
+            raise ValueError("이 기기에서는 받아쓰기를 지원하지 않습니다.")
         if host.get("local"):
             return checked_blocks(local_call(data, operation=operation, query=query), operation, data)
         from server import collector_command

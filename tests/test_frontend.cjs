@@ -3438,7 +3438,7 @@ test('service worker evicts only its own old shells and offline reads use the cu
     self, URL, Set, Response,
     fetch: async () => { throw new Error('offline'); },
     caches: {
-      keys: async () => ['another-app-shell', 'sessionholic-shell-v0', 'sessionholic-shell-v1', 'sessionholic-shell-v2', 'sessionholic-shell-v4', 'sessionholic-shell-v5', 'sessionholic-shell-v6', 'sessionholic-shell-v7', 'sessionholic-shell-v8', 'sessionholic-shell-v9', 'sessionholic-shell-v10', 'sessionholic-shell-v11', 'sessionholic-shell-v12'],
+      keys: async () => ['another-app-shell', 'sessionholic-shell-v0', 'sessionholic-shell-v1', 'sessionholic-shell-v2', 'sessionholic-shell-v4', 'sessionholic-shell-v5', 'sessionholic-shell-v6', 'sessionholic-shell-v7', 'sessionholic-shell-v8', 'sessionholic-shell-v9', 'sessionholic-shell-v10', 'sessionholic-shell-v11', 'sessionholic-shell-v12', 'sessionholic-shell-v15'],
       delete: async (key) => { deleted.push(key); },
       open: async (key) => { opened.push(key); return { match: async () => currentShell }; },
       match: async () => { throw new Error('Global cross-application cache lookup is forbidden'); },
@@ -3446,11 +3446,11 @@ test('service worker evicts only its own old shells and offline reads use the cu
   });
   let activated;
   listeners.activate({ waitUntil: (promise) => { activated = promise; } }); await activated;
-  assert.deepEqual(deleted, ['sessionholic-shell-v0', 'sessionholic-shell-v1', 'sessionholic-shell-v2', 'sessionholic-shell-v4', 'sessionholic-shell-v5', 'sessionholic-shell-v6', 'sessionholic-shell-v7', 'sessionholic-shell-v8', 'sessionholic-shell-v9', 'sessionholic-shell-v10', 'sessionholic-shell-v11', 'sessionholic-shell-v12']);
+  assert.deepEqual(deleted, ['sessionholic-shell-v0', 'sessionholic-shell-v1', 'sessionholic-shell-v2', 'sessionholic-shell-v4', 'sessionholic-shell-v5', 'sessionholic-shell-v6', 'sessionholic-shell-v7', 'sessionholic-shell-v8', 'sessionholic-shell-v9', 'sessionholic-shell-v10', 'sessionholic-shell-v11', 'sessionholic-shell-v12', 'sessionholic-shell-v15']);
   listeners.fetch({ request: { method: 'GET', url: 'https://app.example/' },
     respondWith: (promise) => { response = promise; }, waitUntil() {} });
   assert.equal(await response, currentShell);
-  assert.deepEqual(opened, ['sessionholic-shell-v15']);
+  assert.deepEqual(opened, ['sessionholic-shell-v16']);
 });
 
 test('an offline first launch restores authentication and already-open terminal rows without reopening their sessions', async () => {
@@ -3474,13 +3474,13 @@ test('an offline first launch restores authentication and already-open terminal 
   assert.equal(requests.length, 0);
   c.context.navigator.onLine = true; c.windowEvents.online();
   await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(requests.filter((url) => url !== '/api/usage' && url !== '/api/hardware'), ['/api/snapshot', '/api/bot-requests', '/api/capabilities', '/api/terminals']);
+  assert.deepEqual(requests.filter((url) => url !== '/api/usage' && url !== '/api/hardware'), ['/api/snapshot', '/api/preferences', '/api/bot-requests', '/api/capabilities', '/api/terminals']);
   assert.match(textOf(c.get('running-list')), /이미 열린 작업/);
   assert.equal(c.state.terminal, null); assert.equal(c.state.terminalVisible, false);
   assert.equal(c.get('app').hidden, false); assert.equal(c.get('login').hidden, true);
   assert.equal(c.get('login-submit').disabled, false);
   c.windowEvents.online(); await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(requests.filter((url) => url !== '/api/usage' && url !== '/api/hardware'), ['/api/snapshot', '/api/bot-requests', '/api/capabilities', '/api/terminals', '/api/snapshot']);
+  assert.deepEqual(requests.filter((url) => url !== '/api/usage' && url !== '/api/hardware'), ['/api/snapshot', '/api/preferences', '/api/bot-requests', '/api/capabilities', '/api/terminals', '/api/snapshot']);
 });
 
 test('returning to a first-launch tab after online recovery while hidden reads login state without transmitting a token', async () => {
@@ -7713,7 +7713,7 @@ test('service worker keeps only responses the server marked immutable, so a mism
   const cached = sw.fetched.length;
   assert.equal(await (await sw.run('/app.js?v=bbbbbbbb')).text(), '/app.js@bbbbbbbb');
   assert.equal(sw.fetched.length, cached, 'served from the cache');
-  assert.match(fs.readFileSync(path.join(__dirname, '../web/sw.js'), 'utf8'), /const CACHE = "sessionholic-shell-v15";/,
+  assert.match(fs.readFileSync(path.join(__dirname, '../web/sw.js'), 'utf8'), /const CACHE = "sessionholic-shell-v16";/,
     'a new cache name drops entries stored by the older rule');
 });
 
@@ -10497,7 +10497,7 @@ test('H3: after a restart the reconnected stream\'s hello (another bootId) reads
   assert.equal(sources.length, 1);
   sources[0].emit('hello', { snapshotVersion: 40, bootId: 'boot-a' });
   await settle();
-  assert.deepEqual(requests, ['/api/snapshot', '/api/bot-requests', '/api/capabilities'], 'initial bot metadata is read once; the same process adds no reads');
+  assert.deepEqual(requests, ['/api/snapshot', '/api/preferences', '/api/bot-requests', '/api/capabilities'], 'initial bot metadata is read once; the same process adds no reads');
   // The server restarts with version 2; the browser reconnects the same stream.
   boot = 'boot-b'; version = 2; csrf = 'csrf-b';
   requests.length = 0;
@@ -20016,4 +20016,133 @@ test('a choice block whose cursor was unknown becomes answerable once a later re
   f.c.renderPrompt(f.s, f.entry.data);
   assert.ok(findClass(f.card(), 'ab-option').every((node) => !node.disabled));
   assert.equal(typeof f.card().chooseNumber, 'function');
+});
+
+test('Nano requires an explicit top-level boolean and never falls back to SpeechRecognition', async () => {
+  const { c, FakeRecognition, recognitions, settle } = dictationClient();
+  c.context.SpeechRecognition = FakeRecognition;
+  c.state.authenticated = true;
+  const load = vm.runInContext('loadQuickReplyPreferences', c.context);
+  for (const data of [{}, { air15Dictation: 'true' }, { preferences: { air15Dictation: true } }, { air15Dictation: true }]) {
+    c.context.fetch = async () => ({ ok: true, status: 200, json: async () => data });
+    await load();
+    assert.equal(c.state.air15Dictation, data.air15Dictation === true);
+    assert.equal(c.get('nano-storage').hidden, !c.state.air15Dictation);
+  }
+  delete c.context.SpeechRecognition;
+  c.renderDictation();
+  for (const id of ['draft-mic', 'chat-mic', 'woni-mic']) assert.equal(c.get(id).hidden, false);
+  c.context.SpeechRecognition = FakeRecognition;
+  c.startDictation(c.get('chat-input'), { report() {}, active: () => true });
+  await settle();
+  assert.equal(recognitions.length, 0, 'missing storage cannot route the recording to another recognizer');
+});
+
+test('Nano mono PCM is independent little-endian s16 at 16k, split at a pause and bounded during speech', async () => {
+  const c = client();
+  Object.assign(c.context, { Blob, btoa });
+  const { nanoRecorder, nanoBody } = vm.runInContext('({nanoRecorder,nanoBody})', c.context);
+  for (const rate of [44100, 48000]) {
+    const chunks = [];
+    const recorder = nanoRecorder(rate, (audio, final) => { if (final) chunks.push(audio); });
+    const feed = (value, seconds) => {
+      const samples = new Float32Array(rate * seconds).fill(value);
+      for (let i = 0; i < samples.length; i += 4096) recorder.write(samples.subarray(i, i + 4096));
+    };
+    feed(-1, 3); feed(0, 0.3); feed(1, 6); feed(0.5, 0.5);
+    recorder.flush();
+    assert.deepEqual(chunks.map(blob => blob.size), [105600, 192000, 16000]);
+    for (const [i, audio] of chunks.entries()) {
+      const body = await nanoBody({ id: 'fixture', audio });
+      assert.equal(body.id, 'fixture');
+      const bytes = Buffer.from(body.pcm, 'base64');
+      assert.equal(bytes.toString('base64') === body.pcm, true);
+      assert.equal(bytes.readInt16LE(0), [-32768, 32767, 16384][i]);
+      assert.equal(bytes.readInt16LE(bytes.length - 2), [0, 32767, 16384][i]);
+    }
+  }
+});
+
+function nanoFixture() {
+  const { c, timeouts, settle } = dictationClient();
+  Object.assign(c.context, { Blob, btoa, TypeError });
+  const Session = vm.runInContext('nanoTransaction = async (_, op) => op({put() {}, delete() {}}); NanoDictation', c.context);
+  const field = c.get('chat-input');
+  field.id = 'chat-input';
+  field.value = 'before after';
+  field.selectionStart = field.selectionEnd = 6;
+  let target = 'first';
+  const session = c.state.dictation = new Session(field, { report() {}, active: () => true, context: () => target });
+  session.started = true;
+  let sends = 0;
+  c.get('chat-send').click = () => sends++;
+  c.renderDictation();
+  const add = id => session.record.chunks.push({ id, audio: new Blob([new Uint8Array([1, 0])]) });
+  const send = () => c.get('dictation-overlay-send').events.click();
+  return { c, session, field, settle, timeouts, add, send, sends: () => sends, switchTarget: () => { target = 'second'; } };
+}
+
+test('Nano processes the queue once in order across offline, 429, timeout and silence', async () => {
+  const { c, session, field, settle, timeouts, add, send, sends } = nanoFixture();
+  const ids = [];
+  c.context.fetch = async (path, options) => {
+    assert.equal(path, '/api/dictation/chunk');
+    assert.equal(options.method, 'POST');
+    const { id } = JSON.parse(options.body);
+    ids.push(id);
+    if (ids.length === 1) throw new TypeError();
+    if (ids.length === 2) return { status: 429, ok: false, json: async () => ({}) };
+    if (ids.length === 3) throw Object.assign(new Error(), { timeout: true });
+    return { status: 200, ok: true, json: async () => ({ id, text: id === 'b' ? '' : id }) };
+  };
+  add('a');
+  await session.pump();
+  add('b'); add('c');
+  send(); send();
+  for (const ms of [1000, 2000, 4000]) {
+    assert.equal(sends(), 0);
+    timeouts.find(timer => timer.ms === ms).callback();
+    await settle();
+  }
+  assert.deepEqual(ids, ['a', 'a', 'a', 'a', 'b', 'c']);
+  assert.equal(field.value, 'before a c after');
+  assert.equal(sends(), 1);
+  assert.equal(c.state.dictation, null);
+});
+
+test('Nano rejects a wrong response id and long failures without losing audio or retaining send intent', async () => {
+  for (const status of [200, 503]) {
+    const { c, session, add, send, sends, timeouts, settle } = nanoFixture();
+    c.context.fetch = async () => ({ status, ok: status === 200, json: async () => ({ id: 'other', text: 'wrong' }) });
+    add('a');
+    send();
+    await settle();
+    if (status === 503) for (let n = 0; n < 6; n++) {
+      timeouts.find(timer => timer.ms === 1000 * 2 ** n).callback();
+      await settle();
+    }
+    assert.ok(session.problem);
+    assert.equal(session.record.chunks[0].id, 'a');
+    assert.equal(session.record.text, '');
+    assert.equal(session.sendWhenDone, null);
+    assert.equal(sends(), 0);
+  }
+});
+
+test('Nano drops a pending send on draft change, destination change or explicit cancellation', async () => {
+  for (const change of ['draft', 'destination', 'cancel']) {
+    const { c, field, add, send, sends, switchTarget, settle } = nanoFixture();
+    let resolve;
+    c.context.fetch = () => new Promise(done => { resolve = done; });
+    add('a');
+    send();
+    await settle();
+    if (change === 'draft') field.value = 'edited';
+    if (change === 'destination') switchTarget();
+    if (change === 'cancel') c.get('dictation-overlay-stop').events.click();
+    resolve({ status: 200, ok: true, json: async () => ({ id: 'a', text: 'word' }) });
+    await settle();
+    assert.equal(sends(), 0);
+    assert.equal(field.value, change === 'draft' ? 'edited' : change === 'cancel' ? 'before word after' : 'before after');
+  }
 });
