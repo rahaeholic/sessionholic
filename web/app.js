@@ -17260,10 +17260,12 @@ function renderAppShift() {
     // scrolling, which can feed back into the translation on each scroll.
     if (!native && viewport?.height && (viewport.scale || 1) <= 1.01)
       top = Math.round(Math.max(0, Math.min(viewport.offsetTop || 0, window.innerHeight - viewport.height)));
-  } else if (ipadWorkspace() && (viewport?.scale || 1) <= 1.01) {
-    // WebKit may pan the fixed board when an iframe editor gains focus. The
+  } else if (document.documentElement.hasAttribute?.("data-ipad") && (viewport?.scale || 1) <= 1.01) {
+    // An iPad's board is fixed (style.css), split or not: following pageTop on a flowing
+    // page fed the shift back into WebKit's scroll on every key with a Magic Keyboard.
+    // WebKit may pan the fixed board when an editor gains focus. The
     // unshifted shell starts at zero; offsetTop alone can change without a pan.
-    if (!window.SessionholicWorkspace.embedded) {
+    if (!window.SessionholicWorkspace?.embedded) {
       const rect = $("app")?.getBoundingClientRect?.();
       if (rect?.height) top = Math.max(0, Math.round((state.appShift || 0) - rect.top));
     }
