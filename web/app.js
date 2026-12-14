@@ -17337,6 +17337,78 @@ function traceKeyboardRoom() {
     api("/api/diagnostics/dictation", { method: "POST", body: { env, outcome: "viewport", events } }).catch(() => {});
   }, 1700);
 }
+// Typing on an iPad (a Magic Keyboard's shortcut bar pans the page): what moves while
+// keys land, sizes and offsets only, never the text. Once per page, a few seconds from the
+// first key. In a split the board records its own viewport and each pane's key as a tick.
+const TYPING_TRACE_MS = 5000;
+const TYPING_TRACE_EVENTS = 360;
+function typingTraceTick(code, frames = code.endsWith("in")) {
+  if (!document.documentElement.hasAttribute?.("data-ipad") || state.typingTraceDone) return;
+  let trace = state.typingTrace;
+  if (!trace) {
+    const viewport = window.visualViewport;
+    const embedded = !!window.SessionholicWorkspace?.embedded;
+    trace = state.typingTrace = { t0: Date.now(), events: [], embedded,
+      env: { kind: "typing", field: String(document.activeElement?.id || ""), touch: touchDevice(),
+        width: Math.round(window.innerWidth || 0), split: !!ipadWorkspace(), embedded, version: APP_VERSION,
+        hw: state.hardwareKeyboard === true } };
+    const on = (target, type, name) => {
+      if (!target?.addEventListener) return;
+      const handler = () => typingTraceSnap(name);
+      target.addEventListener(type, handler, { passive: true });
+      (trace.off ||= []).push(() => target.removeEventListener(type, handler));
+    };
+    on(viewport, "scroll", "vs");
+    on(viewport, "resize", "vr");
+    on(window, "scroll", "ws");
+    on(window, "resize", "wr");
+    on($("messages"), "scroll", "ms");
+    setTimeout(finishTypingTrace, TYPING_TRACE_MS);
+  }
+  typingTraceSnap(code);
+  if (frames && typeof requestAnimationFrame === "function") {
+    requestAnimationFrame(() => {
+      typingTraceSnap(code + "1");
+      requestAnimationFrame(() => typingTraceSnap(code + "2"));
+    });
+  }
+}
+function typingTraceSnap(code) {
+  const trace = state.typingTrace;
+  if (!trace || state.typingTraceDone || trace.events.length >= TYPING_TRACE_EVENTS) return;
+  const viewport = window.visualViewport;
+  const round = (value) => (Number.isFinite(value) ? Math.round(value) : null);
+  const active = document.activeElement;
+  const frame = active?.classList?.contains?.("workspace-frame") ? active : null;
+  let field = null;
+  try { field = (frame ? frame.contentDocument?.activeElement : active)?.getBoundingClientRect?.() || null; } catch { field = null; }
+  const offset = frame ? (frame.getBoundingClientRect?.().top || 0) + (frame.clientTop || 0) : 0;
+  const pane = state.ipadInputPane;
+  const room = pane?.style?.getPropertyValue?.("--ipad-input-room");
+  const lift = pane?.style?.getPropertyValue?.("--ipad-pane-lift");
+  const list = $("messages");
+  trace.events.push({ t: Date.now() - trace.t0, e: String(code).slice(0, 8), ih: round(window.innerHeight),
+    vh: round(viewport?.height), vt: round(viewport?.offsetTop), pt: round(viewport?.pageTop), sy: round(window.scrollY),
+    sh: state.appShift || 0, rm: round(parseFloat(room) || 0), lf: round(parseFloat(lift) || 0),
+    ft: round(field ? field.top + offset : NaN), mt: round(list?.scrollTop) });
+}
+function finishTypingTrace() {
+  const trace = state.typingTrace;
+  if (!trace || state.typingTraceDone) return;
+  state.typingTraceDone = true;
+  for (const off of trace.off || []) off();
+  api("/api/diagnostics/dictation", { method: "POST", body: { env: trace.env, outcome: "typing", events: trace.events } }).catch(() => {});
+}
+function noteTypingForTrace(event) {
+  const target = event?.target;
+  // Message editors only (a textarea, the terminal's draft line): not the login or search fields.
+  if (!state.authenticated || !target || !(target.isContentEditable || target.tagName === "TEXTAREA" || target.id === "terminal-draft")) return;
+  typingTraceTick(event.type === "input" ? "in" : "kd");
+  // A pane's key also ticks the board's own record, where the shortcut bar pans the page.
+  if (window.SessionholicWorkspace?.embedded) {
+    try { window.parent?.sessionholicTypingTick?.(event.type === "input" ? "pin" : "pkd"); } catch { /* not this board's frame */ }
+  }
+}
 // Back on screen (from the background, a minimized window or the app switcher): the
 // sizes WebKit reports settle a moment later and may come with no resize event, so the
 // height is read again now and a little after.
@@ -18160,6 +18232,9 @@ window.addEventListener("DOMContentLoaded", () => {
   if (document.documentElement.hasAttribute?.("data-ipad")) {
     for (const event of ["focusin", "focusout"])
       document.addEventListener(event, () => window.requestAnimationFrame(updateViewport));
+    document.addEventListener("input", noteTypingForTrace, true);
+    document.addEventListener("keydown", noteTypingForTrace, true);
+    if (!window.SessionholicWorkspace?.embedded) window.sessionholicTypingTick = typingTraceTick;
   }
   updateViewport();
   if ("serviceWorker" in navigator && !window.SessionholicWorkspace?.embedded) {
