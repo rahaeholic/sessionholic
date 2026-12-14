@@ -4463,10 +4463,18 @@ li[data-task] {
 :root[data-ipad] body.hide-terminal-keys #terminal-keys { display: none; }
 
 /* In a split, shortcuts use one scrollable row even in a shallow tile. */
-:root[data-ipad] :is(body.workspace-split, body.workspace-embedded) {
+/* A single board too: a translated .app (renderAppShift) adds scroll room to a flowing
+   document, WebKit scrolls into it for the shortcut bar, the shift follows: a jitter on every key. */
+:root[data-ipad] body {
   position: fixed;
   inset: 0;
   overflow: clip;
+}
+/* Its height is the board's (--app-height holds the full window while the shortcut bar
+   shrinks innerHeight), as in a split (workspace.css). */
+:root[data-ipad] body:not(.workspace-embedded) {
+  height: var(--app-height, 100%);
+  bottom: auto;
 }
 :root[data-ipad] :is(.workspace-split, .workspace-embedded) .terminal-tools {
   display: block;
