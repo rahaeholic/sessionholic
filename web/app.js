@@ -17103,9 +17103,10 @@ function renderIpadInputRoom(pane) {
   const viewport = window.visualViewport;
   const split = ipadWorkspace();
   const visible = viewport?.height || window.innerHeight;
-  // In a split the parent lays out the frames. Accessory-bar pans must not move
-  // their anchor or alternately remove/add the focused frame's bottom padding.
-  const bottom = visible + (split ? 0 : viewport?.offsetTop || 0);
+  // An iPad's board is fixed, split or not, and renderAppShift undoes WebKit's pan: the
+  // visible area ends at the viewport's height. Adding the pan (offsetTop) counted the
+  // shortcut bar's 68px as visible and left a single board's composer under the bar.
+  const bottom = visible;
   const bounds = pane.getBoundingClientRect();
   const splitTile = split && pane.classList.contains("workspace-pane");
   // offsetTop/Height are layout coordinates. The active tile's own translation
