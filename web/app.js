@@ -6539,12 +6539,12 @@ function dictationListening(field) {
 // A pending restart is distinct from listening; another press cancels it.
 // Keep the incomplete tail separate until sealed. Only sealed chunks get sent.
 // Integrate samples across callback boundaries, including at 44.1 kHz.
-function nanoRecorder(rate, save) {
+function nanoRecorder(rate, save, meter) {
   const bytes = new DataView(new ArrayBuffer(12 * 16000 * 2));
   let length = 0, quiet = 0, phase = 0, sum = 0, count = 0, energy = 0, peak = 0;
   function snapshot(final) {
     if (!length) return;
-    save(new Blob([bytes.buffer.slice(0, length * 2)]), final);
+    save(new Blob([bytes.buffer.slice(0, length * 2)]), final, !final && length % 16000 === 8000 && peak >= 8 && quiet < 4800);
     if (final) length = quiet = energy = peak = 0;
   }
   return {
@@ -6561,6 +6561,7 @@ function nanoRecorder(rate, save) {
         energy += value * value;
         if (length % 320) continue;
         const rms = Math.sqrt(energy / 320) * 32768;
+        if (length % 1280 === 320) meter?.(Math.min(1, Math.sqrt(rms / 2200)));
         peak = Math.max(rms, peak * 0.995);
         quiet = rms < Math.min(350, Math.max(10, peak * 0.08)) ? quiet + 320 : 0;
         energy = 0;
@@ -6676,10 +6677,16 @@ class NanoDictation {
         return;
       }
       this.stream = stream;
-      this.recorder = nanoRecorder(audio.sampleRate, (blob, final) => {
+      const mic = $("dictation-overlay")?.querySelector?.(".dictation-mic");
+      this.recorder = nanoRecorder(audio.sampleRate, (blob, final, previewDue) => {
         this.record.tail = final ? null : blob;
-        if (final) this.record.chunks.push({ id: crypto.randomUUID(), audio: blob });
+        if (final) {
+          this.previewController?.abort();
+          this.record.chunks.push({ id: crypto.randomUUID(), audio: blob });
+        } else if (previewDue) this.showPreview(blob);
         this.persist();
+      }, level => {
+        if (mic) mic.style.scale = String(1 + level * 0.18);
       });
       const node = this.node = audio.createScriptProcessor(4096, 1, 1);
       node.onaudioprocess = event => this.recorder.write(event.inputBuffer.getChannelData(0));
@@ -6698,8 +6705,27 @@ class NanoDictation {
       }
     }
   }
+  async showPreview(audio) {
+    if (this.previewController || this.stopping || this.problem || this.record.chunks.length || !this.current()) return;
+    const controller = this.previewController = new AbortController();
+    try {
+      const body = await nanoBody({ id: crypto.randomUUID(), audio });
+      if (controller.signal.aborted || !this.current()) return;
+      const result = await api("/api/dictation/chunk", { method: "POST", body, timeout: 2000,
+        authEpoch: this.authEpoch, signal: controller.signal });
+      if (controller.signal.aborted || !this.current() || result?.id !== body.id || typeof result.text !== "string") return;
+      if (result.text.trim()) {
+        this.preview = result.text.trim();
+        renderDictationOverlay();
+      }
+    } catch { /* A preview never blocks capture or the durable queue. */ }
+    finally { this.previewController = null; }
+  }
   stopAudio() {
     this.stopping = true;
+    this.previewController?.abort();
+    const mic = $("dictation-overlay")?.querySelector?.(".dictation-mic");
+    if (mic) mic.style.scale = "";
     if (this.node) { this.node.onaudioprocess = null; this.node.disconnect(); }
     this.stream?.getTracks().forEach(track => { track.onended = null; track.stop(); });
     this.audio?.close().catch(() => {});
@@ -6748,6 +6774,7 @@ class NanoDictation {
       if (result?.id !== chunk.id || typeof result.text !== "string") throw new Error();
       this.failures = 0;
       this.record.chunks.shift();
+      this.preview = "";
       this.record.text = [this.record.text, result.text.trim()].filter(Boolean).join(" ");
       this.persist();
       if (!this.current()) return this.stop(true);
@@ -6902,7 +6929,9 @@ function renderDictationOverlay() {
   const before = value.slice(Math.max(0, base - DICTATION_OVERLAY_BEFORE), base).trimStart();
   const parts = [];
   if (before.trim()) parts.push(el("span", "dictation-before", (base > DICTATION_OVERLAY_BEFORE ? "…" : "") + before));
-  parts.push(heard ? el("strong", "dictation-heard", heard) : el("span", "dictation-placeholder", session.started && !session.stopping ? "말씀하세요…" : ""));
+  if (heard) parts.push(el("strong", "dictation-heard", heard));
+  if (session.preview) parts.push(el("span", "dictation-placeholder", (heard ? " " : "") + session.preview));
+  else if (!heard) parts.push(el("span", "dictation-placeholder", session.started && !session.stopping ? "말씀하세요…" : ""));
   const text = $("dictation-overlay-text");
   text.replaceChildren(...parts);
   text.scrollTop = text.scrollHeight;

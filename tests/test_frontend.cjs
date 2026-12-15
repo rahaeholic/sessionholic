@@ -20149,3 +20149,60 @@ test('Nano drops a pending send on draft change, destination change or explicit 
     assert.equal(field.value, change === 'draft' ? 'edited' : change === 'cancel' ? 'before word after' : 'before after');
   }
 });
+
+test('Nano previews live speech without editing or sending the draft', async () => {
+  const { c, session, field, add, sends, settle } = nanoFixture();
+  const audio = new Blob([new Uint8Array([1, 0])]);
+  const original = field.value;
+  let calls = 0;
+  c.context.fetch = async (_, options) => {
+    calls++;
+    const { id } = JSON.parse(options.body);
+    return { status: 200, ok: true, json: async () => ({ id, text: id === 'final' ? '확정' : '임시' }) };
+  };
+  await Promise.all([session.showPreview(audio), session.showPreview(audio)]);
+  assert.equal(calls, 1);
+  assert.equal(c.get('dictation-overlay-text').children.at(-1).textContent, '임시');
+  assert.equal(field.value, original);
+  assert.equal(session.record.text, '');
+  add('final');
+  await session.pump();
+  await settle();
+  assert.equal(field.value, 'before 확정 after');
+  assert.equal(session.preview, '');
+  assert.equal(sends(), 0);
+});
+
+test('Nano preview ignores late responses and never retries a failed preview', async () => {
+  const { c, session, field, settle } = nanoFixture();
+  const audio = new Blob([new Uint8Array([1, 0])]);
+  const original = field.value;
+  c.context.fetch = async () => { throw new TypeError(); };
+  await session.showPreview(audio);
+  assert.ok(!session.problem && !session.timer);
+  let finish;
+  c.context.fetch = (_, options) => new Promise(resolve => {
+    finish = () => resolve({ status: 200, ok: true, json: async () => ({ id: JSON.parse(options.body).id, text: 'late' }) });
+  });
+  const pending = session.showPreview(audio);
+  await settle();
+  session.stopAudio();
+  finish();
+  await pending;
+  assert.ok(!session.preview);
+  assert.equal(field.value, original);
+});
+
+test('Nano preview starts after 500ms of speech and skips silence', () => {
+  const c = client();
+  Object.assign(c.context, { Blob });
+  const due = [], levels = [];
+  const recorder = vm.runInContext('nanoRecorder', c.context)(48000,
+    (blob, final, preview) => { if (preview) due.push(blob.size); }, level => levels.push(level));
+  recorder.write(new Float32Array(48000 * 3));
+  assert.deepEqual(due, []);
+  recorder.write(new Float32Array(48000 * 2).fill(0.1));
+  assert.deepEqual(due, [16000, 48000]);
+  assert.equal(levels[0], 0);
+  assert.ok(levels.at(-1) > 0);
+});
