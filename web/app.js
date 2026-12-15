@@ -1271,8 +1271,10 @@ function assertAuthEpoch(epoch) {
   throw err;
 }
 function beginAuthEpoch() {
+  flushChatDraft();
   state.usageSamples?.clear();
   state.authEpoch++;
+  state.csrfRefresh = null;
   if ($("nano-storage")) $("nano-storage").hidden = true;
   state.air15Dictation = state.voicePending = state.voiceLoading = false;
   state.hardwareEdit?.dismiss();
@@ -1304,6 +1306,18 @@ const CSRF_RETRY = new Set(["/api/chat/state", "/api/chat/prompt", "/api/chat/co
   "/api/woni/action", "/api/woni/judgment-queue", "/api/woni/learned-memory", "/api/woni/principle-proposal"]);
 // A terminal's size and scrolling; its keys never (sendInput reads the token instead).
 const CSRF_RETRY_TERMINAL = /^\/api\/terminal\/[a-f0-9]{32}\/(resize|scroll|scroll-end)$/;
+async function refreshCsrf(authEpoch, rejected = state.csrf) {
+  assertAuthEpoch(authEpoch);
+  if (state.csrf && rejected && rejected !== state.csrf) return;
+  if (!state.csrfRefresh) {
+    const refresh = loadCapabilities(authEpoch, { refreshView: false }).finally(() => {
+      if (state.csrfRefresh === refresh) state.csrfRefresh = null;
+    });
+    state.csrfRefresh = refresh;
+  }
+  await state.csrfRefresh;
+  assertAuthEpoch(authEpoch);
+}
 function csrfRetryable(path) {
   return CSRF_RETRY.has(path) || CSRF_RETRY_TERMINAL.test(path);
 }
@@ -1419,8 +1433,7 @@ async function api(path, { method = "GET", body, signal: callerSignal, authEpoch
     let refreshed = false;
     try {
       // After a restart every request in flight is refused at once: one refresh serves them all.
-      state.csrfRefresh ||= loadCapabilities(authEpoch, { refreshView: false }).finally(() => { state.csrfRefresh = null; });
-      await state.csrfRefresh;
+      await refreshCsrf(authEpoch, headers["X-CSRF-Token"]);
       refreshed = true;
     } catch (err) {
       if (err.unauthorized || err.staleAuth) throw err;
@@ -4552,6 +4565,7 @@ function restoreSelectedCardFocus() {
   (card || $("home")).focus({ preventScroll: true });
 }
 function rememberConversationView() {
+  flushChatDraft();
   const session = selectedSession();
   const list = $("messages");
   if (!session || !list || !list.conversationSource || !list.clientHeight || list.pendingView) return;
@@ -4588,6 +4602,7 @@ function restoreConversationView(list) {
   setMessagesScroll(list, box ? box.top - view.offset : view.top);
 }
 function select(key) {
+  flushChatDraft();
   const previous = selectedSession(), entry = previous && state.chats.get(chatKey(sourceOf(previous)));
   const pending = state.selectionPending = { key };
   if (previous?.key !== key && entry?.composing) {
@@ -6226,7 +6241,22 @@ function writeSavedDraft(key, row) {
     return false;
   }
 }
+// Bound the unsaved interval even under continuous typing.
+let pendingChatDraft = null;
+function flushChatDraft() {
+  if (pendingChatDraft) persistChatDraft(pendingChatDraft);
+}
+function queueChatDraft(entry) {
+  if (pendingChatDraft === entry) return;
+  flushChatDraft();
+  pendingChatDraft = entry;
+  entry.saveTimer = setTimeout(flushChatDraft, 80);
+}
 function persistChatDraft(entry) {
+  if (entry && pendingChatDraft === entry) {
+    clearTimeout(entry.saveTimer);
+    pendingChatDraft = null;
+  }
   if (!entry?.draftIdentity || entry.draftAuthEpoch !== state.authEpoch) return false;
   return writeSavedDraft(draftStorageKey("chat", entry.draftIdentity), chatDraftPayload(entry));
 }
@@ -6542,10 +6572,17 @@ function dictationListening(field) {
 function nanoRecorder(rate, save, meter) {
   const bytes = new DataView(new ArrayBuffer(12 * 16000 * 2));
   let length = 0, quiet = 0, phase = 0, sum = 0, count = 0, energy = 0, peak = 0;
+  let activeFrames = 0, nextPreview = 8000;
   function snapshot(final) {
     if (!length) return;
-    save(new Blob([bytes.buffer.slice(0, length * 2)]), final, !final && length % 16000 === 8000 && peak >= 8 && quiet < 4800);
-    if (final) length = quiet = energy = peak = 0;
+    const preview = !final && length >= nextPreview && peak >= 8 && quiet < 4800;
+    if (preview) nextPreview = length + (length < 24000 ? 16000 : 32000);
+    save(new Blob([bytes.buffer.slice(0, length * 2)]), final, preview, activeFrames >= 5, activeFrames > 0 || energy > 0);
+    if (final) {
+      length = quiet = energy = peak = 0;
+      activeFrames = 0;
+      nextPreview = 8000;
+    }
   }
   return {
     write(samples) {
@@ -6562,6 +6599,7 @@ function nanoRecorder(rate, save, meter) {
         if (length % 320) continue;
         const rms = Math.sqrt(energy / 320) * 32768;
         if (length % 1280 === 320) meter?.(Math.min(1, Math.sqrt(rms / 2200)));
+        if (rms >= 8) activeFrames++;
         peak = Math.max(rms, peak * 0.995);
         quiet = rms < Math.min(350, Math.max(10, peak * 0.08)) ? quiet + 320 : 0;
         energy = 0;
@@ -6583,7 +6621,20 @@ function nanoDatabase() {
     const open = indexedDB.open(INSTANCE.storagePrefix + "dictation", 1);
     open.onupgradeneeded = () => open.result.createObjectStore("recordings");
     open.onerror = () => reject(open.error);
-    open.onsuccess = () => resolve(open.result);
+    open.onsuccess = () => {
+      const db = open.result;
+      // Sweep expired retries even when a different microphone is opened after suspension.
+      const tx = db.transaction("recordings", "readwrite");
+      const scan = tx.objectStore("recordings").openCursor();
+      scan.onsuccess = () => {
+        const cursor = scan.result;
+        if (!cursor) return;
+        if (cursor.value.expiresAt <= Date.now()) cursor.delete();
+        cursor.continue();
+      };
+      tx.oncomplete = () => resolve(db);
+      tx.onabort = () => { db.close(); reject(tx.error); };
+    };
   });
 }
 function nanoTransaction(db, operation) {
@@ -6649,13 +6700,14 @@ class NanoDictation {
           if (saved) {
             this.record = saved;
             if (saved.tail) {
-              saved.chunks.push({ id: crypto.randomUUID(), audio: saved.tail });
+              saved.chunks.push({ id: crypto.randomUUID(), audio: saved.tail, signal: saved.tailSignal });
               saved.tail = null;
             }
             this.base = saved.prefix.length;
             this.suffix = saved.suffix;
             this.stopping = true;
-            this.pause("이 기기에 남은 녹음이 있습니다.");
+            if (saved.expiresAt) this.waitForRetry();
+            else this.pause("이 기기에 남은 녹음이 있습니다.");
           } else {
             this.capture();
           }
@@ -6678,11 +6730,13 @@ class NanoDictation {
       }
       this.stream = stream;
       const mic = $("dictation-overlay")?.querySelector?.(".dictation-mic");
-      this.recorder = nanoRecorder(audio.sampleRate, (blob, final, previewDue) => {
+      this.recorder = nanoRecorder(audio.sampleRate, (blob, final, previewDue, signal, audible) => {
+        this.record.tailSignal = signal;
         this.record.tail = final ? null : blob;
         if (final) {
+          this.pendingPreview = null;
           this.previewController?.abort();
-          this.record.chunks.push({ id: crypto.randomUUID(), audio: blob });
+          if (audible) this.record.chunks.push({ id: crypto.randomUUID(), audio: blob, signal });
         } else if (previewDue) this.showPreview(blob);
         this.persist();
       }, level => {
@@ -6706,7 +6760,12 @@ class NanoDictation {
     }
   }
   async showPreview(audio) {
-    if (this.previewController || this.stopping || this.problem || this.record.chunks.length || !this.current()) return;
+    if (this.stopping || this.problem || !this.current()) return;
+    if (this.previewController || this.record.chunks.length) {
+      if (audio !== this.previewAudio) this.pendingPreview = audio;
+      return;
+    }
+    this.previewAudio = audio;
     const controller = this.previewController = new AbortController();
     try {
       const body = await nanoBody({ id: crypto.randomUUID(), audio });
@@ -6719,10 +6778,20 @@ class NanoDictation {
         renderDictationOverlay();
       }
     } catch { /* A preview never blocks capture or the durable queue. */ }
-    finally { this.previewController = null; }
+    finally {
+      this.previewController = this.previewAudio = null;
+      this.resumePreview();
+    }
+  }
+  resumePreview() {
+    if (!this.pendingPreview || this.record.chunks.length || this.previewController) return;
+    const audio = this.pendingPreview;
+    this.pendingPreview = null;
+    this.showPreview(audio);
   }
   stopAudio() {
     this.stopping = true;
+    this.pendingPreview = null;
     this.previewController?.abort();
     const mic = $("dictation-overlay")?.querySelector?.(".dictation-mic");
     if (mic) mic.style.scale = "";
@@ -6760,6 +6829,7 @@ class NanoDictation {
     const chunk = this.record.chunks[0];
     if (!chunk) {
       if (this.stopping) this.finish();
+      else this.resumePreview();
       return;
     }
     this.busy = true;
@@ -6773,8 +6843,15 @@ class NanoDictation {
       if (state.dictation !== this) return;
       if (result?.id !== chunk.id || typeof result.text !== "string") throw new Error();
       this.failures = 0;
-      this.record.chunks.shift();
       this.preview = "";
+      if (!result.text.trim() && chunk.signal) {
+        this.record.expiresAt = Date.now() + 300000;
+        this.stopAudio();
+        this.waitForRetry();
+        this.persist();
+        return;
+      }
+      this.record.chunks.shift();
       this.record.text = [this.record.text, result.text.trim()].filter(Boolean).join(" ");
       this.persist();
       if (!this.current()) return this.stop(true);
@@ -6792,6 +6869,10 @@ class NanoDictation {
     this.prefix = this.record.prefix;
     applyDictation(this, this.record.text);
   }
+  waitForRetry() {
+    this.pause("소리가 있었지만 글을 얻지 못했습니다. 녹음은 최대 5분간 이 기기에 보관됩니다. 재시도하거나 삭제하세요.");
+    this.expiryTimer = setTimeout(() => this.finish(true), Math.max(0, this.record.expiresAt - Date.now()));
+  }
   retry() {
     if (!this.problem || !this.active() || this.finishing) return;
     if (this.context() !== this.record.context) {
@@ -6800,6 +6881,12 @@ class NanoDictation {
     }
     if (this.field.value && this.field.value !== this.record.original && this.field.value !== nanoValue(this.record) &&
         !window.confirm("현재 초안을 저장된 녹음 초안으로 바꿀까요?")) return;
+    if (this.record.expiresAt) {
+      if (this.record.expiresAt <= Date.now()) return this.finish(true);
+      clearTimeout(this.expiryTimer);
+      delete this.record.expiresAt;
+      this.record.chunks[0].id = crypto.randomUUID();
+    }
     this.problem = "";
     this.written = this.field.value;
     this.failures = 0;
@@ -6834,12 +6921,15 @@ class NanoDictation {
       this.pause("기기 저장소를 확인한 뒤 다시 시도하세요.");
       return;
     }
-    const send = !discard && this.current() && this.sendWhenDone;
+    const send = !discard && this.record.text && this.current() && this.sendWhenDone;
     this.close("");
     if (send && this.authEpoch === state.authEpoch && send === dictationSendButton(this.field) && !send.disabled && this.active() &&
         this.field.value === this.written && this.context() === this.record.context) send.click();
   }
   close(message) {
+    if (!this.finishing && this.record.expiresAt)
+      setTimeout(() => nanoDatabase().then(db => db.close()).catch(() => {}), Math.max(0, this.record.expiresAt - Date.now()));
+    clearTimeout(this.expiryTimer);
     clearTimeout(this.timer);
     this.controller?.abort();
     state.dictation = null;
@@ -7862,7 +7952,8 @@ function buildChatComposer(s) {
         wasPending !== draftIsPending(entry) || wasBlocked !== chatPendingBlocks(entry) || hadNotice) {
       updateChatComposer(entry, selected, { deferResize: true });
     } else {
-      persistChatDraft(entry);
+      if (event?.inputType === "insertFromPaste") persistChatDraft(entry);
+      else queueChatDraft(entry);
       if (!entry.composing) queueChatInputResize(entry, input);
     }
     if (sendCommit && !entry.composing) settleSendCommit();
@@ -7880,6 +7971,7 @@ function buildChatComposer(s) {
   });
   input.addEventListener("blur", () => {
     dictationFieldEvent(input, "blur");
+    flushChatDraft();
     setTyping(false);
     if (!state.chromeVisible) setReading(true, { stickBottom: messagesAtEnd($("messages")) });
   });
@@ -9032,8 +9124,8 @@ async function sendUpload(file, headers, onProgress, { signal, authEpoch = state
   });
   assertAuthEpoch(authEpoch);
   if (csrfRetry && response.status === 403 && response.data?.code === "csrf_expired" && !signal?.aborted) {
-    await loadCapabilities(authEpoch, { refreshView: false });
-    assertAuthEpoch(authEpoch);
+    await refreshCsrf(authEpoch, headers["X-CSRF-Token"]);
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
     return sendUpload(file, { ...headers, "X-CSRF-Token": state.csrf }, onProgress,
       { signal, authEpoch, csrfRetry: false, path, timeoutMs });
   }
@@ -10271,6 +10363,7 @@ function openDelegation(s, entry) {
   update(); sheet(dialog.id).open(); task.focus?.({ preventScroll: true });
 }
 async function sendChat(entry, message = null) {
+  flushChatDraft();
   if (!message && state.dictation?.nano && dictationListening($("chat-input"))) return;
   if (networkOffline()) { updateChatComposer(entry); return; }
   // What a finished dictation said gives way to what the send says.
@@ -10380,7 +10473,7 @@ async function dispatchChat(entry, pending, authEpoch, recovering = false) {
           try {
             // Refresh credentials once; keep the current editor mounted and
             // require a new explicit send rather than replaying this request.
-            await loadCapabilities(authEpoch, { refreshView: false });
+            await refreshCsrf(authEpoch);
             assertAuthEpoch(authEpoch);
             entry.receipt.reason = "접속 설정을 갱신했습니다. 내용을 확인한 뒤 보내기를 다시 눌러 주세요.";
             entry.error = "";
@@ -11867,11 +11960,35 @@ async function startHistorySearch({ more = false } = {}) {
     if (search.run === run && authEpoch === state.authEpoch) { search.busy = false; renderHistorySearch(); }
   }
 }
+async function readArchivedHit(hit) {
+  const search = state.historySearch, authEpoch = state.authEpoch;
+  const key = JSON.stringify([hit.source, hit.bodyHash, hit.recordOffset]);
+  const current = () => state.authenticated && state.authEpoch === authEpoch && search.mode && search.hits.get(key) === hit;
+  if (!current() || !hit.row || hit.row.disabled) return;
+  if (hit.preview) {
+    hit.preview.remove();
+    hit.preview = null;
+    return;
+  }
+  hit.row.disabled = true;
+  try {
+    const params = new URLSearchParams({ ...questionSource(hit.source), bodyHash: hit.bodyHash,
+      offset: String(hit.recordOffset), textOffset: "0", recent: "0" });
+    const data = await api(`/api/history/message?${params}`, { authEpoch });
+    if (!current()) return;
+    if (data.readOnly !== true || data.error || data.bodyHash !== hit.bodyHash || data.recordOffset !== hit.recordOffset ||
+        data.textOffset !== 0 || typeof data.text !== "string" || data.text.length > 131072) throw new Error();
+    hit.preview = el("span", "body-search-snippet", (data.nextTextOffset == null ? "읽기 전용" : "읽기 전용 · 앞부분") + " · 접기\n" + data.text);
+    hit.row.append(hit.preview);
+  } catch {
+    if (current()) toast("이 기록을 열 수 없습니다. 접근 권한과 저장 상태를 확인해 주세요.");
+  } finally { hit.row.disabled = false; }
+}
 function openHistoryHit(hit) {
   if (!state.authenticated) return;
   const s = allSessions().find((row) => chatKey(sourceOf(row)) === chatKey(hit.source) &&
     (!hit.source.sessionId || row.sessionId === hit.source.sessionId));
-  if (!s) { toast("이 대화의 목록 정보가 바뀌었습니다. 다시 검색해 주세요."); return; }
+  if (!s) return readArchivedHit(hit);
   const entry = chatEntry(s); entry.historyPreview = { ...hit, item: null };
   prepareSessionListFor(s); select(s.key);
   queueMicrotask(() => {
@@ -12316,16 +12433,28 @@ function renderMessages(s, messages, error = "", fresh = false, options = {}) {
   const oldWarningHeight = list.conversationError && [...list.children].includes(list.conversationError)
     ? list.conversationError.offsetHeight || 0 : 0;
   const firstBotPrompt = sessionCategoryOf(s) === "bot" && !conversationOlderOmitted(s, entry);
-  const keys = messages.map((message, index) => JSON.stringify([message.role, message.text, message.ts || null,
+  // Compare plain rows without serializing their bodies. Rich rows keep the full key.
+  let overlap = 0;
+  const keys = messages.map((message, index) => {
+    const old = previous[index], prior = old?.plain;
+    if (prior && !message.ask && !message.attachments?.length &&
+        prior.text === message.text && prior.role === message.role && prior.ts === message.ts &&
+        prior.truncated === message.truncated && prior.bodyHash === message.bodyHash &&
+        prior.model === message.model && prior.effort === message.effort &&
+        prior.first === (firstBotPrompt && index === 0 && message.role === "user")) {
+      if (index === overlap) overlap++;
+      return old.key;
+    }
+    return JSON.stringify([message.role, message.text, message.ts || null,
     attachmentMetadata(message.attachments), message.truncated === true, message.bodyHash || null,
     message.model || null, message.effort || null, firstBotPrompt && index === 0 && message.role === "user",
-    message.ask ? JSON.stringify(message.ask) : null]));
+    message.ask ? JSON.stringify(message.ask) : null]);
+  });
   // The server's window drops whole rows at its start (a question or answer
   // with the rows after it, any number at once): the rows on
   // screen are first lined up with the new ones where they overlap most, so
   // two rows with the same key (the same first command of two Codex turns,
   // which have no time) each keep their own row and tool group.
-  let overlap = 0;
   let shift = 0;
   for (let start = 0; start < previous.length && previous.length - start > overlap; start++) {
     let length = 0;
@@ -12333,7 +12462,7 @@ function renderMessages(s, messages, error = "", fresh = false, options = {}) {
     if (length > overlap) { overlap = length; shift = start; }
   }
   const available = new Map();
-  for (let index = 0; index < previous.length; index++) {
+  for (let index = shift ? 0 : overlap; index < previous.length; index++) {
     if (index >= shift && index < shift + overlap) continue;
     const item = previous[index];
     if (!available.has(item.key)) available.set(item.key, []);
@@ -12401,6 +12530,12 @@ function renderMessages(s, messages, error = "", fresh = false, options = {}) {
     }
     longMessageControls(s, entry, item);
     return item;
+  });
+  rows.forEach((item, index) => {
+    const m = item.message;
+    if (!item.plain && !m.ask && !m.attachments?.length)
+      item.plain = { text: m.text, role: m.role, ts: m.ts, truncated: m.truncated, bodyHash: m.bodyHash,
+        model: m.model, effort: m.effort, first: firstBotPrompt && index === 0 && m.role === "user" };
   });
   const sameRows = overlap === keys.length && overlap === previous.length;
   if (!sameRows) groupMessageRows(rows);
@@ -15407,7 +15542,7 @@ function sendInput(text, { claudePasteSubmit, directKeys } = {}) {
         state.inputRefusedAt = Date.now();
         terminalError("보드가 다시 시작돼 이 입력은 보내지 않았습니다. 화면을 확인한 뒤 다시 입력해 주세요.");
         try {
-          await loadCapabilities(state.authEpoch, { refreshView: false });
+          await refreshCsrf(state.authEpoch);
         } catch {
           /* the next input is refused the same way and tries again */
         }
@@ -16647,19 +16782,25 @@ async function startNewSession(hostName) {
 // A refused answer and its hint may sit between the rows and the new prompt.
 const MENU_ROW = /^\s{0,8}([0-9]{1,2}|[A-Za-z])\.\s+(\S.*)$/;
 function terminalMenu(lines, cursorLine = lines.length - 1) {
-  const prompt = /^(\S[^:：]{0,30})[:：]$/.exec(String(lines[cursorLine] || "").trim());
+  const read = typeof lines === "function" ? lines : index => lines[index];
+  const prompt = /^(\S[^:：]{0,30})[:：]$/.exec(String(read(cursorLine) || "").trim());
   if (!prompt) return null;
   let index = cursorLine - 1;
-  for (let skipped = 0; index >= 0 && skipped < 6 && !MENU_ROW.test(lines[index] || ""); skipped++) index--;
   const options = [];
-  for (; index >= 0 && MENU_ROW.test(lines[index] || ""); index--) {
-    const [, key, label] = MENU_ROW.exec(lines[index]);
-    options.unshift({ key, label: label.trim() });
+  let title = "";
+  for (; index >= 0; index--) {
+    const line = read(index) || "";
+    const match = MENU_ROW.exec(line);
+    if (!match) {
+      if (!options.length && cursorLine - index <= 6) continue;
+      title = line.trim();
+      break;
+    }
+    options.unshift({ key: match[1], label: match[2].trim() });
   }
   if (!options.some((option) => /^\d+$/.test(option.key)) ||
       new Set(options.map((option) => option.key.toLowerCase())).size !== options.length)
     return null;
-  const title = String(lines[index] || "").trim();
   return { title: title.length <= 80 ? title : "", prompt: prompt[1], options };
 }
 // Only "새 세션" terminals: the agent CLIs that follow in the same terminal
@@ -16671,10 +16812,8 @@ function updateTerminalMenu() {
   const buffer = state.term?.buffer?.active;
   if (buffer && terminalInfo(state.terminal).mode === "new-session" && state.terminalAlive !== false) {
     const cursor = buffer.baseY + buffer.cursorY;
-    const lines = [];
-    for (let y = Math.max(0, cursor - 40); y <= cursor; y++)
-      lines.push(buffer.getLine(y)?.translateToString(true) || "");
-    menu = terminalMenu(lines);
+    const start = Math.max(0, cursor - 40);
+    menu = terminalMenu(index => buffer.getLine(start + index)?.translateToString(true), cursor - start);
   }
   const signature = menu ? JSON.stringify(menu) : "";
   if (signature === state.terminalMenuSignature) return;
@@ -18394,6 +18533,7 @@ window.addEventListener("DOMContentLoaded", () => {
       }
     }
   });
+  let searchPending = false;
   $("search").addEventListener("input", (event) => {
     if (state.historySearch.mode) {
       cancelHistorySearch(); state.historySearch.query = event.target.value.trim();
@@ -18401,8 +18541,14 @@ window.addEventListener("DOMContentLoaded", () => {
       state.historySearch.status = "검색어를 입력하고 본문 검색을 눌러 주세요."; renderHistorySearch(); return;
     }
     state.search = event.target.value.trim();
-    window.SessionholicGoals?.setQuery?.(state.search);
-    render();
+    if (searchPending) return;
+    searchPending = true;
+    window.requestAnimationFrame(() => {
+      searchPending = false;
+      if (!state.authenticated || !state.snapshot || state.historySearch.mode) return;
+      window.SessionholicGoals?.setQuery?.(state.search);
+      renderSessionList(allSessions(), state.snapshot.serverTime || Date.now() / 1000);
+    });
   });
   $("search-body")?.addEventListener("click", () => {
     cancelHistorySearch(); state.historySearch.mode = !state.historySearch.mode;
@@ -18548,6 +18694,7 @@ window.addEventListener("DOMContentLoaded", () => {
     }
     if (document.hidden) {
       releaseHiddenIpadEditor();
+      flushChatDraft();
       state.pageHidden = true;
       // Live updates stop with the page; a visible page reconnects after its read.
       closeEvents();
@@ -18613,7 +18760,8 @@ window.addEventListener("DOMContentLoaded", () => {
   let viewportFramePending = false;
   // Android sends window and visual viewport events for the same change.
   // Read them together before resizing the composer and terminal.
-  const onViewportResize = android ? () => {
+  const batchViewport = android || document.documentElement.hasAttribute?.("data-ipad");
+  const onViewportResize = batchViewport ? () => {
     if (viewportFramePending) return;
     viewportFramePending = true;
     window.requestAnimationFrame(() => {
@@ -18629,7 +18777,7 @@ window.addEventListener("DOMContentLoaded", () => {
     if (!nativeBoardViewport()) onViewportResize();
   });
   // The visible area can pan without a resize, including during keyboard animation.
-  window.visualViewport?.addEventListener("scroll", android ? () => {
+  window.visualViewport?.addEventListener("scroll", batchViewport && !nativeBoardViewport() ? () => {
     if (!nativeBoardViewport()) onViewportResize();
   } : () => {
     renderAppShift();

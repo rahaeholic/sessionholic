@@ -7403,7 +7403,10 @@ test('on a phone board the toast drops in under the status bar as a blurred caps
   assert.ok(cssBlock(css, ':root')['--toast-banner-bg'] && cssBlock(css, ':root[data-theme="dark"]')['--toast-banner-bg']);
   // Offline in a conversation, the banner holds that place: the toast goes below it.
   assert.match(css, /body\.show-detail \.offline-banner:not\(\[hidden\]\) ~ \.terminal-screen\[hidden\] ~ \.toast \{\s*top: calc\(var\(--top-inset\) \+ 56px\);/);
-  assert.match(css, /\.terminal-screen:not\(\[hidden\]\) ~ \.toast \{\s*bottom: calc\(var\(--terminal-tools-h/, 'the terminal keeps its toast above the keys');
+  assert.match(css, /\.toast \{[^}]*top: calc\(var\(--top-inset\)[^}]*max-width: min\(26rem/);
+  assert.match(css, /\.woni-notice \{ position: fixed; top: calc\(var\(--top-inset\)/);
+  assert.match(css, /-webkit-line-clamp: 2/);
+  assert.match(css, /:is\(button, a, .*pointer-events: auto/);
 });
 
 test('on a phone back buttons name the screen they return to: 세션 from a conversation, 대화 or 세션 from a terminal', async () => {
@@ -7554,7 +7557,7 @@ test('terminal text size pinches within the A−/A+ range, stores once on releas
   assert.equal(c.state.fontSize, 23); assert.equal(term.options.fontSize, 23);
   const css = styleSheet();
   assert.match(css, /\.terminal-keys \{[^}]*--key-row: 42px;[^}]*grid-template-rows: repeat\(2, var\(--key-row\)\)/);
-  assert.match(css, /\.terminal-screen:not\(\[hidden\]\) ~ \.toast \{\s*bottom: calc\(var\(--terminal-tools-h/);
+  assert.doesNotMatch(css, /~ \.toast \{\s*bottom: calc/);
   assert.match(source, /D2Coding/); assert.match(source, /"Noto Sans Mono CJK KR"/);
 });
 
@@ -18839,6 +18842,8 @@ test('Android keystrokes within a draft keep the attachments mounted and save th
   assert.ok(tile);
   input.value = '하던일'; input.events.input({ isComposing: false });
   assert.equal(attachments.children[0], tile);
+  assert.ok(![...storage.store.values()].map(JSON.parse).some(row => row.text === '하던일'));
+  vm.runInContext('flushChatDraft()', c.context);
   assert.equal([...storage.store.values()].map(JSON.parse).find(row => row.text === '하던일')?.text, '하던일');
   input.events.compositionstart();
   const composingTile = attachments.children[0];
@@ -20205,4 +20210,82 @@ test('Nano preview starts after 500ms of speech and skips silence', () => {
   assert.deepEqual(due, [16000, 48000]);
   assert.equal(levels[0], 0);
   assert.ok(levels.at(-1) > 0);
+});
+
+test('Nano keeps failed speech for explicit retry, never sends silence or replayed speech', async () => {
+  for (const signal of [false, true]) {
+    const { c, session, add, send, sends, settle, field } = nanoFixture();
+    let text = '';
+    c.context.fetch = async (_, options) => ({ ok: true, status: 200,
+      json: async () => ({ id: JSON.parse(options.body).id, text }) });
+    add('empty');
+    session.record.chunks[0].signal = signal;
+    send();
+    await settle();
+    assert.equal(sends(), 0);
+    assert.equal(field.value, 'before after');
+    if (!signal) { assert.equal(c.state.dictation, null); continue; }
+    assert.equal(session.record.chunks.length, 1);
+    assert.match(session.problem, /5분/);
+    assert.ok(session.record.expiresAt > Date.now());
+    text = '복구';
+    session.retry();
+    await settle();
+    assert.equal(field.value, 'before 복구 after');
+    assert.equal(c.state.dictation, null);
+    assert.equal(sends(), 0);
+  }
+});
+
+test('Nano bounds 12s preview bytes and distinguishes low audio from silence', () => {
+  const c = client();
+  c.context.Blob = Blob;
+  const signals = [], sizes = [];
+  const recorder = vm.runInContext('nanoRecorder', c.context)(16000, (audio, final, due, signal) => {
+    if (due) sizes.push(audio.size);
+    if (final) signals.push(signal);
+  });
+  recorder.write(new Float32Array(48000));
+  recorder.write(new Float32Array(192000).fill(0.001));
+  assert.deepEqual(signals, [false, true]);
+  assert.equal(sizes[0], 16000);
+  assert.ok(sizes.reduce((sum, size) => sum + size, 0) <= 72 * 32000 * 0.6);
+});
+
+test('terminal menu reads only the current line for ordinary output', () => {
+  const c = client();
+  menuScreen(c, Array(60).fill('output'));
+  const reads = [];
+  c.state.term.buffer.active.getLine = y => { reads.push(y); return { translateToString: () => 'output' }; };
+  c.updateTerminalMenu();
+  assert.deepEqual(reads, [59]);
+});
+
+test('a delayed CSRF refusal reuses a token already refreshed for the same login', async () => {
+  const c = client(async () => { throw new Error('unexpected refresh'); });
+  c.state.csrf = 'renewed';
+  await vm.runInContext('refreshCsrf(state.authEpoch, "old")', c.context);
+});
+
+test('unlisted search hits use only a matching read-only record, without changing the selected chat', async () => {
+  const hit = { source: { host: 'fixture', agent: 'codex', id: 'archived' }, recordOffset: 41, bodyHash: 'a'.repeat(64), snippet: 'hit' };
+  let offset = 42;
+  const c = client(async url => {
+    assert.ok(url.startsWith('/api/history/message?'));
+    return { ok: true, status: 200, json: async () => ({ readOnly: true, bodyHash: hit.bodyHash,
+      recordOffset: offset, textOffset: 0, text: 'saved answer' }) };
+  }, noChatTimers);
+  selectChat(c);
+  const selected = c.state.selected;
+  const search = c.state.historySearch;
+  search.mode = true;
+  search.hits.set(JSON.stringify([hit.source, hit.bodyHash, hit.recordOffset]), hit);
+  const api = vm.runInContext('({renderHistorySearch,openHistoryHit})', c.context);
+  api.renderHistorySearch();
+  await api.openHistoryHit(hit);
+  assert.ok(!hit.preview);
+  offset = 41;
+  await api.openHistoryHit(hit);
+  assert.match(textOf(hit.row), /saved answer/);
+  assert.equal(c.state.selected, selected);
 });
