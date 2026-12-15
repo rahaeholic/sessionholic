@@ -3882,6 +3882,7 @@ class SnapshotResponses:
     def __init__(self):
         self.lock = threading.Lock()
         self.key = self.rest = self.packed = None
+        self.build = (None, threading.Lock())
 
     @staticmethod
     def key_of(server):
@@ -3901,6 +3902,18 @@ class SnapshotResponses:
         send_json(200, handler.snapshot()) sends. The caller has linked new sessions."""
         # Taken before the body is made: a change meanwhile only makes the next answer a new body.
         key = self.key_of(handler.server)
+        if key is None:
+            return self._body(handler, gzip_ok, None)
+        # Only peers reading the same revision wait for serialization and gzip.
+        # Never wait under the cache lock or reuse a key after a state change.
+        with self.lock:
+            if self.build[0] != key:
+                self.build = (key, threading.Lock())
+            guard = self.build[1]
+        with guard:
+            return self._body(handler, gzip_ok, self.key_of(handler.server))
+
+    def _body(self, handler, gzip_ok, key):
         with self.lock:
             rest = self.rest if key is not None and key == self.key else None
             packed = self.packed

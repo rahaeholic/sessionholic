@@ -3161,12 +3161,12 @@ class ChatClaudeTest(unittest.TestCase):
         lines = sent('개인 메시지 본문', 'request-0001', lambda: next(ticks) * 0.5)
         self.assertEqual(len(lines), 1)
         words = lines[0][len(mark):].split(' ')
-        self.assertEqual(words[:2], ['claude', '4.50s'])
+        self.assertEqual(words[:2], ['claude', '5.00s'])
         self.assertEqual([word.split('=')[0] for word in words[2:]],
-                         ['prepare', 'lock', 'capabilities', 'terminal', 'screen', 'paste', 'submit', 'save', 'rest'])
+                         ['prepare', 'lock', 'capabilities', 'terminal', 'screen', 'paste', 'submit', 'verify', 'save', 'rest'])
         for private in ('개인', '본문', self.row['title'], TERMINAL_ID, CLAUDE_REF['id'], CLAUDE_SID, 'local'):
             self.assertNotIn(private, lines[0])
-        # A send under two seconds says nothing.
+        # A send under one second says nothing.
         self.assertEqual(sent('다음 메시지', 'request-0002', lambda: 7.0), [])
 
     def test_a_message_left_in_the_input_box_after_its_enter_gets_enter_once_more(self):

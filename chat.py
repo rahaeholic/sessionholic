@@ -110,7 +110,7 @@ STATE_SHARE_SECONDS = 30
 STATE_UNAVAILABLE = '대화 상태를 확인하지 못했습니다. 잠시 뒤 다시 시도해 주세요.'
 # A send slower than this leaves one stderr line with how long each of its steps took, to tell
 # slow sends' causes apart: the agent kind and seconds only, never text, a title or a token.
-SEND_TIMING_SECONDS = 2.0
+SEND_TIMING_SECONDS = 1.0
 
 
 class SendTiming:
@@ -2496,6 +2496,7 @@ class Chat:
                     receipt['resubmitted'] = True
                 timing.mark('submit')
                 self._verify_claude_delivery(host, runtime_source, terminal, body, record, receipt)
+                timing.mark('verify')
             except InputNotSent as exc:
                 path.unlink(missing_ok=True)
                 raise SendRejected(str(exc), 409) from None
