@@ -20049,9 +20049,12 @@ test('Nano mono PCM is independent little-endian s16 at 16k, split at a pause an
       const samples = new Float32Array(rate * seconds).fill(value);
       for (let i = 0; i < samples.length; i += 4096) recorder.write(samples.subarray(i, i + 4096));
     };
-    feed(-1, 3); feed(0, 0.3); feed(1, 6); feed(0.5, 0.5);
+    feed(80 / 32768, 4); feed(0, 0.3);
+    assert.deepEqual(chunks.map(blob => blob.size), [137600]);
+    chunks.length = 0;
+    feed(-1, 3); feed(0, 0.3); feed(1, 12); feed(0.5, 0.5);
     recorder.flush();
-    assert.deepEqual(chunks.map(blob => blob.size), [105600, 192000, 16000]);
+    assert.deepEqual(chunks.map(blob => blob.size), [105600, 384000, 16000]);
     for (const [i, audio] of chunks.entries()) {
       const body = await nanoBody({ id: 'fixture', audio });
       assert.equal(body.id, 'fixture');

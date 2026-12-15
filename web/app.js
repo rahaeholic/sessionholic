@@ -6540,12 +6540,12 @@ function dictationListening(field) {
 // Keep the incomplete tail separate until sealed. Only sealed chunks get sent.
 // Integrate samples across callback boundaries, including at 44.1 kHz.
 function nanoRecorder(rate, save) {
-  const bytes = new DataView(new ArrayBuffer(6 * 16000 * 2));
-  let length = 0, quiet = 0, phase = 0, sum = 0, count = 0, energy = 0;
+  const bytes = new DataView(new ArrayBuffer(12 * 16000 * 2));
+  let length = 0, quiet = 0, phase = 0, sum = 0, count = 0, energy = 0, peak = 0;
   function snapshot(final) {
     if (!length) return;
     save(new Blob([bytes.buffer.slice(0, length * 2)]), final);
-    if (final) length = quiet = energy = 0;
+    if (final) length = quiet = energy = peak = 0;
   }
   return {
     write(samples) {
@@ -6560,9 +6560,11 @@ function nanoRecorder(rate, save) {
         bytes.setInt16(length++ * 2, Math.max(-32768, Math.min(32767, Math.round(value * 32768))), true);
         energy += value * value;
         if (length % 320) continue;
-        quiet = energy < 320 * 0.012 ** 2 ? quiet + 320 : 0;
+        const rms = Math.sqrt(energy / 320) * 32768;
+        peak = Math.max(rms, peak * 0.995);
+        quiet = rms < Math.min(350, Math.max(10, peak * 0.08)) ? quiet + 320 : 0;
         energy = 0;
-        if (length >= 96000 || (length >= 48000 && quiet >= 4800)) snapshot(true);
+        if (length >= 192000 || (length >= 48000 && quiet >= (length >= 96000 ? 3840 : 4800))) snapshot(true);
         else if (!(length % 8000)) snapshot(false);
       }
     },
