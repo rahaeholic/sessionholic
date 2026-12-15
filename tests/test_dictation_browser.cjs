@@ -38,6 +38,8 @@ test("Nano fake microphone, retry, reload, explicit send and delete", { skip: !c
     await page.goto("https://dictation.invalid/");
     await page.addScriptTag({ path: path.join(__dirname, "../web/app.js") });
     await page.evaluate(async () => {
+      // Count only durable requests here. Live previews have separate failure/late-response tests.
+      NanoDictation.prototype.showPreview = async () => {};
       navigator.mediaDevices.getUserMedia = async () => {
         const audio = new AudioContext();
         const tone = audio.createOscillator();
