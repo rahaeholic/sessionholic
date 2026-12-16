@@ -158,6 +158,40 @@
   function visibleAnswer(answer) {
     return String(answer || "").replace(/^[ \t]*(?:👉|🔊).*$/gmu, "").replace(/\n{3,}/g, "\n\n").trim();
   }
+  // 답을 본문과 접는 구역으로 나눈다(라이언 2026-12-17 "참고했던 것들은 접어 놓고 보고 싶을 때만 펼쳐서", 원이 앱과 같은 규칙).
+  // 줄 맨 앞 '▸ 제목'부터 다음 '▸'까지가 한 구역. '▸'이 없는 예전 답은 끝 두 문단 안의 '배울 개념·참고로·근거는' 문단부터 접는다.
+  function answerLayers(text) {
+    const paragraphs = (value) => String(value || "").split(/\n\s*\n/).map((item) => item.trim()).filter(Boolean);
+    let body = [];
+    const folds = [];
+    for (const line of String(text || "").split("\n")) {
+      const head = line.match(/^\s*▸\s*(.+?)\s*$/u);
+      if (head) folds.push({ title: head[1], lines: [] });
+      else if (folds.length) folds[folds.length - 1].lines.push(line);
+      else body.push(line);
+    }
+    const bodyParts = paragraphs(body.join("\n"));
+    if (folds.length) {
+      return { body: bodyParts, folds: folds.map((fold) => ({ title: fold.title, parts: paragraphs(fold.lines.join("\n")) })).filter((fold) => fold.parts.length) };
+    }
+    const cut = bodyParts.findIndex((part) => /^(배울 개념|참고로|근거는|확인한 자료)/u.test(part));
+    if (cut <= 0 || cut < bodyParts.length - 2) return { body: bodyParts, folds: [] };
+    const rest = bodyParts.slice(cut), learning = /^배울 개념/u.test(rest[0]);
+    const parts = learning ? [rest[0].split("\n").slice(1).join("\n").trim(), ...rest.slice(1)].filter(Boolean) : rest;
+    return { body: bodyParts.slice(0, cut), folds: [{ title: learning ? "배울 개념" : "참고", parts }] };
+  }
+  // 원이 답 본문: 첫 문단(결론)은 굵게, 접는 구역은 제목만 보이는 <details>로.
+  function renderAnswer(content, text) {
+    const layers = answerLayers(text);
+    MessageFormat.render(content, layers.body.join("\n\n"));
+    if (layers.body.length > 1) content.classList?.add("has-headline");
+    for (const fold of layers.folds) {
+      const details = el("details", "woni-answer-fold"), summary = el("summary", "", fold.title), inner = el("div", "woni-answer-fold-body");
+      MessageFormat.render(inner, fold.parts.join("\n\n"));
+      details.append(summary, inner);
+      content.append(details);
+    }
+  }
   // target: the Woni answer being replied to. A suggestion tapped while replying to that answer goes as a reply to it.
   async function sendSuggestion(text, target = null) {
     if (restoredDecisionId || (replyTarget && (input.value || attachments.length))) {
@@ -507,7 +541,7 @@
       quote.addEventListener("click", () => jumpTo(askOf.id, "question", true));
       article.append(quote);
     }
-    if (role === "assistant" && typeof MessageFormat !== "undefined") MessageFormat.render(content, text);
+    if (role === "assistant" && typeof MessageFormat !== "undefined") renderAnswer(content, text);
     else content.textContent = text;
     article.append(label);
     const sent = role === "user" ? clockLabel(Number(chat?.createdAt)) : "";
@@ -2662,6 +2696,7 @@
     },
     toastMs,
     chatRows,
+    answerLayers,
     progressEta,
   };
   renderSide();
