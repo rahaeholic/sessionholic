@@ -280,11 +280,11 @@
 .woni-message.assistant .woni-message-body.has-headline > :first-child { font-weight: 600; }
 .woni-answer-fold { margin-top: 8px; border-top: 1px solid var(--sep); padding-top: 6px; }
 .woni-answer-fold + .woni-answer-fold { margin-top: 0; }
-.woni-answer-fold > summary { cursor: pointer; color: var(--label-2); font-size: .9em; min-height: 32px; display: flex; align-items: center; list-style: none; }
+.woni-answer-fold > summary { cursor: pointer; color: var(--label-2); font-size: var(--fs-sub); min-height: 44px; padding: 12px 0; box-sizing: border-box; list-style: none; }
 .woni-answer-fold > summary::-webkit-details-marker { display: none; }
-.woni-answer-fold > summary::before { content: "▸"; margin-right: 6px; }
-.woni-answer-fold[open] > summary::before { content: "▾"; }
-.woni-answer-fold-body { color: var(--label-2); font-size: .92em; padding-bottom: 4px; }
+.woni-answer-fold > summary::before { content: "▸" / ""; margin-right: 6px; }
+.woni-answer-fold[open] > summary::before { content: "▾" / ""; }
+.woni-answer-fold-body { color: var(--label-2); font-size: var(--fs-sub); padding-bottom: 4px; }
 .woni-message.user .woni-message-body { border-bottom-right-radius: 6px; background: var(--accent-tint); }
 .woni-message[data-chat-id] .woni-message-body { cursor: pointer; transition: filter var(--dur-fast) ease; }
 .woni-message.is-open .woni-message-body { filter: brightness(0.94); }

@@ -26,6 +26,7 @@
   let judgmentPassage = null;  // 녹취 근거의 앞뒤 문맥: { key, loading, error, data }
   // The open message menu stays on its message when the conversation redraws.
   let menuKey = null;
+  const foldOpen = new Set();  // 펼친 접는 구역 "chatId:번호": 다시 그려도 펼친 채로 둔다
   // Ryan One 1.40.0 ("여러개를 병렬로 지시하니까 이전 대화 찾기가 어렵네"): /api/woni holds Woni's latest 60 chats
   // (latestData, which the read mark and badges use). Earlier pages and an opened stream are kept apart and merged
   // by seq, Woni's position in its whole list, only to draw and to find a chat.
@@ -165,32 +166,42 @@
     let body = [];
     const folds = [];
     for (const line of String(text || "").split("\n")) {
-      const head = line.match(/^\s*▸\s*(.+?)\s*$/u);
-      if (head) folds.push({ title: head[1], lines: [] });
+      // 제목은 30자 이하이고 문장 끝 부호로 끝나지 않는 줄만. '▸'으로 시작하는 보통 문장·목록은 본문에 남긴다.
+      const head = line.match(/^\s*▸\s*(.{1,30}?)\s*$/u);
+      if (head && !/[.?!。]$/u.test(head[1])) folds.push({ title: head[1], head: line, lines: [] });
       else if (folds.length) folds[folds.length - 1].lines.push(line);
       else body.push(line);
     }
-    const bodyParts = paragraphs(body.join("\n"));
-    if (folds.length) {
-      return { body: bodyParts, folds: folds.map((fold) => ({ title: fold.title, parts: paragraphs(fold.lines.join("\n")) })).filter((fold) => fold.parts.length) };
+    // 내용 없는 구역은 버리지 않고 그 줄을 본문 쪽에 되돌린다(글이 조용히 사라지지 않게).
+    const kept = [];
+    for (const fold of folds) {
+      const parts = paragraphs(fold.lines.join("\n"));
+      if (parts.length) kept.push({ title: fold.title, parts });
+      else if (kept.length) kept[kept.length - 1].parts.push(fold.head.trim());
+      else body.push(fold.head);
     }
-    const cut = bodyParts.findIndex((part) => /^(배울 개념|참고로|근거는|확인한 자료)/u.test(part));
+    const bodyParts = paragraphs(body.join("\n"));
+    if (folds.length) return { body: bodyParts, folds: kept };
+    const cut = bodyParts.findIndex((part) => /^(?:#{1,6}\s*)?(배울 개념|참고로|근거는|확인한 자료)/u.test(part));
     if (cut <= 0 || cut < bodyParts.length - 2) return { body: bodyParts, folds: [] };
-    const rest = bodyParts.slice(cut), learning = /^배울 개념/u.test(rest[0]);
+    const rest = bodyParts.slice(cut), learning = /^(?:#{1,6}\s*)?배울 개념/u.test(rest[0]);
     const parts = learning ? [rest[0].split("\n").slice(1).join("\n").trim(), ...rest.slice(1)].filter(Boolean) : rest;
     return { body: bodyParts.slice(0, cut), folds: [{ title: learning ? "배울 개념" : "참고", parts }] };
   }
   // 원이 답 본문: 첫 문단(결론)은 굵게, 접는 구역은 제목만 보이는 <details>로.
-  function renderAnswer(content, text) {
+  function renderAnswer(content, text, chatId = "") {
     const layers = answerLayers(text);
     MessageFormat.render(content, layers.body.join("\n\n"));
     if (layers.body.length > 1) content.classList?.add("has-headline");
-    for (const fold of layers.folds) {
+    layers.folds.forEach((fold, index) => {
       const details = el("details", "woni-answer-fold"), summary = el("summary", "", fold.title), inner = el("div", "woni-answer-fold-body");
       MessageFormat.render(inner, fold.parts.join("\n\n"));
+      const key = `${chatId}:${index}`;
+      if (chatId && foldOpen.has(key)) details.open = true;
+      details.addEventListener("toggle", () => { if (details.open) foldOpen.add(key); else foldOpen.delete(key); });
       details.append(summary, inner);
       content.append(details);
-    }
+    });
   }
   // target: the Woni answer being replied to. A suggestion tapped while replying to that answer goes as a reply to it.
   async function sendSuggestion(text, target = null) {
@@ -524,7 +535,7 @@
   // tagFor: the chat whose stream name goes under this Woni bubble (also under a working or failed one, which has no menu).
   // askOf: a detached answer's chat, quoted above the bubble. link: the line under an ask whose answer went below.
   // after: a node right under the bubble text (an answer's common blocks).
-  function row(role, text, files = [], chat = null, tagFor = null, { askOf = null, link = null, after = null } = {}) {
+  function row(role, text, files = [], chat = null, tagFor = null, { askOf = null, link = null, after = null, fold = false } = {}) {
     // The speaker name stays for screen readers only; the bubble side and colour show who is talking.
     const article = el("article", `woni-message ${role}`), label = el("span", "sr-only", role === "user" ? "라이언" : "원이");
     if (chat?.kind === "alert") article.dataset.announcement = "true";
@@ -541,7 +552,8 @@
       quote.addEventListener("click", () => jumpTo(askOf.id, "question", true));
       article.append(quote);
     }
-    if (role === "assistant" && typeof MessageFormat !== "undefined") renderAnswer(content, text);
+    // 접기·굵은 결론은 끝난 원이 답에만(진행 중·실패 말풍선은 예전처럼 그대로).
+    if (role === "assistant" && typeof MessageFormat !== "undefined") { if (fold) renderAnswer(content, text, chat?.id || ""); else MessageFormat.render(content, text); }
     else content.textContent = text;
     article.append(label);
     const sent = role === "user" ? clockLabel(Number(chat?.createdAt)) : "";
@@ -583,7 +595,7 @@
       content.setAttribute("aria-expanded", String(menuKey === key));
       article.addEventListener("click", (event) => {
         // 블록 안(입력칸·선택·표)을 누른 것은 메뉴를 열지 않는다: 다시 그리면 입력 중인 칸의 초점이 빠진다.
-        if (event?.target?.closest?.("a, button, .agent-blocks")) return;
+        if (event?.target?.closest?.("a, button, .agent-blocks, summary, details")) return;  // 접는 구역을 펼칠 때 메뉴를 열지 않는다
         if (globalThis.getSelection?.()?.toString()) return;  // dragging to select text is not a tap
         menuKey = menuKey === key ? null : key;
         if (latestData) show(latestData);
@@ -2322,7 +2334,7 @@
     return typeof AgentBlocks !== "undefined" && Array.isArray(chat?.blocks) && chat.blocks.length > 0 && typeof chat.body === "string";
   }
   function answerBubble(chat, askOf = null) {
-    if (!hasBlocks(chat)) return row("assistant", visibleAnswer(chat.answer) || chat.answer, [], chat, chat, { askOf });
+    if (!hasBlocks(chat)) return row("assistant", visibleAnswer(chat.answer) || chat.answer, [], chat, chat, { askOf, fold: true });
     const json = JSON.stringify(chat.blocks);
     let entry = blockNodes.get(chat.id);
     if (!entry || entry.json !== json) {
@@ -2345,7 +2357,7 @@
         if (act.phase === "done") AgentBlocks.update(entry.box, act.block); else AgentBlocks.lock(entry.box, id);
       }
     }
-    const node = row("assistant", visibleAnswer(chat.body), [], chat, chat, { askOf, after: entry.box });
+    const node = row("assistant", visibleAnswer(chat.body), [], chat, chat, { askOf, after: entry.box, fold: true });
     for (const [key, act] of blockActs) {
       if (!key.startsWith(`${chat.id}:`) || act.phase === "done") continue;
       const line = el("div", "woni-send-status agent-action-line", act.phase === "sending" ? "보내는 중…" : "눌렀는지 확인하지 못했어요.");
@@ -2684,7 +2696,7 @@
       delete replyPicks.dataset.revision; messages.chatRevision = null;
       filter = null; latestData = null; workData = null; resetHistory();
       pending = null; pendingState = "uncertain"; sendRejection = ""; restoredDecisionId = null; rejectedDrafts.clear();
-      blockNodes.clear(); blockActs.clear();  // 잠그면 블록 노드·조작 상태도 버린다(늦은 응답이 남기지 않게)
+      blockNodes.clear(); blockActs.clear(); foldOpen.clear();  // 잠그면 블록 노드·조작 상태도 버린다(늦은 응답이 남기지 않게)
       sending = false; seen = null; unread.clear(); badge();
       readThrough = null; serverRead = 0; readPosting = 0; streamRead = Object.create(null); streamMarks = false; streamPosting = Object.create(null);
       archiveStale = false; renderArchiveFollowup();
