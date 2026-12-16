@@ -20237,6 +20237,24 @@ test('Nano keeps failed speech for explicit retry, never sends silence or replay
   }
 });
 
+test('Nano skips a noise chunk the engine marks as no speech and still sends', async () => {
+  const { c, session, add, send, sends, settle, field } = nanoFixture();
+  c.context.fetch = async (_, options) => {
+    const { id } = JSON.parse(options.body);
+    return { ok: true, status: 200, json: async () => (id === 'noise' ? { id, text: '', speech: false } : { id, text: id, speech: true }) };
+  };
+  add('a'); add('noise'); add('c');
+  for (const chunk of session.record.chunks) chunk.signal = true;
+  session.stopping = true;
+  send();
+  await session.pump();
+  await settle();
+  assert.equal(field.value, 'before a c after');
+  assert.ok(!session.problem);
+  assert.equal(sends(), 1);
+  assert.equal(c.state.dictation, null);
+});
+
 test('Nano bounds 12s preview bytes and distinguishes low audio from silence', () => {
   const c = client();
   c.context.Blob = Blob;

@@ -6844,7 +6844,8 @@ class NanoDictation {
       if (result?.id !== chunk.id || typeof result.text !== "string") throw new Error();
       this.failures = 0;
       this.preview = "";
-      if (!result.text.trim() && chunk.signal) {
+      // An engine "no speech" (noise, a pause) is not a failed recognition: skip it, keep going.
+      if (!result.text.trim() && chunk.signal && result.speech !== false) {
         this.record.expiresAt = Date.now() + 300000;
         this.stopAudio();
         this.waitForRetry();
