@@ -555,7 +555,13 @@ def local_call(data=None, home=None, operation="state", query=None):
         if (not isinstance(result, dict) or result.get("id") != data["id"] or
                 not isinstance(result.get("text"), str) or len(result["text"]) > 4096):
             raise RuntimeError(CONNECT_ERROR)
-        return {"id": data["id"], "text": result["text"]}
+        reply = {"id": data["id"], "text": result["text"]}
+        # 엔진이 말소리를 못 찾은 조각(소음·쉼)은 speech=false로 온다. 웹이 건너뛸 수 있게 그대로 넘긴다.
+        if isinstance(result.get("speech"), bool):
+            if result["speech"] is False and result["text"]:
+                raise RuntimeError(CONNECT_ERROR)
+            reply["speech"] = result["speech"]
+        return reply
     if operation in ("tasks", "notes", "note", "transcript", "task-status", "chats", "chat-search", "streams", "action") + JUDGMENT_WRITES + ("progress",) \
             and not isinstance(result, dict):
         raise RuntimeError(CONNECT_ERROR)

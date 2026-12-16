@@ -50,6 +50,18 @@ class WoniBridgeTest(unittest.TestCase):
         self.assertEqual(request.full_url, 'http://127.0.0.1:18772/v1/state?view=chat&blocks=1')
         self.assertNotIn('test-credential', json.dumps(result))
 
+    def test_dictation_passes_engine_no_speech_flag(self):
+        data = {'id': 'chunk-123456', 'pcm': 'AAAA'}
+        cases = [({'id': 'chunk-123456', 'text': '', 'speech': False, 'x': 1}, {'id': 'chunk-123456', 'text': '', 'speech': False}),
+                 ({'id': 'chunk-123456', 'text': '안녕', 'speech': True}, {'id': 'chunk-123456', 'text': '안녕', 'speech': True}),
+                 ({'id': 'chunk-123456', 'text': '안녕'}, {'id': 'chunk-123456', 'text': '안녕'})]
+        for engine, expected in cases:
+            with patch.object(woni_bridge, 'urlopen', return_value=Response(engine)):
+                self.assertEqual(woni_bridge.local_call(data, self.home, operation='dictation'), expected)
+        with patch.object(woni_bridge, 'urlopen', return_value=Response({'id': 'chunk-123456', 'text': '글', 'speech': False})):
+            with self.assertRaises(RuntimeError):
+                woni_bridge.local_call(data, self.home, operation='dictation')
+
     def test_send_preserves_request_id_and_never_accepts_other_fields(self):
         data = {'text': '안녕', 'requestId': 'request-123456'}
         with patch.object(woni_bridge, 'urlopen', return_value=Response({'status': 'queued'})) as urlopen:
