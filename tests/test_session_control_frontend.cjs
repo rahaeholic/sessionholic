@@ -13,6 +13,7 @@ function cut(start, end) {
   return app.slice(a, b);
 }
 const production = cut('function assertAuthEpoch(', '\nfunction allSessions(')
+  + cut('let pendingChatDraft =', 'function queueChatDraft(')
   + cut('function sourceOf(', '\nfunction accountOf(')
   + cut('// A session put away from the list', '\nconst BADGES')
   + cut('// Original execution controls are separate', '\nfunction focusDetailBack(');

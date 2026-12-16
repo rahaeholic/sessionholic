@@ -431,13 +431,11 @@
 
 /* To-do and records (docs/plan/2026-11-10-woni-panels.md): grouped rows on a soft fill, details pushed in place. */
 .woni-panel { padding: 12px 20px max(20px, env(safe-area-inset-bottom)); overflow-x: hidden; }
-/* Ryan 2026-11-10 ("토스트가 채팅창을 가려서 거슬림"): the notice sits just above the composer and moves up with it
-   (a reply bar, attachments, a taller draft); on a screen without the composer, just above the bottom edge. */
 .woni-notice-anchor { position: relative; z-index: 3; flex: none; height: 0; }
-.woni-notice { position: absolute; bottom: 10px; left: 50%; width: max-content; max-width: calc(100% - 48px); padding: 9px 16px; border-radius: var(--radius); background: var(--toast-bg); color: var(--toast-text); box-shadow: var(--shadow-toast); font-size: var(--fs-sub); line-height: 1.4; text-align: center; translate: -50% 0; pointer-events: none; animation: woni-toast-in var(--dur-fast) var(--ease-out); }
+.woni-notice { position: fixed; top: calc(var(--top-inset) + 8px); left: 50%; width: max-content; max-width: min(26rem, 100% - 48px); padding: 8px 14px; border-radius: var(--radius); background: var(--toast-bg); color: var(--toast-text); box-shadow: var(--shadow-toast); font-size: var(--fs-sub); line-height: 1.4; text-align: center; translate: -50% 0; pointer-events: none; animation: woni-toast-in var(--dur-fast) var(--ease-out); }
 .woni-notice[hidden] { display: none; }
-.woni-notice-anchor:has(+ .woni-form[hidden]) .woni-notice { bottom: max(16px, env(safe-area-inset-bottom)); }
-@keyframes woni-toast-in { from { opacity: 0; transform: translateY(6px); } }
+
+@keyframes woni-toast-in { from { opacity: 0; transform: translateY(-6px); } }
 .woni-pane { display: flex; flex-direction: column; gap: 12px; }
 .woni-segment button { display: grid; align-content: center; justify-items: center; gap: 1px; min-height: 44px; padding: 4px 6px; color: var(--label-2); text-align: center; }
 .woni-segment button[aria-pressed="true"] { color: var(--label); }
@@ -2943,11 +2941,12 @@ li[data-task] {
 .toast {
   position: fixed;
   left: 50%;
-  /* Above an on-screen keyboard too (app.js renderKeyboardRoom sets --kb-inset). */
-  bottom: calc(24px + env(safe-area-inset-bottom) + var(--kb-inset, 0px));
+  top: calc(var(--top-inset) + 8px);
+  bottom: auto;
   z-index: 1000;
-  max-width: calc(100% - 32px);
-  padding: 12px 18px;
+  width: max-content;
+  max-width: min(26rem, 100% - 32px);
+  padding: 8px 14px;
   border-radius: 14px;
   background: var(--toast-bg);
   color: var(--toast-text);
@@ -2959,15 +2958,14 @@ li[data-task] {
   pointer-events: none;
   animation: toast-in 0.2s ease-out;
 }
-/* In the terminal the toast floats just above the key bar: it never covers
-   the keys, nor the status and notices at the top. JS keeps
-   --terminal-tools-h equal to the key bar's height. */
-.terminal-screen:not([hidden]) ~ .toast {
-  bottom: calc(var(--terminal-tools-h, 150px) + 12px);
+.toast, .woni-notice { overflow-wrap: anywhere; }
+:is(.toast, .woni-notice):not([hidden]):not(:has(button, a, [role="button"])) {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
 }
-.terminal-screen.is-scrolled:not([hidden]) ~ .toast {
-  bottom: calc(var(--terminal-tools-h, 150px) + 60px);
-}
+:is(.toast, .woni-notice) :is(button, a, [role="button"]) { pointer-events: auto; }
 
 @keyframes spin {
   to {
@@ -5440,9 +5438,7 @@ body.terminal-docked .pull-refresh {
   left: calc((100% - var(--dock-w)) / 2);
   max-width: calc(100% - var(--dock-w) - 32px);
 }
-body.terminal-docked .terminal-screen:not([hidden]) ~ .toast {
-  bottom: calc(24px + env(safe-area-inset-bottom));
-}
+body.terminal-docked .toast { max-width: min(26rem, 100% - var(--dock-w) - 32px); }
 /* Typing with an iPad's on-screen keyboard (app.js renderKeyboardRoom): the board's top
    bar and the terminal's note fold away; beside a docked terminal, typing on the board
    leaves the terminal its full height behind the keyboard. */
@@ -7887,8 +7883,8 @@ input.switch:focus-visible {
     bottom: auto;
     /* As wide as its words up to the screen (left: 50% alone would halve the room). */
     width: max-content;
-    max-width: calc(100% - 48px);
-    padding: 10px 18px;
+    max-width: min(26rem, 100% - 48px);
+    padding: 8px 14px;
     border-radius: 22px;
     background: var(--toast-banner-bg);
     -webkit-backdrop-filter: saturate(180%) blur(20px);
@@ -8583,6 +8579,7 @@ body.terminal-docked .detail-head > .chat-model-controls { grid-column: 1 / -1; 
 }
 .dictation-overlay[hidden] { display: none; }
 .dictation-panel {
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   align-items: center;

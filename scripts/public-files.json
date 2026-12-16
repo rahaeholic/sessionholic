@@ -91,6 +91,7 @@
   "tests/test_cli_maintenance.py",
   "tests/test_cli_status_http.py",
   "tests/test_collector.py",
+  "tests/test_dictation_browser.cjs",
   "tests/test_events.py",
   "tests/test_frontend.cjs",
   "tests/test_goals.py",

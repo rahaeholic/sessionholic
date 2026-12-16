@@ -2554,7 +2554,8 @@
     if (shortcut && Date.now() - compositionEndedAt < 80) return;
     form.requestSubmit();
   });
-  mic.addEventListener("click", () => services.voice?.toggle(input, (text) => { if (text) status.textContent = text; }));
+  mic.addEventListener("click", () => services.voice?.toggle(input, (text) => { status.textContent = text; },
+    () => JSON.stringify([replyTarget?.id, replyTarget?.part, replyTarget?.decisionVersion, attachments.map(item => item.id)])));
   async function sendPending({ retry = false } = {}) {
     if (!pending || sending) return;
     const request = pending, current = authEpoch;
@@ -2598,7 +2599,7 @@
   }
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    if (pending || sending || uploading || composing) return;
+    if (services.voice?.busy?.(input) || pending || sending || uploading || composing) return;
     if (attachments.some((item) => item.state !== "ready")) { status.textContent = "첨부를 다시 올리거나 제거해 주세요."; return; }
     const text = input.value.trim() ? input.value : attachments.length ? "첨부한 파일을 확인해 줘" : "";
     if (!text) return;

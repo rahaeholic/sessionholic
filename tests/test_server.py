@@ -49,6 +49,30 @@ def fake_runner(calls):
     return run
 
 
+class SnapshotSharingTest(unittest.TestCase):
+    def test_shared_build_and_new_revision(self):
+        from concurrent.futures import ThreadPoolExecutor
+        cache = server.SnapshotResponses()
+        calls = []
+        def snapshot():
+            calls.append(1)
+            time.sleep(.02)
+            return {"serverTime": 123, "data": "a" * 50000,
+                    **{field: {"ok": True} for field in server.STORE_FIELDS}}
+        handler = SimpleNamespace(server=SimpleNamespace(version=1), decorated_snapshot=snapshot)
+        cache.key_of = lambda source: source.version
+        with patch.object(server.time, "time", return_value=123), patch.object(
+                server.gzip, "compress", wraps=server.gzip.compress) as pack:
+            with ThreadPoolExecutor(5) as pool:
+                results = list(pool.map(lambda _: cache.body(handler, True), range(5)))
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(pack.call_count, 1)
+            self.assertTrue(all(row == results[0] for row in results))
+            handler.server.version += 1
+            cache.body(handler, True)
+            self.assertEqual(len(calls), 2)
+
+
 class SocketDescriptorTest(unittest.TestCase):
     def test_open_high_descriptor_can_read_and_write_http_without_select_failure(self):
         high_fd = 1100

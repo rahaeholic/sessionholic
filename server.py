@@ -3882,6 +3882,7 @@ class SnapshotResponses:
     def __init__(self):
         self.lock = threading.Lock()
         self.key = self.rest = self.packed = None
+        self.build = (None, threading.Lock())
 
     @staticmethod
     def key_of(server):
@@ -3901,6 +3902,18 @@ class SnapshotResponses:
         send_json(200, handler.snapshot()) sends. The caller has linked new sessions."""
         # Taken before the body is made: a change meanwhile only makes the next answer a new body.
         key = self.key_of(handler.server)
+        if key is None:
+            return self._body(handler, gzip_ok, None)
+        # Only peers reading the same revision wait for serialization and gzip.
+        # Never wait under the cache lock or reuse a key after a state change.
+        with self.lock:
+            if self.build[0] != key:
+                self.build = (key, threading.Lock())
+            guard = self.build[1]
+        with guard:
+            return self._body(handler, gzip_ok, self.key_of(handler.server))
+
+    def _body(self, handler, gzip_ok, key):
         with self.lock:
             rest = self.rest if key is not None and key == self.key else None
             packed = self.packed
@@ -4200,7 +4213,8 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             raise ValueError("요청 크기가 올바르지 않습니다.") from None
-        if not 0 < length <= 65536:
+        limit = 524288 if getattr(self, "path", "") == "/api/dictation/chunk" else 65536
+        if not 0 < length <= limit:
             self.discard_body(length)
             raise ValueError("요청이 비었거나 너무 큽니다.")
         try:
@@ -4488,7 +4502,10 @@ class Handler(BaseHTTPRequestHandler):
                 if url.path == "/api/goals":
                     return self.send_json(200, self.server.goals.snapshot())
                 if url.path == "/api/preferences":
-                    return self.send_json(200, self.server.preferences.snapshot())
+                    preferences = self.server.preferences.snapshot()
+                    if getattr(self.server, "air15_dictation", False):
+                        preferences = {**preferences, "air15Dictation": True}
+                    return self.send_json(200, preferences)
                 if url.path == "/api/prompts":
                     return self.send_json(200, self.server.prompts.snapshot())
                 if url.path == "/api/session-history":
@@ -5156,6 +5173,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(403, {"error": "보안 연결을 갱신한 뒤 다시 시도해 주세요.",
                                         "code": "csrf_expired", **not_started})
         try:
+            if path == "/api/dictation/chunk":
+                if not getattr(self.server, "air15_dictation", False):
+                    return self.send_json(403, {"error": "받아쓰기가 연결되지 않았어요."})
+                try:
+                    return self.send_json(200, self.server.woni.call(data, operation="dictation"))
+                except (RuntimeError, OSError):
+                    return self.send_json(503, {"error": "Air15 받아쓰기 연결을 확인해 주세요."})
             if path == "/api/session-history/policy":
                 return self.send_json(200, self.server.session_history.policy(data))
             if path == "/api/session-history/preserve":
@@ -5676,6 +5700,11 @@ def make_server(bind, port, board, token, terminals=None, workflow=None, state_d
     server.workflow.bot_requests = server.bot_requests
     from woni_bridge import WoniBridge
     server.woni = WoniBridge(board.hosts, CONFIG_DIR / "woni.json", state_dir)
+    try:
+        server.air15_dictation = ((Path.home() / ".local/share/ryan-recall/asr-v2/nano.py").is_file()
+                                  and bool((server.woni.host() or {}).get("local")))
+    except (ValueError, OSError):
+        server.air15_dictation = False
     server.woni_upload_gate = threading.BoundedSemaphore(2)
     from holicii_bridge import HoliciiBridge
     server.holicii = HoliciiBridge(CONFIG_DIR / "holicii.json")

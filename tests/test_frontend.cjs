@@ -3438,7 +3438,7 @@ test('service worker evicts only its own old shells and offline reads use the cu
     self, URL, Set, Response,
     fetch: async () => { throw new Error('offline'); },
     caches: {
-      keys: async () => ['another-app-shell', 'sessionholic-shell-v0', 'sessionholic-shell-v1', 'sessionholic-shell-v2', 'sessionholic-shell-v4', 'sessionholic-shell-v5', 'sessionholic-shell-v6', 'sessionholic-shell-v7', 'sessionholic-shell-v8', 'sessionholic-shell-v9', 'sessionholic-shell-v10', 'sessionholic-shell-v11', 'sessionholic-shell-v12'],
+      keys: async () => ['another-app-shell', 'sessionholic-shell-v0', 'sessionholic-shell-v1', 'sessionholic-shell-v2', 'sessionholic-shell-v4', 'sessionholic-shell-v5', 'sessionholic-shell-v6', 'sessionholic-shell-v7', 'sessionholic-shell-v8', 'sessionholic-shell-v9', 'sessionholic-shell-v10', 'sessionholic-shell-v11', 'sessionholic-shell-v12', 'sessionholic-shell-v15'],
       delete: async (key) => { deleted.push(key); },
       open: async (key) => { opened.push(key); return { match: async () => currentShell }; },
       match: async () => { throw new Error('Global cross-application cache lookup is forbidden'); },
@@ -3446,11 +3446,11 @@ test('service worker evicts only its own old shells and offline reads use the cu
   });
   let activated;
   listeners.activate({ waitUntil: (promise) => { activated = promise; } }); await activated;
-  assert.deepEqual(deleted, ['sessionholic-shell-v0', 'sessionholic-shell-v1', 'sessionholic-shell-v2', 'sessionholic-shell-v4', 'sessionholic-shell-v5', 'sessionholic-shell-v6', 'sessionholic-shell-v7', 'sessionholic-shell-v8', 'sessionholic-shell-v9', 'sessionholic-shell-v10', 'sessionholic-shell-v11', 'sessionholic-shell-v12']);
+  assert.deepEqual(deleted, ['sessionholic-shell-v0', 'sessionholic-shell-v1', 'sessionholic-shell-v2', 'sessionholic-shell-v4', 'sessionholic-shell-v5', 'sessionholic-shell-v6', 'sessionholic-shell-v7', 'sessionholic-shell-v8', 'sessionholic-shell-v9', 'sessionholic-shell-v10', 'sessionholic-shell-v11', 'sessionholic-shell-v12', 'sessionholic-shell-v15']);
   listeners.fetch({ request: { method: 'GET', url: 'https://app.example/' },
     respondWith: (promise) => { response = promise; }, waitUntil() {} });
   assert.equal(await response, currentShell);
-  assert.deepEqual(opened, ['sessionholic-shell-v15']);
+  assert.deepEqual(opened, ['sessionholic-shell-v16']);
 });
 
 test('an offline first launch restores authentication and already-open terminal rows without reopening their sessions', async () => {
@@ -3474,13 +3474,13 @@ test('an offline first launch restores authentication and already-open terminal 
   assert.equal(requests.length, 0);
   c.context.navigator.onLine = true; c.windowEvents.online();
   await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(requests.filter((url) => url !== '/api/usage' && url !== '/api/hardware'), ['/api/snapshot', '/api/bot-requests', '/api/capabilities', '/api/terminals']);
+  assert.deepEqual(requests.filter((url) => url !== '/api/usage' && url !== '/api/hardware'), ['/api/snapshot', '/api/preferences', '/api/bot-requests', '/api/capabilities', '/api/terminals']);
   assert.match(textOf(c.get('running-list')), /이미 열린 작업/);
   assert.equal(c.state.terminal, null); assert.equal(c.state.terminalVisible, false);
   assert.equal(c.get('app').hidden, false); assert.equal(c.get('login').hidden, true);
   assert.equal(c.get('login-submit').disabled, false);
   c.windowEvents.online(); await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(requests.filter((url) => url !== '/api/usage' && url !== '/api/hardware'), ['/api/snapshot', '/api/bot-requests', '/api/capabilities', '/api/terminals', '/api/snapshot']);
+  assert.deepEqual(requests.filter((url) => url !== '/api/usage' && url !== '/api/hardware'), ['/api/snapshot', '/api/preferences', '/api/bot-requests', '/api/capabilities', '/api/terminals', '/api/snapshot']);
 });
 
 test('returning to a first-launch tab after online recovery while hidden reads login state without transmitting a token', async () => {
@@ -7403,7 +7403,10 @@ test('on a phone board the toast drops in under the status bar as a blurred caps
   assert.ok(cssBlock(css, ':root')['--toast-banner-bg'] && cssBlock(css, ':root[data-theme="dark"]')['--toast-banner-bg']);
   // Offline in a conversation, the banner holds that place: the toast goes below it.
   assert.match(css, /body\.show-detail \.offline-banner:not\(\[hidden\]\) ~ \.terminal-screen\[hidden\] ~ \.toast \{\s*top: calc\(var\(--top-inset\) \+ 56px\);/);
-  assert.match(css, /\.terminal-screen:not\(\[hidden\]\) ~ \.toast \{\s*bottom: calc\(var\(--terminal-tools-h/, 'the terminal keeps its toast above the keys');
+  assert.match(css, /\.toast \{[^}]*top: calc\(var\(--top-inset\)[^}]*max-width: min\(26rem/);
+  assert.match(css, /\.woni-notice \{ position: fixed; top: calc\(var\(--top-inset\)/);
+  assert.match(css, /-webkit-line-clamp: 2/);
+  assert.match(css, /:is\(button, a, .*pointer-events: auto/);
 });
 
 test('on a phone back buttons name the screen they return to: 세션 from a conversation, 대화 or 세션 from a terminal', async () => {
@@ -7554,7 +7557,7 @@ test('terminal text size pinches within the A−/A+ range, stores once on releas
   assert.equal(c.state.fontSize, 23); assert.equal(term.options.fontSize, 23);
   const css = styleSheet();
   assert.match(css, /\.terminal-keys \{[^}]*--key-row: 42px;[^}]*grid-template-rows: repeat\(2, var\(--key-row\)\)/);
-  assert.match(css, /\.terminal-screen:not\(\[hidden\]\) ~ \.toast \{\s*bottom: calc\(var\(--terminal-tools-h/);
+  assert.doesNotMatch(css, /~ \.toast \{\s*bottom: calc/);
   assert.match(source, /D2Coding/); assert.match(source, /"Noto Sans Mono CJK KR"/);
 });
 
@@ -7713,7 +7716,7 @@ test('service worker keeps only responses the server marked immutable, so a mism
   const cached = sw.fetched.length;
   assert.equal(await (await sw.run('/app.js?v=bbbbbbbb')).text(), '/app.js@bbbbbbbb');
   assert.equal(sw.fetched.length, cached, 'served from the cache');
-  assert.match(fs.readFileSync(path.join(__dirname, '../web/sw.js'), 'utf8'), /const CACHE = "sessionholic-shell-v15";/,
+  assert.match(fs.readFileSync(path.join(__dirname, '../web/sw.js'), 'utf8'), /const CACHE = "sessionholic-shell-v16";/,
     'a new cache name drops entries stored by the older rule');
 });
 
@@ -10497,7 +10500,7 @@ test('H3: after a restart the reconnected stream\'s hello (another bootId) reads
   assert.equal(sources.length, 1);
   sources[0].emit('hello', { snapshotVersion: 40, bootId: 'boot-a' });
   await settle();
-  assert.deepEqual(requests, ['/api/snapshot', '/api/bot-requests', '/api/capabilities'], 'initial bot metadata is read once; the same process adds no reads');
+  assert.deepEqual(requests, ['/api/snapshot', '/api/preferences', '/api/bot-requests', '/api/capabilities'], 'initial bot metadata is read once; the same process adds no reads');
   // The server restarts with version 2; the browser reconnects the same stream.
   boot = 'boot-b'; version = 2; csrf = 'csrf-b';
   requests.length = 0;
@@ -12927,8 +12930,9 @@ test('a listening shows the mic screen with the words it heard, large, and its �
   const rec = recognitions.at(-1);
   assert.equal(overlay.hidden, false);
   assert.equal(c.get('dictation-overlay-status').textContent, c.DICTATION_PREPARING);
-  assert.equal(words(), '앞에 쓴 글|말씀하세요…');
+  assert.equal(words(), '앞에 쓴 글|');
   rec.onstart();
+  assert.equal(words(), '앞에 쓴 글|말씀하세요…');
   assert.equal(c.get('dictation-overlay-status').textContent, '듣는 중');
   rec.onresult(result('지금 하는 말'));
   assert.equal(input.value, '앞에 쓴 글 지금 하는 말');
@@ -13195,6 +13199,56 @@ test('an iPad app back from the background takes its full height again, with no 
   heights.length = 0;
   c.windowEvents.focus();
   assert.equal(last(), '1024px');
+});
+
+test('optional vocabulary falls back once if the speech service refuses it', () => {
+  const { c, recognitions, FakeRecognition, result } = dictationClient();
+  c.context.webkitSpeechRecognition = class extends FakeRecognition { phrases = []; };
+  c.context.SpeechRecognitionPhrase = class { constructor(phrase) { this.phrase = phrase; } };
+  const { s } = selectChat(c);
+  const form = c.buildChatComposer(s);
+  findId(form, 'chat-mic').events.click();
+  const rec = recognitions.at(-1);
+  assert.ok(rec.phrases.some(item => item.phrase === '하던일'));
+  rec.onerror({error: 'phrases-not-supported'}); rec.onend();
+  assert.equal(rec.started, 2);
+  assert.equal(rec.phrases.length, 0);
+  rec.onstart(); rec.onresult(result('일반 인식'));
+  assert.equal(findId(form, 'chat-input').value, '일반 인식');
+});
+
+test('empty speech updates do not erase the draft or a phrase before a pause', () => {
+  const { c, recognitions, FakeRecognition, result } = dictationClient();
+  c.context.webkitSpeechRecognition = FakeRecognition;
+  c.context.navigator = { userAgent: 'Android 15', onLine: true };
+  const { s, entry } = selectChat(c); entry.text = '앞 교체 뒤';
+  const form = c.buildChatComposer(s), input = findId(form, 'chat-input');
+  input.selectionStart = 2; input.selectionEnd = 4;
+  findId(form, 'chat-mic').events.click();
+  const rec = recognitions.at(-1); rec.onstart();
+  rec.onresult(result(''));
+  assert.equal(input.value, '앞 교체 뒤');
+  const phrases = [];
+  for (let i = 1; i <= 12; i++) {
+    phrases.push('구간' + i);
+    rec.onresult(result(phrases.at(-1)));
+    rec.onresult({results: []});
+    rec.onend();
+    assert.equal(input.value, '앞 ' + phrases.join(' ') + ' 뒤');
+  }
+});
+
+test('a new speech start near the timeout gives the recognizer time to return words', () => {
+  const { c, tick, recognitions, FakeRecognition, result } = dictationClient();
+  c.context.webkitSpeechRecognition = FakeRecognition;
+  const { s } = selectChat(c);
+  const form = c.buildChatComposer(s);
+  findId(form, 'chat-mic').events.click();
+  const rec = recognitions.at(-1); rec.onstart();
+  tick(9); rec.onspeechstart(); tick(2);
+  assert.equal(rec.stopped, 0);
+  rec.onresult(result('잠깐 쉬고 이어 말하기'));
+  assert.equal(findId(form, 'chat-input').value, '잠깐 쉬고 이어 말하기');
 });
 
 test('on Android a recognition that ends by itself listens on, and what it heard stays', async () => {
@@ -18788,6 +18842,8 @@ test('Android keystrokes within a draft keep the attachments mounted and save th
   assert.ok(tile);
   input.value = '하던일'; input.events.input({ isComposing: false });
   assert.equal(attachments.children[0], tile);
+  assert.ok(![...storage.store.values()].map(JSON.parse).some(row => row.text === '하던일'));
+  vm.runInContext('flushChatDraft()', c.context);
   assert.equal([...storage.store.values()].map(JSON.parse).find(row => row.text === '하던일')?.text, '하던일');
   input.events.compositionstart();
   const composingTile = attachments.children[0];
@@ -19965,4 +20021,271 @@ test('a choice block whose cursor was unknown becomes answerable once a later re
   f.c.renderPrompt(f.s, f.entry.data);
   assert.ok(findClass(f.card(), 'ab-option').every((node) => !node.disabled));
   assert.equal(typeof f.card().chooseNumber, 'function');
+});
+
+test('Nano requires an explicit top-level boolean and never falls back to SpeechRecognition', async () => {
+  const { c, FakeRecognition, recognitions, settle } = dictationClient();
+  c.context.SpeechRecognition = FakeRecognition;
+  c.state.authenticated = true;
+  const load = vm.runInContext('loadQuickReplyPreferences', c.context);
+  for (const data of [{}, { air15Dictation: 'true' }, { preferences: { air15Dictation: true } }, { air15Dictation: true }]) {
+    c.context.fetch = async () => ({ ok: true, status: 200, json: async () => data });
+    await load();
+    assert.equal(c.state.air15Dictation, data.air15Dictation === true);
+    assert.equal(c.get('nano-storage').hidden, !c.state.air15Dictation);
+  }
+  delete c.context.SpeechRecognition;
+  c.renderDictation();
+  for (const id of ['draft-mic', 'chat-mic', 'woni-mic']) assert.equal(c.get(id).hidden, false);
+  c.context.SpeechRecognition = FakeRecognition;
+  c.startDictation(c.get('chat-input'), { report() {}, active: () => true });
+  await settle();
+  assert.equal(recognitions.length, 0, 'missing storage cannot route the recording to another recognizer');
+});
+
+test('Nano mono PCM is independent little-endian s16 at 16k, split at a pause and bounded during speech', async () => {
+  const c = client();
+  Object.assign(c.context, { Blob, btoa });
+  const { nanoRecorder, nanoBody } = vm.runInContext('({nanoRecorder,nanoBody})', c.context);
+  for (const rate of [44100, 48000]) {
+    const chunks = [];
+    const recorder = nanoRecorder(rate, (audio, final) => { if (final) chunks.push(audio); });
+    const feed = (value, seconds) => {
+      const samples = new Float32Array(rate * seconds).fill(value);
+      for (let i = 0; i < samples.length; i += 4096) recorder.write(samples.subarray(i, i + 4096));
+    };
+    feed(80 / 32768, 4); feed(0, 0.3);
+    assert.deepEqual(chunks.map(blob => blob.size), [137600]);
+    chunks.length = 0;
+    feed(-1, 3); feed(0, 0.3); feed(1, 12); feed(0.5, 0.5);
+    recorder.flush();
+    assert.deepEqual(chunks.map(blob => blob.size), [105600, 384000, 16000]);
+    for (const [i, audio] of chunks.entries()) {
+      const body = await nanoBody({ id: 'fixture', audio });
+      assert.equal(body.id, 'fixture');
+      const bytes = Buffer.from(body.pcm, 'base64');
+      assert.equal(bytes.toString('base64') === body.pcm, true);
+      assert.equal(bytes.readInt16LE(0), [-32768, 32767, 16384][i]);
+      assert.equal(bytes.readInt16LE(bytes.length - 2), [0, 32767, 16384][i]);
+    }
+  }
+});
+
+function nanoFixture() {
+  const { c, timeouts, settle } = dictationClient();
+  Object.assign(c.context, { Blob, btoa, TypeError });
+  const Session = vm.runInContext('nanoTransaction = async (_, op) => op({put() {}, delete() {}}); NanoDictation', c.context);
+  const field = c.get('chat-input');
+  field.id = 'chat-input';
+  field.value = 'before after';
+  field.selectionStart = field.selectionEnd = 6;
+  let target = 'first';
+  const session = c.state.dictation = new Session(field, { report() {}, active: () => true, context: () => target });
+  session.started = true;
+  let sends = 0;
+  c.get('chat-send').click = () => sends++;
+  c.renderDictation();
+  const add = id => session.record.chunks.push({ id, audio: new Blob([new Uint8Array([1, 0])]) });
+  const send = () => c.get('dictation-overlay-send').events.click();
+  return { c, session, field, settle, timeouts, add, send, sends: () => sends, switchTarget: () => { target = 'second'; } };
+}
+
+test('Nano processes the queue once in order across offline, 429, timeout and silence', async () => {
+  const { c, session, field, settle, timeouts, add, send, sends } = nanoFixture();
+  const ids = [];
+  c.context.fetch = async (path, options) => {
+    assert.equal(path, '/api/dictation/chunk');
+    assert.equal(options.method, 'POST');
+    const { id } = JSON.parse(options.body);
+    ids.push(id);
+    if (ids.length === 1) throw new TypeError();
+    if (ids.length === 2) return { status: 429, ok: false, json: async () => ({}) };
+    if (ids.length === 3) throw Object.assign(new Error(), { timeout: true });
+    return { status: 200, ok: true, json: async () => ({ id, text: id === 'b' ? '' : id }) };
+  };
+  add('a');
+  await session.pump();
+  add('b'); add('c');
+  send(); send();
+  for (const ms of [1000, 2000, 4000]) {
+    assert.equal(sends(), 0);
+    timeouts.find(timer => timer.ms === ms).callback();
+    await settle();
+  }
+  assert.deepEqual(ids, ['a', 'a', 'a', 'a', 'b', 'c']);
+  assert.equal(field.value, 'before a c after');
+  assert.equal(sends(), 1);
+  assert.equal(c.state.dictation, null);
+});
+
+test('Nano rejects a wrong response id and long failures without losing audio or retaining send intent', async () => {
+  for (const status of [200, 503]) {
+    const { c, session, add, send, sends, timeouts, settle } = nanoFixture();
+    c.context.fetch = async () => ({ status, ok: status === 200, json: async () => ({ id: 'other', text: 'wrong' }) });
+    add('a');
+    send();
+    await settle();
+    if (status === 503) for (let n = 0; n < 6; n++) {
+      timeouts.find(timer => timer.ms === 1000 * 2 ** n).callback();
+      await settle();
+    }
+    assert.ok(session.problem);
+    assert.equal(session.record.chunks[0].id, 'a');
+    assert.equal(session.record.text, '');
+    assert.equal(session.sendWhenDone, null);
+    assert.equal(sends(), 0);
+  }
+});
+
+test('Nano drops a pending send on draft change, destination change or explicit cancellation', async () => {
+  for (const change of ['draft', 'destination', 'cancel']) {
+    const { c, field, add, send, sends, switchTarget, settle } = nanoFixture();
+    let resolve;
+    c.context.fetch = () => new Promise(done => { resolve = done; });
+    add('a');
+    send();
+    await settle();
+    if (change === 'draft') field.value = 'edited';
+    if (change === 'destination') switchTarget();
+    if (change === 'cancel') c.get('dictation-overlay-stop').events.click();
+    resolve({ status: 200, ok: true, json: async () => ({ id: 'a', text: 'word' }) });
+    await settle();
+    assert.equal(sends(), 0);
+    assert.equal(field.value, change === 'draft' ? 'edited' : change === 'cancel' ? 'before word after' : 'before after');
+  }
+});
+
+test('Nano previews live speech without editing or sending the draft', async () => {
+  const { c, session, field, add, sends, settle } = nanoFixture();
+  const audio = new Blob([new Uint8Array([1, 0])]);
+  const original = field.value;
+  let calls = 0;
+  c.context.fetch = async (_, options) => {
+    calls++;
+    const { id } = JSON.parse(options.body);
+    return { status: 200, ok: true, json: async () => ({ id, text: id === 'final' ? '확정' : '임시' }) };
+  };
+  await Promise.all([session.showPreview(audio), session.showPreview(audio)]);
+  assert.equal(calls, 1);
+  assert.equal(c.get('dictation-overlay-text').children.at(-1).textContent, '임시');
+  assert.equal(field.value, original);
+  assert.equal(session.record.text, '');
+  add('final');
+  await session.pump();
+  await settle();
+  assert.equal(field.value, 'before 확정 after');
+  assert.equal(session.preview, '');
+  assert.equal(sends(), 0);
+});
+
+test('Nano preview ignores late responses and never retries a failed preview', async () => {
+  const { c, session, field, settle } = nanoFixture();
+  const audio = new Blob([new Uint8Array([1, 0])]);
+  const original = field.value;
+  c.context.fetch = async () => { throw new TypeError(); };
+  await session.showPreview(audio);
+  assert.ok(!session.problem && !session.timer);
+  let finish;
+  c.context.fetch = (_, options) => new Promise(resolve => {
+    finish = () => resolve({ status: 200, ok: true, json: async () => ({ id: JSON.parse(options.body).id, text: 'late' }) });
+  });
+  const pending = session.showPreview(audio);
+  await settle();
+  session.stopAudio();
+  finish();
+  await pending;
+  assert.ok(!session.preview);
+  assert.equal(field.value, original);
+});
+
+test('Nano preview starts after 500ms of speech and skips silence', () => {
+  const c = client();
+  Object.assign(c.context, { Blob });
+  const due = [], levels = [];
+  const recorder = vm.runInContext('nanoRecorder', c.context)(48000,
+    (blob, final, preview) => { if (preview) due.push(blob.size); }, level => levels.push(level));
+  recorder.write(new Float32Array(48000 * 3));
+  assert.deepEqual(due, []);
+  recorder.write(new Float32Array(48000 * 2).fill(0.1));
+  assert.deepEqual(due, [16000, 48000]);
+  assert.equal(levels[0], 0);
+  assert.ok(levels.at(-1) > 0);
+});
+
+test('Nano keeps failed speech for explicit retry, never sends silence or replayed speech', async () => {
+  for (const signal of [false, true]) {
+    const { c, session, add, send, sends, settle, field } = nanoFixture();
+    let text = '';
+    c.context.fetch = async (_, options) => ({ ok: true, status: 200,
+      json: async () => ({ id: JSON.parse(options.body).id, text }) });
+    add('empty');
+    session.record.chunks[0].signal = signal;
+    send();
+    await settle();
+    assert.equal(sends(), 0);
+    assert.equal(field.value, 'before after');
+    if (!signal) { assert.equal(c.state.dictation, null); continue; }
+    assert.equal(session.record.chunks.length, 1);
+    assert.match(session.problem, /5분/);
+    assert.ok(session.record.expiresAt > Date.now());
+    text = '복구';
+    session.retry();
+    await settle();
+    assert.equal(field.value, 'before 복구 after');
+    assert.equal(c.state.dictation, null);
+    assert.equal(sends(), 0);
+  }
+});
+
+test('Nano bounds 12s preview bytes and distinguishes low audio from silence', () => {
+  const c = client();
+  c.context.Blob = Blob;
+  const signals = [], sizes = [];
+  const recorder = vm.runInContext('nanoRecorder', c.context)(16000, (audio, final, due, signal) => {
+    if (due) sizes.push(audio.size);
+    if (final) signals.push(signal);
+  });
+  recorder.write(new Float32Array(48000));
+  recorder.write(new Float32Array(192000).fill(0.001));
+  assert.deepEqual(signals, [false, true]);
+  assert.equal(sizes[0], 16000);
+  assert.ok(sizes.reduce((sum, size) => sum + size, 0) <= 72 * 32000 * 0.6);
+});
+
+test('terminal menu reads only the current line for ordinary output', () => {
+  const c = client();
+  menuScreen(c, Array(60).fill('output'));
+  const reads = [];
+  c.state.term.buffer.active.getLine = y => { reads.push(y); return { translateToString: () => 'output' }; };
+  c.updateTerminalMenu();
+  assert.deepEqual(reads, [59]);
+});
+
+test('a delayed CSRF refusal reuses a token already refreshed for the same login', async () => {
+  const c = client(async () => { throw new Error('unexpected refresh'); });
+  c.state.csrf = 'renewed';
+  await vm.runInContext('refreshCsrf(state.authEpoch, "old")', c.context);
+});
+
+test('unlisted search hits use only a matching read-only record, without changing the selected chat', async () => {
+  const hit = { source: { host: 'fixture', agent: 'codex', id: 'archived' }, recordOffset: 41, bodyHash: 'a'.repeat(64), snippet: 'hit' };
+  let offset = 42;
+  const c = client(async url => {
+    assert.ok(url.startsWith('/api/history/message?'));
+    return { ok: true, status: 200, json: async () => ({ readOnly: true, bodyHash: hit.bodyHash,
+      recordOffset: offset, textOffset: 0, text: 'saved answer' }) };
+  }, noChatTimers);
+  selectChat(c);
+  const selected = c.state.selected;
+  const search = c.state.historySearch;
+  search.mode = true;
+  search.hits.set(JSON.stringify([hit.source, hit.bodyHash, hit.recordOffset]), hit);
+  const api = vm.runInContext('({renderHistorySearch,openHistoryHit})', c.context);
+  api.renderHistorySearch();
+  await api.openHistoryHit(hit);
+  assert.ok(!hit.preview);
+  offset = 41;
+  await api.openHistoryHit(hit);
+  assert.match(textOf(hit.row), /saved answer/);
+  assert.equal(c.state.selected, selected);
 });
