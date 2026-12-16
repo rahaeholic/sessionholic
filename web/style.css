@@ -276,6 +276,15 @@
 .woni-welcome button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .woni-message.assistant .woni-message-body > :first-child { margin-top: 0; }
 .woni-message.assistant .woni-message-body > :last-child { margin-bottom: 0; }
+/* 원이 답 위계(라이언 2026-12-17): 첫 문단(결론)은 굵게, 근거·자세히·배울 개념은 접어서 제목만. */
+.woni-message.assistant .woni-message-body.has-headline > :first-child { font-weight: 600; }
+.woni-answer-fold { margin-top: 8px; border-top: 1px solid var(--sep); padding-top: 6px; }
+.woni-answer-fold + .woni-answer-fold { margin-top: 0; }
+.woni-answer-fold > summary { cursor: pointer; color: var(--label-2); font-size: var(--fs-sub); min-height: 44px; padding: 12px 0; box-sizing: border-box; list-style: none; }
+.woni-answer-fold > summary::-webkit-details-marker { display: none; }
+.woni-answer-fold > summary::before { content: "▸" / ""; margin-right: 6px; }
+.woni-answer-fold[open] > summary::before { content: "▾" / ""; }
+.woni-answer-fold-body { color: var(--label-2); font-size: var(--fs-sub); padding-bottom: 4px; }
 .woni-message.user .woni-message-body { border-bottom-right-radius: 6px; background: var(--accent-tint); }
 .woni-message[data-chat-id] .woni-message-body { cursor: pointer; transition: filter var(--dur-fast) ease; }
 .woni-message.is-open .woni-message-body { filter: brightness(0.94); }

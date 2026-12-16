@@ -3254,3 +3254,22 @@ test('녹취 근거는 그 구간과 앞뒤 문맥을 판단 카드 안에서 �
   const lines = byClass(box(), 'woni-judgment-passage')[0].children;
   assert.deepEqual(lines.map(node => [node.textContent, node.className || '']), [['화자 1 · 앞 발화', ''], ['화자 2 · 합성 발화', 'is-target'], ['화자 1 · 뒤 발화', '']]);
 });
+
+// ---- 답 접기 (라이언 2026-12-17 "참고했던 것들은 접어 놓고 내가 보고 싶을 때만 펼쳐서") ----
+test('원이 답의 ▸ 제목 구역은 본문에서 빠져 접는 구역이 되고, 예전 답은 끝의 배울 개념만 접는다', () => {
+  const { app } = fixture(async () => ({}));
+  const plain = (value) => JSON.parse(JSON.stringify(value));
+  assert.deepEqual(plain(app.answerLayers('PR을 열었어요.\n\n할 일은 없어요.\n\n▸ 근거\n- 시험 66개 통과\n\n▸ 배울 개념\n- 페일오버: 예비로 넘어가요')), {
+    body: ['PR을 열었어요.', '할 일은 없어요.'],
+    folds: [{ title: '근거', parts: ['- 시험 66개 통과'] }, { title: '배울 개념', parts: ['- 페일오버: 예비로 넘어가요'] }],
+  });
+  assert.deepEqual(plain(app.answerLayers('끝났어요.\n\n▸ 자세히\n')), { body: ['끝났어요.', '▸ 자세히'], folds: [] });  // 빈 구역 줄은 본문에 남긴다
+  assert.deepEqual(plain(app.answerLayers('추천은 A예요.\n\nB는 비싸요.\n\n배울 개념이에요.\n- 서킷 브레이커: 잠시 끊어요')), {
+    body: ['추천은 A예요.', 'B는 비싸요.'], folds: [{ title: '배울 개념', parts: ['- 서킷 브레이커: 잠시 끊어요'] }],
+  });
+  assert.equal(plain(app.answerLayers('결론.\n\n참고로 본문이에요.\n\n둘째.\n\n셋째.')).folds.length, 0);
+  // '▸'으로 시작하는 보통 문장·목록은 사라지지 않고 본문에 남는다(리뷰 지적).
+  assert.deepEqual(plain(app.answerLayers('결론.\n\n▸ 항목1\n▸ 항목2')), { body: ['결론.\n\n▸ 항목1\n▸ 항목2'.split('\n\n')[0], '▸ 항목1\n▸ 항목2'], folds: [] });
+  assert.equal(plain(app.answerLayers('결론.\n\n▸ 이건 그냥 문장이에요.\n다음 줄')).folds.length, 0);
+  assert.deepEqual(plain(app.answerLayers('결론.\n\n## 배울 개념\n- 가: 나')).folds, [{ title: '배울 개념', parts: ['- 가: 나'] }]);
+});
