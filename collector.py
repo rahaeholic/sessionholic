@@ -55,6 +55,9 @@ SOCKET_REL = Path("app-server-control/app-server-control.sock")
 # Codex homes are addressed by their path relative to HOME so callers can never name another socket.
 HOME_KEY = re.compile(r"^\.codex(-[A-Za-z0-9_-]{1,40})?$|^\.codex-router/[0-9a-f]{16}$")
 SESSION_ID = re.compile(r"^[0-9A-Za-z-]{8,64}$")
+# Claude Code's per-session scratch folders. A `claude` started there is one session's throwaway
+# trial (a prompt or screen test), not the person's work, so the board leaves it out.
+CLAUDE_SCRATCH_CWD = re.compile(r"^(?:/private)?/tmp/claude-\d+(?:/|$)")
 EXTRA_PATH = ["/opt/homebrew/bin", str(HOME / ".local/bin"), "/usr/local/bin", "/usr/bin", "/bin"]
 TEXT_LIMIT = 4000
 FULL_MESSAGE_TEXT = ContextVar('full_message_text', default=False)
@@ -691,6 +694,8 @@ def claude_session_rows(rows, errors, projects, transcripts=None):
             errors.append("Claude 대화 기록 폴더를 읽지 못했습니다.")
     out, skipped = [], 0
     for row in rows if isinstance(rows, list) else []:
+        if isinstance(row, dict) and CLAUDE_SCRATCH_CWD.match(str(row.get("cwd") or "")):
+            continue
         # One malformed or racing row never hides the other sessions.
         try:
             out.append(claude_row(row, transcripts, projects))
