@@ -3613,7 +3613,7 @@ function updateCard(node, s, now, folderHint = "") {
   const waiting = s.phase === "needs_input" && !s.stale && s.runtimeKnown !== false;
   const question = waiting && typeof s.waitingFor === "string" ? cardLine(s.waitingFor) : "";
   const preview = question || (snippet && snippet !== rawTitle && snippet !== title ? snippet : "");
-  const agent = AGENTS[s.agent] || s.agent || "에이전트";
+  const agent = (AGENTS[s.agent] || s.agent || "에이전트") + (s.acp ? " · ACP 채팅" : "");
   const host = s.hostLabel || s.host || "기기 확인 필요";
   const account = cardLine(s.account);
   const [label, tone] = BADGES[s.runtimeKnown === false ? "unknown" : s.phase] || ["상태 확인 필요", "gray"];
@@ -4695,6 +4695,8 @@ function detailRevision(s) {
     s.runtimeObservation || null, s.runtimeLastKnown || null, !!s.runtimeHeld]);
 }
 function refreshDetail(s) {
+  // ACP 채팅이 쓰는 세션은 web/acp-chat.js가 이 자리를 그린다.
+  if (window.SessionholicAcpChat?.detail?.(s)) { state.detailFor = null; return; }
   const revision = detailRevision(s);
   if (
     state.detailFor === s.key &&
@@ -9235,6 +9237,7 @@ function applyChatReceipt(entry, receipt, selected) {
 }
 const CHAT_RECHECK_RETRY_MS = 3000;
 async function loadChatState(s, manual = false, { join = false } = {}) {
+  if (window.SessionholicAcpChat?.owns?.(s)) return { status: "skipped" };
   const authEpoch = state.authEpoch;
   const identity = conversationIdentity(s);
   // Found once before the read and once after it (the selection may change meanwhile).
@@ -16738,6 +16741,7 @@ function openNewSession() {
   renderNewSessionPresets();
   renderNewSessionHosts();
   renderNewSessionProfiles();
+  window.SessionholicAcpChat?.newSession?.($("new-session-dialog"));
   sheet("new-session-dialog").open();
 }
 function closeNewSession() {
@@ -17013,7 +17017,7 @@ function syncEvents() {
     return;
   }
   const s = selectedSession();
-  const chat = s && chatVisible() && !claudeWithoutId(s) ? sourceOf(s) : null;
+  const chat = s && chatVisible() && !claudeWithoutId(s) && !window.SessionholicAcpChat?.owns?.(s) ? sourceOf(s) : null;
   const key = chat ? chatKey(chat) : "";
   const identity = chat ? conversationIdentity(s) : null;
   if (state.events?.key === key && state.events?.identity === identity) return;
