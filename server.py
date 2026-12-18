@@ -4498,6 +4498,8 @@ class Handler(BaseHTTPRequestHandler):
             query = {k: v[0] for k, v in parse_qs(url.query).items()}
             if url.path == "/api/events":
                 return self.stream_events(query)
+            if url.path.startswith("/api/acp-chat/"):
+                return self.server.acp_chat.get(self, url.path, query)
             try:
                 if url.path == "/api/goals":
                     return self.send_json(200, self.server.goals.snapshot())
@@ -4855,7 +4857,7 @@ class Handler(BaseHTTPRequestHandler):
         """Board.snapshot() (a copy of its own, so decorated in place) with each display store's
         fields, this server process's bootId, the shared preferences and the saved prompts'
         revision (a page reads their bodies from /api/prompts when it changes)."""
-        snapshot = self.server.board.snapshot()
+        snapshot = self.server.acp_chat.decorate(self.server.board.snapshot())
         for store in display_stores(self.server)[:-2]:
             snapshot = store.decorate(snapshot, in_place=True)
         try:
@@ -4892,7 +4894,7 @@ class Handler(BaseHTTPRequestHandler):
     def recovery_sessions(self, after=None):
         """One indexed page of locators and display marks, without contacting hosts."""
         records, next_cursor = self.server.workflow.recoveries.page(after)
-        return self.decorate_recoveries(records), next_cursor
+        return self.server.acp_chat.drop_owned(self.decorate_recoveries(records)), next_cursor
 
     def decorate_recoveries(self, records):
         hosts = {h["name"]: {"name": h["name"], "data": {"claude": [], "codex": []}}
@@ -5180,6 +5182,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json(200, self.server.woni.call(data, operation="dictation"))
                 except (RuntimeError, OSError):
                     return self.send_json(503, {"error": "Air15 받아쓰기 연결을 확인해 주세요."})
+            if path.startswith("/api/acp-chat/"):
+                return self.server.acp_chat.post(self, path, data)
             if path == "/api/session-history/policy":
                 return self.send_json(200, self.server.session_history.policy(data))
             if path == "/api/session-history/preserve":
@@ -5616,6 +5620,9 @@ class BoardHTTPServer(ThreadingHTTPServer):
         board = getattr(self, "board", None)
         if board is not None and hasattr(board, "close_live"):
             board.close_live()
+        acp_chat = getattr(self, "acp_chat", None)
+        if acp_chat is not None:
+            acp_chat.close()
         manager = getattr(self, "terminals", None)
         if manager is not None and hasattr(manager, "close"):
             manager.close()
@@ -5714,6 +5721,9 @@ def make_server(bind, port, board, token, terminals=None, workflow=None, state_d
     from chat import Chat
     server.chat = Chat(board, server.workflow, state_dir)
     server.chat.boot = (server.boot_id, server.boot_at)
+    from acp_chat import AcpChat
+    server.acp_chat = AcpChat(board, server.terminals, server.workflow, state_dir, SECURITY_HEADERS)
+    server.acp_chat.start_watch(lambda: board.changed(force=True))
     from batch_jobs import BatchJobs
     server.batch_jobs = BatchJobs(state_dir, server.chat)
     server.termination_jobs = TerminationJobs(state_dir, lambda job, initial: run_termination_job(server, job, initial))

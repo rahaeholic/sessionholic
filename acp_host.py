@@ -30,7 +30,8 @@ import threading
 import time
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
 
 import acp_blocks  # noqa: E402
 
@@ -608,7 +609,7 @@ class Host:
     def op_hello(self, request):
         with self.lock:
             live = sum(1 for s in self.sessions.values() if s.adapter is not None and s.adapter.alive)
-        return {"protocol": PROTOCOL, "code": self.code, "live": live}
+        return {"protocol": PROTOCOL, "code": self.code, "live": live, "pid": os.getpid()}
 
     def op_list(self, request):
         with self.lock:

@@ -13,7 +13,8 @@ import threading
 import uuid
 
 AGENT = "codex" if "codex" in Path(sys.argv[0]).name else "claude"
-STORE = Path(os.environ.get("FAKE_ACP_STORE") or ".")
+STORE = Path(os.environ.get("FAKE_ACP_STORE") or ".fake-acp")
+STORE.mkdir(exist_ok=True)
 LOG = os.environ.get("FAKE_ACP_LOG")
 lock = threading.Lock()
 waiting, cancelled, counter = {}, threading.Event(), [0]
