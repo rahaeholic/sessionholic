@@ -476,6 +476,8 @@ class AcpChatHTTPTest(unittest.TestCase):
         response, result = self.request("POST", "/api/chat/send", {"source": {"host": "local", "agent": "claude", "id": sid},
                                                                    "text": "x"})
         self.assertNotEqual(result.get("code"), "acp_owned")
+        retained = [{"host": "local", "agent": "claude", "id": sid, "sessionId": sid}]
+        self.assertEqual(self.chat.drop_owned(retained), retained, "이전 목록의 행은 더 빼지 않는다")
 
     def test_close_after_a_handoff_leaves_the_terminal_running(self):
         key = self.create()["key"]
