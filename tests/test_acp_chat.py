@@ -441,6 +441,102 @@ class AcpChatHTTPTest(unittest.TestCase):
         held.unlink()
         self.assertEqual(self.ok("POST", "/api/acp-chat/return", {"session": key})["session"]["state"], "idle")
 
+    def test_a_card_only_acp_lists_takes_read_and_opened_marks(self):
+        # Right after a create the card is the row ACP lists; the native list has none yet. The page marks it
+        # read and opened at once: both were refused (400) since the board looked only at its own list.
+        session = self.create()
+        sid = session["sessionId"]
+        row = self.ok("GET", "/api/snapshot")["hosts"][0]["data"]["claude"][0]
+        self.assertEqual(row["kind"], "acp")
+        source = {"host": "local", "agent": "claude", "id": sid, "home": ".claude", "sessionId": sid}
+        self.ok("POST", "/api/session/seen", {"source": source, "updatedAt": row["updatedAt"]})
+        self.ok("POST", "/api/session/opened", {"source": source})
+        row = self.ok("GET", "/api/snapshot")["hosts"][0]["data"]["claude"][0]
+        self.assertEqual(row["seenAt"], row["updatedAt"])
+        self.assertIsInstance(row["openedAt"], int)
+        for other in (dict(source, id=SID, sessionId=SID), dict(source, home=".codex"), dict(source, id=[sid])):
+            response, _ = self.request("POST", "/api/session/opened", {"source": other})
+            self.assertEqual(response.status, 400, other)
+
+    def test_close_ends_the_chat_and_hands_the_conversation_back(self):
+        session = self.create()
+        key, sid = session["key"], session["sessionId"]
+        self.ok("POST", "/api/acp-chat/prompt", {"session": key, "text": "hang", "requestId": "prompt-h101"})
+        self.wait(key, lambda s: s["session"]["state"] == "running")
+        closed = self.ok("POST", "/api/acp-chat/close", {"session": key})["session"]
+        self.assertEqual(closed["state"], "closed")
+        self.assertEqual(self.chat.hello()["live"], 0)
+        self.assertEqual(self.ok("POST", "/api/acp-chat/close", {"session": key})["session"]["state"], "closed")
+        for path, body in (("/api/acp-chat/prompt", {"session": key, "text": "echo x", "requestId": "prompt-h102"}),
+                           ("/api/acp-chat/open", {"session": key})):
+            response, result = self.request("POST", path, body)
+            self.assertEqual((response.status, result["code"]), (409, "state"), path)
+        self.assertEqual((self.ok("GET", "/api/snapshot")["hosts"][0]["data"] or {}).get("claude", []), [],
+                         "its card leaves the list")
+        response, result = self.request("POST", "/api/chat/send", {"source": {"host": "local", "agent": "claude", "id": sid},
+                                                                   "text": "x"})
+        self.assertNotEqual(result.get("code"), "acp_owned")
+
+    def test_close_after_a_handoff_leaves_the_terminal_running(self):
+        key = self.create()["key"]
+        self.ok("POST", "/api/acp-chat/handoff", {"session": key, "requestId": "handoff-h101"})
+        self.assertEqual(self.ok("POST", "/api/acp-chat/close", {"session": key})["session"]["state"], "closed")
+        self.assertFalse(self.terminals.rows[0]["closed"])
+
+    def test_a_question_in_an_acp_chat_wakes_the_phone_once(self):
+        def listed(*claude):
+            self.board.runner = lambda host, command, timeout: {"codex": [], "claude": list(claude), "tmux": [], "errors": []}
+            self.board.poll(LOCAL)
+        listed()
+        service = self.httpd.push
+        sent = []
+        service.enabled, service.vapid = True, SimpleNamespace(available=lambda: True, authorization=lambda endpoint: "vapid")
+        service.sender = lambda endpoint, headers: (sent.append(headers["Urgency"]), (201, {}, b""))[1]
+        device = service.subscribe({"subscription": {"endpoint": "https://fcm.googleapis.com/fcm/send/fixture"}})["id"]
+        session = self.create()
+        key, sid = session["key"], session["sessionId"]
+        self.assertEqual(service.step(), [], "the first look is a baseline")
+        self.ok("POST", "/api/acp-chat/prompt", {"session": key, "text": "permit", "requestId": "prompt-h103"})
+        self.wait(key, lambda s: s["session"]["pending"] == 1)
+        deadline = time.monotonic() + 5
+        while not any(s["pending"] for s in self.chat._owned().values()) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        events = service.step()
+        self.assertEqual([(e["kind"], e["row"]["acp"]["key"]) for e in events], [("needs_input", key)])
+        self.assertEqual(sent, ["high"])
+        notices = service.pending_for(device, retain=True)["notifications"]
+        self.assertEqual([(n["kind"], n["body"].split(" · ")[0]) for n in notices], [("needs_input", "답이 필요해요")])
+        self.assertEqual(service.step(), [])
+        # The native row appears under its own id (Claude's SDK process): the same question does not ask again.
+        listed({"id": "worker-1", "sessionId": sid, "kind": "interactive", "entrypoint": "sdk-cli", "cwd": str(self.work),
+                "phase": "idle", "updatedAt": int(time.time()), "startedAt": int(time.time())})
+        rows = self.ok("GET", "/api/snapshot")["hosts"][0]["data"]["claude"]
+        self.assertEqual([(r["id"], r["phase"]) for r in rows], [("worker-1", "needs_input")])
+        self.assertEqual(service.step(), [])
+        self.assertEqual(sent, ["high"])
+
+    def test_a_codex_question_notifies_although_the_native_observer_reads_the_thread_closed(self):
+        session = self.ok("POST", "/api/acp-chat/create", {"agent": "codex", "codexHome": ".codex", "cwd": str(self.work),
+                                                           "requestId": "create-h101"})["session"]
+        key, sid = session["key"], session["sessionId"]
+        native = {"id": sid, "home": ".codex", "source": "cli", "cwd": str(self.work), "title": "t", "phase": "closed",
+                  "updatedAt": int(time.time())}
+        self.board.runner = lambda host, command, timeout: {"codex": [native], "claude": [], "tmux": [], "errors": []}
+        self.board.poll(LOCAL)
+        service = self.httpd.push
+        sent = []
+        service.enabled, service.vapid = True, SimpleNamespace(available=lambda: True, authorization=lambda endpoint: "vapid")
+        service.sender = lambda endpoint, headers: (sent.append(headers["Urgency"]), (201, {}, b""))[1]
+        service.subscribe({"subscription": {"endpoint": "https://fcm.googleapis.com/fcm/send/fixture"}})
+        service.step()
+        self.ok("POST", "/api/acp-chat/prompt", {"session": key, "text": "permit", "requestId": "prompt-h104"})
+        self.wait(key, lambda s: s["session"]["pending"] == 1)
+        deadline = time.monotonic() + 5
+        while not any(s["pending"] for s in self.chat._owned().values()) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual([e["kind"] for e in service.step()], ["needs_input"])
+        self.assertEqual(sent, ["high"])
+
     def test_input_validation_at_the_http_boundary(self):
         session = self.create()
         key = session["key"]

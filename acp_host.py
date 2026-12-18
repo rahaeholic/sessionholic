@@ -55,23 +55,27 @@ TERMINAL_ID = re.compile(r"[a-f0-9]{32}\Z")
 HOME_KEY = re.compile(r"\.codex(?:-[A-Za-z0-9_-]{1,40})?\Z|\.codex-router/[0-9a-f]{16}\Z")
 
 # The ops each state takes; everything else answers code "state" (prompt: "busy" or "terminal").
-# get and subscribe work in every state. open/reclaim on a live session and release on a
-# terminal one answer the current session (idempotent). A question stays open after its turn
-# (Codex asks asynchronously), so respond is taken while idle too.
+# get and subscribe work in every state. open/reclaim on a live session, release on a terminal
+# one and close on a closed one answer the current session (idempotent). A question stays open
+# after its turn (Codex asks asynchronously), so respond is taken while idle too. close ends the
+# chat for good: a running turn is cancelled first, and a terminal keeps the conversation.
 ALLOWED = {
     "starting": frozenset(),
-    "idle": frozenset({"prompt", "cancel", "respond", "config", "release", "open", "reclaim"}),
-    "running": frozenset({"cancel", "respond", "config", "release", "open", "reclaim"}),
-    "stopped": frozenset({"open", "prompt", "release"}),
+    "idle": frozenset({"prompt", "cancel", "respond", "config", "release", "open", "reclaim", "close"}),
+    "running": frozenset({"cancel", "respond", "config", "release", "open", "reclaim", "close"}),
+    "stopped": frozenset({"open", "prompt", "release", "close"}),
     "releasing": frozenset(),
-    "terminal": frozenset({"bind", "reclaim", "release"}),
-    "closed": frozenset(),
+    "closing": frozenset(),
+    "terminal": frozenset({"bind", "reclaim", "release", "close"}),
+    "closed": frozenset({"close"}),
 }
 REFUSED = {("prompt", "running"): "busy", ("prompt", "starting"): "busy", ("prompt", "releasing"): "busy",
-           ("prompt", "terminal"): "terminal"}
+           ("prompt", "closing"): "busy", ("prompt", "terminal"): "terminal"}
 STATE_TEXT = {"busy": "에이전트가 아직 답하고 있습니다. 끝난 뒤 보내 주세요.",
               "terminal": "터미널에서 이어 쓰는 중입니다. 채팅으로 돌아온 뒤 보내 주세요.",
               "state": "지금 상태에서는 할 수 없는 조작입니다."}
+# Codex warns once when a new adapter resumes a thread with its default model, before the chosen one is set again.
+MODEL_RESUMED = re.compile(r"This session was recorded with model `([^`]{1,100})` but is resuming with `([^`]{1,100})`")
 # Meta fields saved in sessions/<key>.json; phase and pending are derived, never saved.
 SAVED = ("key", "agent", "sessionId", "cwd", "codexHome", "title", "state", "terminalId", "modes",
          "configOptions", "chosen", "createdAt", "updatedAt", "error")
@@ -228,7 +232,7 @@ class Session:
 
     def public(self):
         state, pending = self.meta["state"], self.pending()
-        phase = ("needs_input" if pending else "working" if state in ("running", "starting", "releasing") or self.active
+        phase = ("needs_input" if pending else "working" if state in ("running", "starting", "releasing", "closing") or self.active
                  else "idle")
         meta = {key: copy.deepcopy(self.meta.get(key)) for key in SAVED if key != "chosen"}
         return dict(meta, phase=phase, pending=pending)
@@ -270,6 +274,8 @@ class Host:
                 meta["state"] = "stopped"
             elif meta.get("state") == "releasing":
                 meta.update(state="terminal", terminalId=None)
+            elif meta.get("state") == "closing":
+                meta["state"] = "closed"
             meta.setdefault("chosen", {"mode": None, "config": {}})
             session = Session({key: meta.get(key) for key in SAVED})
             self.sessions[meta["key"]] = session
@@ -397,6 +403,14 @@ class Host:
             entries = [{"content": str(entry.get("content", ""))[:500], "status": str(entry.get("status", "pending"))}
                        for entry in update.get("entries") or [] if isinstance(entry, dict)]
             self._upsert(session, {"id": "plan", "type": "plan", "entries": entries}, new="plan" not in session.items)
+        elif kind == "notice":
+            title = update.get("title") if isinstance(update.get("title"), str) else ""
+            detail = update.get("description") if isinstance(update.get("description"), str) else ""
+            moved = MODEL_RESUMED.search(title)
+            text = ("이 대화는 %s 모델로 기록됐는데 %s 모델로 다시 열었어요." % moved.groups() if moved
+                    else ": ".join(part.strip() for part in (title, detail) if part.strip()))
+            if text:
+                self._notice(session, text[:2000], "error" if update.get("severity") == "error" else "info")
         elif kind == "current_mode_update":
             modes = dict(session.meta.get("modes") or {}, currentModeId=str(update["currentModeId"]))
             self._meta(session, modes=modes)
@@ -524,8 +538,9 @@ class Host:
             adapter = Adapter(self, agent, [node, str(program)], cwd, env)
             init = adapter.call("initialize", {
                 "protocolVersion": 1,
+                # notices: an adapter's warnings arrive as notices, not as English lines in the agent's reply.
                 "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False,
-                                       "elicitation": {"form": {}}},
+                                       "elicitation": {"form": {}}, "session": {"notices": {}}},
                 "clientInfo": {"name": "sessionholic", "version": "1"}}, 60)
             adapter.capabilities = init.get("agentCapabilities") if isinstance(init.get("agentCapabilities"), dict) else {}
             return adapter
@@ -827,10 +842,17 @@ class Host:
             return {"session": session.public()}
 
     def op_release(self, request):
+        return self._let_go(request.get("key"), "release", "releasing", "terminal")
+
+    def op_close(self, request):
+        return self._let_go(request.get("key"), "close", "closing", "closed")
+
+    def _let_go(self, key, op, passing, end):
+        """release (→ terminal) and close (→ closed): the turn and open questions are cancelled, the adapter ends."""
         with self.lock:
-            session = self._session(request.get("key"))
-            self._allow(session, "release")
-            if session.meta["state"] == "terminal":
+            session = self._session(key)
+            self._allow(session, op)
+            if session.meta["state"] == end:
                 return {"session": session.public()}
             adapter = session.adapter
             running = session.turn
@@ -839,7 +861,7 @@ class Host:
                 if running or session.active:
                     adapter.notify("session/cancel", {"sessionId": session.meta["sessionId"]})
             self._close_requests(session, "cancelled")
-            self._meta(session, state="releasing")
+            self._meta(session, state=passing)
             deadline = time.monotonic() + RELEASE_WAIT
             while session.turn and time.monotonic() < deadline:
                 self.changed.wait(0.5)
@@ -852,7 +874,7 @@ class Host:
             adapter.stop()
         with self.lock:
             session.adapter, session.turn, session.active = None, False, False
-            self._meta(session, state="terminal", terminalId=None)
+            self._meta(session, state=end, terminalId=None)
             return {"session": session.public()}
 
     def op_bind(self, request):
@@ -950,7 +972,7 @@ class Host:
                 write({"ping": 1})
 
     OPS = ("hello", "list", "get", "create", "open", "prompt", "cancel", "respond", "config", "release", "bind",
-           "reclaim", "shutdown")
+           "reclaim", "close", "shutdown")
 
     def handle(self, connection):
         def write(value):

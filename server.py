@@ -4469,6 +4469,9 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError as original:
             if not isinstance(given, dict):
                 raise
+            held = self.server.acp_chat.listed(given)
+            if held is not None:
+                return held
             ref = label_reference(given)
             if ref["agent"] == "claude" and given.get("sessionId"):
                 ref["sessionId"] = given["sessionId"]
@@ -5749,7 +5752,8 @@ def make_server(bind, port, board, token, terminals=None, workflow=None, state_d
     # Board.snapshot() hands the push watcher a copy of its own: its titles are set in place.
     server.push = PushService(board, state_dir, classify=push_category,
                               labels=lambda snapshot: server.session_labels.decorate(snapshot, in_place=True),
-                              log_prefix=LOG_PREFIX, enabled=push, woni=server.woni.call)
+                              log_prefix=LOG_PREFIX, enabled=push, woni=server.woni.call,
+                              sessions=lambda: server.acp_chat.decorate(board.snapshot()))
     if push:
         server.push.start()
     if automatic_work:

@@ -319,6 +319,61 @@ class AcpHostTest(unittest.TestCase):
         self.assertEqual(released["session"]["state"], "terminal")
         self.assertLess(time.monotonic() - started, 9)
 
+    def test_close_cancels_the_turn_ends_the_adapter_and_takes_nothing_after(self):
+        key = self.create()["key"]
+        self.prompt(key, "hang-permit", "prompt-0101")
+        request = self.open_request(key)
+        started = time.monotonic()
+        closed = self.h.call("close", key=key)
+        self.assertEqual((closed["session"]["state"], closed["session"]["pending"]), ("closed", 0))
+        self.assertLess(time.monotonic() - started, 9)
+        self.assertEqual(self.h.call("hello")["live"], 0)
+        state = self.get(key)
+        self.assertEqual(next(i for i in state["items"] if i["id"] == request["id"])["status"], "cancelled")
+        self.assertEqual(self.h.call("close", key=key)["session"]["state"], "closed", "closing again answers closed")
+        self.assertEqual(self.h.call("list")["sessions"], [])
+        refused = self.h.call("prompt", key=key, text="echo x", requestId="prompt-0102", spawn=self.h.spawn())
+        self.assertEqual((refused["code"], refused["state"]), ("state", "closed"))
+        for op in ("open", "reclaim"):
+            self.assertEqual(self.h.call(op, key=key, spawn=self.h.spawn())["code"], "state", op)
+        self.assertEqual(self.h.call("release", key=key)["code"], "state")
+        self.h.stop()
+        self.h.start()
+        self.assertEqual(self.get(key)["session"]["state"], "closed", "a closed chat stays closed")
+
+    def test_a_chat_handed_to_the_terminal_can_be_closed(self):
+        key = self.create()["key"]
+        self.h.call("release", key=key)
+        self.h.call("bind", key=key, terminalId="c" * 32)
+        closed = self.h.call("close", key=key)
+        self.assertEqual((closed["session"]["state"], closed["session"]["terminalId"]), ("closed", None))
+
+    def test_a_close_cut_short_by_a_daemon_exit_comes_back_closed(self):
+        key = self.create()["key"]
+        self.h.stop()
+        record = self.h.directory / "sessions" / (key + ".json")
+        meta = json.loads(record.read_text())
+        record.write_text(json.dumps(dict(meta, state="closing")))
+        self.h.start()
+        self.assertEqual(self.get(key)["session"]["state"], "closed")
+
+    def test_codex_model_warning_on_reopen_is_a_korean_notice(self):
+        # The new adapter resumes the thread with its default model before the chosen one is set again: Codex
+        # warns once. Told as an agent reply it was an English line in the chat.
+        key = self.create("codex")["key"]
+        self.h.call("config", key=key, configId="model", value="haiku")
+        self.prompt(key, "echo hi", "prompt-0103")
+        self.idle(key)
+        self.h.call("release", key=key)
+        self.assertEqual(self.h.call("reclaim", 60, key=key, spawn=self.h.spawn())["session"]["state"], "idle")
+        state = self.get(key)
+        self.assertEqual(self.agent_texts(state), ["hi"])
+        notices = [item for item in state["items"] if item["type"] == "notice"]
+        self.assertEqual([(n["text"], n["tone"]) for n in notices],
+                         [("이 대화는 haiku 모델로 기록됐는데 default 모델로 다시 열었어요.", "info")])
+        model = next(o for o in state["session"]["configOptions"] if o["id"] == "model")
+        self.assertEqual(model["currentValue"], "haiku", "the chosen model is set again after the load")
+
     def test_reconnected_board_sees_the_open_request(self):
         key = self.create()["key"]
         stream = Stream(self.h, op="subscribe", key=key, since=0)
@@ -443,6 +498,24 @@ class IdleReapTest(unittest.TestCase):
             time.sleep(0.1)
         self.assertIsNone(h.call("get", key=key)["session"]["error"])
         self.assertEqual(h.call("hello")["live"], 0)
+
+
+
+class NoticeTest(unittest.TestCase):
+    def test_other_notices_are_shown_as_they_came(self):
+        sys.path.insert(0, str(ROOT))
+        import acp_host
+        directory = Path(tempfile.mkdtemp(prefix="acpn-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, directory, True)
+        host = acp_host.Host(directory, directory)
+        session = acp_host.Session({"key": "codex-x1", "state": "idle"})
+        for update in ({"severity": "warning", "title": "Config warning", "description": "unknown key `foo`"},
+                       {"severity": "error", "title": "Hook blocked the turn"}, {"severity": "info", "title": " "}):
+            with host.lock:  # as on_message holds it
+                host._update(session, {"update": dict(update, sessionUpdate="notice")})
+        self.assertEqual([(i["type"], i["text"], i["tone"]) for i in session.items.values()],
+                         [("notice", "Config warning: unknown key `foo`", "info"),
+                          ("notice", "Hook blocked the turn", "error")])
 
 
 if __name__ == "__main__":

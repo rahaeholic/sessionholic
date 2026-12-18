@@ -4,6 +4,8 @@
 FAKE_ACP_STORE 폴더에 세션별 대화를 남겨 session/load가 다시 보여 주고, FAKE_ACP_LOG에 받은 메시지를 한 줄씩 적는다.
 프롬프트 글이 동작을 정한다: "echo <글>", "permit", "hang", "hang-permit", "ask-claude", "ask-codex", "form",
 "tool", "crash".
+Codex는 진짜 codex-acp처럼 턴의 모델을 기록해 두고, 다른 모델로 session/load하면 Codex의 경고를 보낸다: 클라이언트가
+session.notices를 선언했으면 notice로, 아니면 "Warning: …" 답글로.
 """
 import json
 import os
@@ -18,7 +20,7 @@ STORE.mkdir(exist_ok=True)
 LOG = os.environ.get("FAKE_ACP_LOG")
 lock = threading.Lock()
 waiting, cancelled, counter = {}, threading.Event(), [0]
-config = {}
+config, client = {}, {}
 
 
 def send(message):
@@ -148,6 +150,7 @@ def prompt(message):
     sid = params["sessionId"]
     text = "".join(part.get("text", "") for part in params["prompt"])
     cancelled.clear()
+    (STORE / (sid + ".model")).write_text(config.get("model", "default"))
     history(sid, ["user", text])
     reply, reason = turn(sid, text)
     if reply:
@@ -158,6 +161,7 @@ def prompt(message):
 def handle(message):
     method, ident, params = message.get("method"), message.get("id"), message.get("params") or {}
     if method == "initialize":
+        client.update(params.get("clientCapabilities") or {})
         result = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}
     elif method == "session/new":
         sid = str(uuid.uuid4())
@@ -169,8 +173,17 @@ def handle(message):
                                                          "data": {"reason": "thread_active_writer"}}})
         return
     elif method == "session/load":
-        for role, text in history(params["sessionId"]):
-            chunk(params["sessionId"], text, "user_message_chunk" if role == "user" else "agent_message_chunk")
+        sid = params["sessionId"]
+        for role, text in history(sid):
+            chunk(sid, text, "user_message_chunk" if role == "user" else "agent_message_chunk")
+        recorded = STORE / (sid + ".model")
+        if AGENT == "codex" and recorded.exists() and recorded.read_text() != config.get("model", "default"):
+            warning = ("This session was recorded with model `%s` but is resuming with `%s`. Consider switching back "
+                       "to `%s` as it may affect Codex performance." % (recorded.read_text(), "default", recorded.read_text()))
+            if isinstance((client.get("session") or {}).get("notices"), dict):
+                update(sid, {"sessionUpdate": "notice", "severity": "warning", "title": warning})
+            else:
+                chunk(sid, "Warning: %s\n\n" % warning)
         result = {"modes": modes(), "configOptions": options()}
     elif method == "session/set_mode" and params["modeId"] not in [m["id"] for m in modes()["availableModes"]]:
         send({"jsonrpc": "2.0", "id": ident, "error": {"code": -32602, "message": "unknown mode"}})

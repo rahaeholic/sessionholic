@@ -222,8 +222,11 @@ def http_post(url, headers, timeout=SEND_TIMEOUT):
 
 class PushService:
     def __init__(self, board, state_dir, classify=None, labels=None, sender=None, vapid=None,
-                 clock=time.time, monotonic=time.monotonic, log_prefix="세션 알림", enabled=True, woni=None):
+                 clock=time.time, monotonic=time.monotonic, log_prefix="세션 알림", enabled=True, woni=None,
+                 sessions=None):
         self.board, self.log_prefix, self.enabled = board, log_prefix, enabled
+        # The list every phase is read from: the board's own, plus what another writer (ACP chat) lists.
+        self.sessions = sessions or (lambda: self.board.snapshot())
         self.directory = Path(state_dir) / "push"
         self.classify = classify or (lambda host, row: "general")
         self.labels = labels or (lambda snapshot: snapshot)
@@ -341,7 +344,7 @@ class PushService:
 
     def current_phases(self, snapshot=None):
         phases = {}
-        snapshot = self.board.snapshot() if snapshot is None else snapshot
+        snapshot = self.sessions() if snapshot is None else snapshot
         registry = getattr(self.board, 'runtime_observations', None)
         for host in snapshot.get('hosts') or []:
             data = host.get('data') if isinstance(host.get('data'), dict) else {}
@@ -352,7 +355,9 @@ class PushService:
                     key = self.row_key(host, agent, row)
                     if not key:
                         continue
-                    annotation = registry.current({**row, 'host': host['name'], 'agent': agent}) if registry else None
+                    # A conversation ACP chat writes has ACP's phase: the native runtime observer reads it closed.
+                    acp = isinstance(row.get('acp'), dict) and row['acp'].get('state') != 'terminal'
+                    annotation = registry.current({**row, 'host': host['name'], 'agent': agent}) if registry and not acp else None
                     observation = (annotation or {}).get('runtimeObservation') or row.get('runtimeObservation')
                     phase = str(row.get('phase') or 'unknown') if row.get('runtimeKnown') is not False else 'unknown'
                     if isinstance(observation, dict):
@@ -531,7 +536,7 @@ class PushService:
                 self.board.request_refresh()
             except (ValueError, RuntimeError):
                 pass
-        snapshot = self.labels(self.board.snapshot())
+        snapshot = self.labels(self.sessions())
         with self.lock:
             events = self.observe(snapshot, persist=False)
             removed = self.prune_pending(self.current_phases(snapshot))
@@ -595,6 +600,11 @@ class PushService:
                     key = "|".join([host["name"], agent, row.get("home") or "", str(identifier)])
                     phase = phases.get('session:' + key, 'unknown')
                     previous = self.seen.get(key)
+                    # An ACP chat is listed under its own row until the native one appears (a Claude row's id
+                    # differs): the conversation, not the row, was already seen, so it asks once.
+                    alias = "acp|" + row["acp"]["key"] if isinstance(row.get("acp"), dict) and row["acp"].get("key") else None
+                    if previous is None and alias:
+                        previous = self.seen.get(alias)
                     previous = previous if isinstance(previous, dict) else None
                     if phase == "unknown":
                         # An unreadable runtime says nothing new: the last known phase stays.
@@ -609,6 +619,8 @@ class PushService:
                         record["workingSince"] = working_since
                     changed = changed or previous is None or previous.get("phase") != phase
                     self.seen[key] = record
+                    if alias:
+                        self.seen[alias] = record
                     updated = row.get("updatedAt")
                     updated = updated if isinstance(updated, (int, float)) and not isinstance(updated, bool) else None
                     kind = None
