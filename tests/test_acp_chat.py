@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import secrets
 import shutil
+import socket
 import sys
 import tempfile
 import threading
@@ -90,10 +91,16 @@ class AcpChatUnitTest(unittest.TestCase):
         binary.start()
         self.addCleanup(binary.stop)
         self.snapshot = {"hosts": [{"name": "local", "data": {"claude": [], "codex": []}}]}
-        self.board = SimpleNamespace(hosts=[LOCAL], snapshot=lambda: json.loads(json.dumps(self.snapshot)))
+        self.board = SimpleNamespace(hosts=[LOCAL], snapshot=lambda: json.loads(json.dumps(self.snapshot)),
+                                     source=self.board_source)
         self.workflow = SimpleNamespace(lock=threading.Lock(), plans={})
         self.chat = acp_chat.AcpChat(self.board, None, self.workflow, self.root / "s", home=self.home,
                                      adapters=self.adapters)
+
+    def board_source(self, ref):
+        if ref.get("id") == "agent-row":
+            return dict(ref, sessionId=SID)
+        raise ValueError("목록에서 작업을 다시 선택해 주세요.")
 
     def test_cwd_must_be_an_existing_absolute_folder_under_home(self):
         self.assertEqual(self.chat.check_cwd(str(self.home / "plain")), str(self.home / "plain"))
@@ -200,11 +207,60 @@ class AcpChatUnitTest(unittest.TestCase):
         self.assertIsNone(self.chat.refuse_native_write("/api/chat/state", {"source": source}))
         self.assertIsNone(self.chat.refuse_native_write("/api/chat/send", {"source": dict(source, host="other")}))
         self.assertIsNone(self.chat.refuse_native_write("/api/chat/send", {"source": dict(source, id="y")}))
+        by_row = {"source": {"host": "local", "agent": "claude", "id": "agent-row"}}
+        self.assertEqual(self.chat.refuse_native_write("/api/chat/send", by_row)["code"], "acp_owned",
+                         "a row whose id is its process's is matched by the board's own row")
         self.workflow.plans["p1"] = ({}, source, {})
         self.assertEqual(self.chat.refuse_native_write("/api/launch", {"planId": "p1"})["code"], "acp_owned")
         self.assertIsNone(self.chat.refuse_native_write("/api/launch", {"planId": "p2"}))
         self.chat.sessions = []
         self.assertIsNone(self.chat.refuse_native_write("/api/chat/send", {"source": source}))
+
+
+class AcpChatWatchTest(unittest.TestCase):
+    """After a crash or a reboot the socket file may be left behind with no daemon behind it."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="acpw-", dir="/tmp")).resolve()
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.directory = self.root / "s/acp-host"
+        self.directory.mkdir(parents=True)
+        stale = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        stale.bind(str(self.directory / "host.sock"))
+        stale.close()
+        self.changed = threading.Event()
+        board = SimpleNamespace(hosts=[LOCAL])
+        self.chat = acp_chat.AcpChat(board, None, None, self.root / "s", adapters=self.root / "bin")
+        self.addCleanup(self.chat.close)
+
+    def test_sessions_on_record_start_the_daemon_again(self):
+        (self.directory / "sessions").mkdir()
+        record = {"key": "claude-" + SID, "agent": "claude", "sessionId": SID, "cwd": str(self.root), "codexHome": None,
+                  "title": "합성", "state": "idle", "terminalId": None, "modes": None, "configOptions": [],
+                  "chosen": {"mode": None, "config": {}}, "createdAt": 1, "updatedAt": 1, "error": None}
+        (self.directory / "sessions" / ("claude-" + SID + ".json")).write_text(json.dumps(record))
+        self.chat.start_watch(self.changed.set)
+        self.assertTrue(self.changed.wait(15))
+        self.addCleanup(self.stop_daemon)
+        self.assertEqual([(s["key"], s["state"]) for s in self.chat.sessions], [("claude-" + SID, "stopped")])
+
+    def stop_daemon(self):
+        self.chat.close()
+        pid = self.chat.hello()["pid"]
+        self.chat.call("shutdown", 5)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.05)
+        os.kill(pid, 9)
+
+    def test_no_record_starts_no_daemon(self):
+        self.chat.start_watch(self.changed.set)
+        self.assertFalse(self.changed.wait(1.5))
+        self.assertIsNone(self.chat.hello())
 
 
 class AcpChatHTTPTest(unittest.TestCase):

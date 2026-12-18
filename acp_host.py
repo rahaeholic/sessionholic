@@ -537,7 +537,8 @@ class Host:
                 self.spawning -= 1
 
     def _apply_chosen(self, session, adapter):
-        """A new adapter starts at the defaults: the user's mode and options are set again."""
+        """A new adapter starts at the defaults: the user's mode and options are set again. A mode that cannot be
+        set fails the start: the adapter's default may allow more than the user chose."""
         chosen = session.meta.get("chosen") or {}
         sid = session.meta["sessionId"]
         for config_id, value in (chosen.get("config") or {}).items():
@@ -552,11 +553,10 @@ class Host:
         if chosen.get("mode"):
             try:
                 adapter.call("session/set_mode", {"sessionId": sid, "modeId": chosen["mode"]})
-                with self.lock:
-                    session.meta["modes"] = dict(session.meta.get("modes") or {}, currentModeId=chosen["mode"])
             except HostError as exc:
-                with self.lock:
-                    self._notice(session, "권한 모드를 다시 적용하지 못했습니다: %s" % exc, "error")
+                raise HostError("mode_failed", "권한 모드(%s)를 적용하지 못해 열지 않았습니다: %s" % (chosen["mode"], exc))
+            with self.lock:
+                session.meta["modes"] = dict(session.meta.get("modes") or {}, currentModeId=chosen["mode"])
 
     def _wait_started(self, session):
         deadline = time.monotonic() + 180
@@ -667,7 +667,17 @@ class Host:
                 self._attach(session, adapter)
                 self._meta(session)
             if mode:
-                self._apply_chosen(session, adapter)
+                try:
+                    self._apply_chosen(session, adapter)
+                except HostError:
+                    with self.lock:
+                        del self.sessions[meta["key"]]
+                        session.adapter = None
+                        self.list_rev += 1
+                        self.changed.notify_all()
+                    (self.sessions_dir / (meta["key"] + ".json")).unlink()
+                    adapter.stop()
+                    raise
             with self.lock:
                 if session.adapter is adapter:
                     self._meta(session, state="idle")

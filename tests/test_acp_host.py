@@ -177,6 +177,14 @@ class AcpHostTest(unittest.TestCase):
         state = self.wait(session["key"], lambda s: s["session"]["modes"]["currentModeId"] == "default")
         self.assertEqual(state["session"]["state"], "idle")
 
+    def test_a_mode_that_cannot_be_set_fails_the_create(self):
+        result = self.h.call("create", 60, agent="claude", cwd=str(self.h.work), requestId="create-mode1",
+                             spawn=self.h.spawn(), mode="nope")
+        self.assertEqual(result["code"], "mode_failed")
+        self.assertEqual(self.h.call("list")["sessions"], [])
+        self.assertEqual(self.h.call("hello")["live"], 0)
+        self.assertEqual(list((self.h.directory / "sessions").iterdir()), [])
+
     def test_prompt_streams_character_patches(self):
         key = self.create()["key"]
         stream = Stream(self.h, op="subscribe", key=key, since=self.get(key)["rev"])

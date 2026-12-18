@@ -167,6 +167,9 @@ def handle(message):
         for role, text in history(params["sessionId"]):
             chunk(params["sessionId"], text, "user_message_chunk" if role == "user" else "agent_message_chunk")
         result = {"modes": modes(), "configOptions": options()}
+    elif method == "session/set_mode" and params["modeId"] not in [m["id"] for m in modes()["availableModes"]]:
+        send({"jsonrpc": "2.0", "id": ident, "error": {"code": -32602, "message": "unknown mode"}})
+        return
     elif method == "session/set_mode":
         update(params["sessionId"], {"sessionUpdate": "current_mode_update", "currentModeId": params["modeId"]})
         result = {}

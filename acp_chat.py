@@ -26,7 +26,7 @@ REPLY_LIMIT = 64 * 1024 * 1024
 OWNED = "ACP 채팅이 쓰고 있는 세션입니다. ACP 채팅 창에서 이어 주세요."
 NATIVE_WRITES = ("/api/chat/send", "/api/chat/prompt", "/api/chat/command", "/api/plan", "/api/session/action")
 STATUS = {"invalid": 400, "not_found": 404, "busy": 409, "terminal": 409, "state": 409, "closed": 409,
-          "capacity": 409, "adapter_exit": 409, "adapter_error": 409, "adapter_missing": 503,
+          "capacity": 409, "mode_failed": 409, "adapter_exit": 409, "adapter_error": 409, "adapter_missing": 503,
           "adapter_failed": 503, "timeout": 504, "internal": 503}
 # ACP chats are opened by hand on the board: listed with 일반 sessions, not the agents' runs.
 HUMAN = {"initiator": "human", "initiatorEvidence": "acp-chat"}
@@ -203,21 +203,23 @@ class AcpChat:
         threading.Thread(target=self._watch, daemon=True, name="acp-chat-watch").start()
 
     def _watch(self):
-        """Follows the daemon's list. It starts the daemon only when sessions are on record (after a reboot),
-        never for a board that has none."""
+        """Follows the daemon's list. When no daemon answers it starts one only if sessions are on record (after a
+        reboot or a crash), never for a board that has none."""
         while not self.stopped.is_set():
-            if not self.socket_path.exists():
-                if not any((self.directory / "sessions").glob("*.json")):
-                    self.stopped.wait(5)
-                    continue
-                try:
-                    self.ensure_host()
-                except (AcpError, OSError, ValueError, EOFError):
-                    self.stopped.wait(30)
-                    continue
             connection = None
             try:
-                connection = self.connect({"op": "watch", "since": 0}, 60)
+                try:
+                    connection = self.connect({"op": "watch", "since": 0}, 60)
+                except (FileNotFoundError, ConnectionRefusedError):
+                    self.checked = False
+                    if not any((self.directory / "sessions").glob("*.json")):
+                        self.stopped.wait(5)
+                        continue
+                    try:
+                        self.ensure_host()
+                    except AcpError:
+                        self.stopped.wait(30)
+                    continue
                 lines = Lines(connection)
                 while not self.stopped.is_set():
                     line = lines.read(1.0)
@@ -288,7 +290,14 @@ class AcpChat:
         if not isinstance(source, dict) or source.get("host") != self.local_host():
             return False
         owned = self._owned()
-        return any((source.get("agent"), value) in owned for value in self._row_ids(source.get("agent"), source) if value)
+        ids = self._row_ids(source.get("agent"), source)
+        if source.get("agent") == "claude" and not source.get("sessionId"):
+            # A Claude row's id may be its process's, not the conversation's: the board's own row says which.
+            try:
+                ids.add(self.board.source(source).get("sessionId"))
+            except ValueError:
+                pass
+        return any((source.get("agent"), value) in owned for value in ids if value)
 
     def refuse_native_write(self, path, data):
         """One writer per conversation: the board's terminal chat routes refuse one ACP holds."""
