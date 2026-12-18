@@ -242,5 +242,14 @@
   "tests/agent_blocks/examples/media.json",
   "tests/agent_blocks/examples/progress.json",
   "tests/agent_blocks/examples/table_chart_metric.json",
-  "tests/agent_blocks/examples/tabs_media.json"
+  "tests/agent_blocks/examples/tabs_media.json",
+  "acp_blocks.py",
+  "acp_chat.py",
+  "acp_host.py",
+  "acp/package.json",
+  "scripts/install-acp-adapters.sh",
+  "tests/fake_acp_agent.py",
+  "tests/test_acp_blocks.py",
+  "tests/test_acp_chat.py",
+  "tests/test_acp_host.py"
 ]

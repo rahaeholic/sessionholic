@@ -1,0 +1,9 @@
+{
+  "name": "sessionholic-acp-adapters",
+  "private": true,
+  "description": "ACP 채팅이 쓰는 어댑터. scripts/install-acp-adapters.sh가 이 고정 버전으로 설치한다.",
+  "dependencies": {
+    "@agentclientprotocol/claude-agent-acp": "0.117.1",
+    "@agentclientprotocol/codex-acp": "2.14.1"
+  }
+}
