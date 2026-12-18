@@ -269,7 +269,11 @@ class AcpChat:
                 if row.get("entrypoint") == "sdk-cli":
                     row["entrypoint"] = "acp"
                 if session["state"] != "terminal":
-                    row["phase"] = session["phase"]
+                    # ACP is the writer: its state, not the native runtime observer's. An ACP Codex runs no
+                    # app-server of its own, so the observer reads such a conversation "closed".
+                    row["phase"], row["runtimeKnown"] = session["phase"], True
+                    for field in ("runtimeObservation", "lastKnown", "runtimeReason"):
+                        row.pop(field, None)
             if not native:
                 rows.append({"id": sid, "sessionId": sid, "agent": agent, "home": session.get("codexHome") or ".claude",
                              "kind": "acp", "cwd": session["cwd"], "title": session.get("title") or "ACP 채팅",

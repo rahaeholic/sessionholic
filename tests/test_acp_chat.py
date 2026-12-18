@@ -158,8 +158,9 @@ class AcpChatUnitTest(unittest.TestCase):
                      "updatedAt": 1, "createdAt": 1}, **fields)
 
     def test_decorate_marks_a_native_row_instead_of_listing_it_twice(self):
-        native = {"id": SID, "agent": "codex", "home": ".codex", "phase": "idle", "cwd": "/x"}
-        snapshot = {"hosts": [{"name": "local", "data": {"codex": [native], "claude": []}},
+        native = {"id": SID, "agent": "codex", "home": ".codex", "phase": "idle", "cwd": "/x", "runtimeKnown": True,
+                  "runtimeObservation": {"known": True, "phase": "closed"}, "lastKnown": None, "runtimeReason": None}
+        snapshot = {"hosts": [{"name": "local", "data": {"codex": [dict(native)], "claude": []}},
                               {"name": "other", "data": {"codex": [], "claude": []}}]}
         self.chat.sessions = [self.session(state="running", pending=1, phase="needs_input")]
         self.chat.decorate(snapshot)
@@ -167,6 +168,7 @@ class AcpChatUnitTest(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["acp"], {"key": "codex-" + SID, "state": "running", "terminalId": None, "pending": 1})
         self.assertEqual(rows[0]["phase"], "needs_input")
+        self.assertNotIn("runtimeObservation", rows[0], "the native observer's 'closed' does not override ACP")
         self.assertEqual(rows[0]["initiator"], "human")
         self.assertEqual(snapshot["hosts"][1]["data"]["codex"], [])
         # A conversation the terminal holds keeps the native row's phase.
@@ -174,6 +176,7 @@ class AcpChatUnitTest(unittest.TestCase):
         snapshot = {"hosts": [{"name": "local", "data": {"codex": [dict(native, phase="working")], "claude": []}}]}
         self.chat.decorate(snapshot)
         self.assertEqual(snapshot["hosts"][0]["data"]["codex"][0]["phase"], "working")
+        self.assertIn("runtimeObservation", snapshot["hosts"][0]["data"]["codex"][0])
 
     def test_decorate_adds_a_row_when_no_native_row_exists_and_skips_closed(self):
         snapshot = {"hosts": [{"name": "local", "data": None}]}
