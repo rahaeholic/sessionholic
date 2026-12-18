@@ -1,0 +1,107 @@
+/* ACP 채팅 창(web/acp-chat.js). 기존 대화 화면(.detail-head·.messages·.msg·.bubble)과 에이전트 창 입력칸(.agent-composer)을
+   그대로 쓰고, 여기에는 ACP에만 있는 줄(도구 진행·생각·계획·요청·넘겨받기)과 배치만 둔다. 색·글자는 style.css 토큰만 쓴다. */
+.acp-chat { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; background: var(--surface); }
+.acp-chat .acp-chat-head { grid-template-columns: 44px minmax(0, 1fr); }
+.acp-chat-title { -webkit-line-clamp: 2; margin-bottom: 6px; }
+.acp-chat-meta .acp-chat-cwd { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: var(--fs-cap); }
+
+/* 권한 모드·모델·에포트와 넘겨받기: 한 줄, 좁으면 접어 올린다. */
+.acp-chat-tools { display: flex; flex: none; flex-wrap: wrap; align-items: flex-end; gap: 8px; padding: 8px var(--detail-pad); border-bottom: 1px solid var(--sep); }
+.acp-chat-tools:not(:has(> :not([hidden]))) { display: none; }
+.acp-chat-field { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.acp-chat-field[hidden] { display: none; }
+.acp-chat-field-label { color: var(--label-2); font-size: var(--fs-cap); font-weight: 600; }
+.acp-chat-select { min-height: var(--tap); max-width: 220px; padding: 0 10px; border: 1px solid var(--sep-strong); border-radius: var(--radius-s); background: var(--surface); color: var(--label); font: inherit; font-size: var(--fs-sub); }
+.acp-chat-select:disabled { background: var(--fill-soft); color: var(--label-2); }
+.acp-chat-handoff { margin-left: auto; font-size: var(--fs-sub); }
+.acp-chat-handoff[hidden] { display: none; }
+
+.acp-chat-banner { flex: none; margin: 0; padding: 8px var(--detail-pad); background: var(--fill-soft); color: var(--label-2); font-size: var(--fs-sub); line-height: 1.4; }
+.acp-chat-banner[data-tone="error"] { background: var(--red-tint); color: var(--red); font-weight: 600; }
+.acp-chat-banner[hidden] { display: none; }
+
+.acp-chat-messages:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.acp-chat-empty { margin: auto 0; color: var(--label-2); font-size: var(--fs-sub); text-align: center; }
+.acp-chat-empty[hidden] { display: none; }
+
+/* 생각: 접힌 회색 구역 */
+.acp-chat-thought { max-width: min(92%, 680px); border-radius: var(--radius); background: var(--fill-soft); color: var(--label-2); font-size: var(--fs-sub); }
+.acp-chat-thought-summary { display: flex; align-items: center; min-height: 36px; padding: 0 12px; font-weight: 600; }
+.acp-chat-thought-summary::after { content: ""; width: 7px; height: 7px; margin: 0 2px 0 auto; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: translateY(-2px) rotate(45deg); opacity: 0.55; }
+.acp-chat-thought:not([open]) > .acp-chat-thought-summary::after { transform: rotate(-45deg); }
+.acp-chat-thought-summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--radius); }
+.acp-chat-thought-text { padding: 0 12px 10px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* 도구 호출: 점 · 제목 · 상태 글 한 줄 */
+.acp-chat-tool { max-width: min(92%, 680px); color: var(--label-2); font-size: var(--fs-sub); }
+.acp-chat-tool-line { display: flex; align-items: center; gap: 8px; min-height: 28px; }
+.acp-chat-tool-mark { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--label-3); }
+.acp-chat-tool[data-status="in_progress"] .acp-chat-tool-mark { background: var(--accent); animation: acp-chat-pulse 1.4s ease-in-out infinite; }
+.acp-chat-tool[data-status="completed"] .acp-chat-tool-mark { background: var(--green-dot); }
+.acp-chat-tool[data-status="failed"] .acp-chat-tool-mark { background: var(--red); }
+.acp-chat-tool-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--tool-text); font-family: var(--mono); font-size: var(--fs-cap); }
+.acp-chat-tool-state { flex: none; font-size: var(--fs-cap); }
+.acp-chat-tool[data-status="failed"] .acp-chat-tool-state { color: var(--red); font-weight: 600; }
+.acp-chat-tool[data-status="completed"] .acp-chat-tool-state { color: var(--green-text); }
+.acp-chat-tool-detail > summary { display: inline-flex; align-items: center; min-height: 32px; padding-left: 16px; color: var(--accent); font-size: var(--fs-cap); }
+.acp-chat-tool-text { max-height: 220px; margin: 0 0 0 16px; padding: 8px 10px; overflow: auto; border-radius: var(--radius-s); background: var(--fill-soft); font-family: var(--mono); font-size: var(--fs-cap); white-space: pre-wrap; overflow-wrap: anywhere; }
+@keyframes acp-chat-pulse { 50% { opacity: 0.35; } }
+
+/* 질문·승인 카드: 공통 블록을 대화 폭으로 */
+.acp-chat-request { display: flex; flex-direction: column; gap: 6px; width: min(100%, 640px); }
+.acp-chat-request-note { margin: 0; color: var(--label-2); font-size: var(--fs-cap); }
+.acp-chat-request-note[hidden] { display: none; }
+.acp-chat-request[data-status="open"] .agent-block { border-color: var(--accent); }
+@media (pointer: coarse) {
+  .acp-chat-request .ab-option, .acp-chat-request .ab-btn { min-height: 48px; }
+}
+
+/* 계획 */
+.acp-chat-plan { width: min(100%, 640px); padding: 10px 12px; border: 1px solid var(--sep); border-radius: var(--radius); font-size: var(--fs-sub); }
+.acp-chat-plan-title { margin: 0 0 4px; color: var(--label-2); font-size: var(--fs-cap); font-weight: 600; }
+.acp-chat-plan-steps { margin: 0; padding-left: 1.4em; line-height: 1.5; }
+.acp-chat-plan-step[data-status="completed"] { color: var(--label-2); text-decoration: line-through; }
+.acp-chat-plan-step[data-status="in_progress"] { color: var(--accent-strong); font-weight: 600; }
+
+.acp-chat-notice { align-self: center; max-width: 92%; margin: 0; color: var(--label-2); font-size: var(--fs-cap); text-align: center; }
+.acp-chat-notice[data-tone="error"] { color: var(--red); font-weight: 600; }
+
+/* 입력: 에이전트 창과 같은 한 둥근 칸 */
+.acp-chat-form { flex: none; display: flex; flex-direction: column; gap: 6px; padding: 8px max(var(--detail-pad), env(safe-area-inset-right)) max(10px, env(safe-area-inset-bottom)) max(var(--detail-pad), env(safe-area-inset-left)); border-top: 1px solid var(--sep); background: var(--surface); }
+.acp-chat-status { margin: 0; color: var(--orange); font-size: var(--fs-cap); line-height: 1.4; }
+.acp-chat-status:empty { display: none; }
+.acp-chat-stop[hidden] { display: none; }
+.agent-actions .acp-chat-stop { min-height: 40px; padding: 0 14px; border-radius: 999px; font-size: var(--fs-sub); color: var(--red); }
+
+/* 터미널로 넘긴 세션: 기존 대화 화면 머리 아래 한 줄 */
+.acp-chat-strip { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px var(--detail-pad); border-bottom: 1px solid var(--sep); background: var(--accent-tint); }
+/* 기존 터미널 보기는 머리·탭·터미널·입력 말고는 모두 숨긴다(style.css is-terminal-mode). 돌아오기 줄은 거기서도 남긴다. */
+.detail-pane.is-terminal-mode > #acp-chat-strip { display: flex !important; }
+.acp-chat-strip-text { flex: 1 1 220px; margin: 0; color: var(--label); font-size: var(--fs-sub); line-height: 1.4; }
+.acp-chat-strip button[hidden] { display: none; }
+.acp-chat-strip-status { flex-basis: 100%; margin: 0; color: var(--label-2); font-size: var(--fs-cap); }
+.acp-chat-strip-status:empty { display: none; }
+
+/* 새 세션 대화상자의 ACP 구역 */
+.acp-chat-new { display: flex; flex-direction: column; gap: 8px; margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--sep); }
+.acp-chat-new[hidden] { display: none; }
+.acp-chat-new-title { margin: 0; }
+.acp-chat-new-field { display: flex; flex-direction: column; gap: 4px; }
+.acp-chat-new-field[hidden] { display: none; }
+.acp-chat-new-label { margin: 0; color: var(--label-2); font-size: var(--fs-sub); font-weight: 600; }
+.acp-chat-new-input { min-height: var(--tap); width: 100%; min-width: 0; padding: 0 12px; border: 1px solid var(--sep-strong); border-radius: var(--radius-s); background: var(--surface); color: var(--label); font: inherit; font-size: max(16px, var(--fs-body)); }
+.acp-chat-new-input:focus { border-color: var(--accent); }
+.acp-chat-new-input:disabled { background: var(--fill-soft); color: var(--label-2); }
+.acp-chat-new-note[hidden] { display: none; }
+.acp-chat-start { align-self: stretch; }
+
+@media (max-width: 700px) {
+  .acp-chat-select { max-width: none; }
+  .acp-chat-tools { gap: 6px; }
+  .acp-chat-tools .acp-chat-field { flex: 1 1 0; }
+  .acp-chat-select { width: 100%; }
+  .acp-chat-handoff { flex: 1 1 100%; margin-left: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .acp-chat-tool[data-status="in_progress"] .acp-chat-tool-mark { animation: none; }
+}
