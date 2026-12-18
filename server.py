@@ -5184,6 +5184,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json(503, {"error": "Air15 받아쓰기 연결을 확인해 주세요."})
             if path.startswith("/api/acp-chat/"):
                 return self.server.acp_chat.post(self, path, data)
+            refusal = self.server.acp_chat.refuse_native_write(path, data)
+            if refusal is not None:
+                return self.send_json(409, refusal)
             if path == "/api/session-history/policy":
                 return self.send_json(200, self.server.session_history.policy(data))
             if path == "/api/session-history/preserve":

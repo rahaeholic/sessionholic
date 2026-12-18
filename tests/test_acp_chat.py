@@ -321,6 +321,10 @@ class AcpChatHTTPTest(unittest.TestCase):
         rows = snapshot["hosts"][0]["data"]["claude"]
         self.assertEqual([row["acp"]["key"] for row in rows], [key])
 
+        refused, body = self.request("POST", "/api/chat/send", {"source": {"host": "local", "agent": "claude",
+                                                                           "id": session["sessionId"]}, "text": "x"})
+        self.assertEqual((refused.status, body["code"]), (409, "acp_owned"))
+
         self.ok("POST", "/api/acp-chat/prompt", {"session": key, "text": "permit", "requestId": "prompt-h002"})
         state = self.wait(key, lambda s: s["session"]["pending"] == 1)
         request = next(i for i in state["items"] if i["type"] == "request")
