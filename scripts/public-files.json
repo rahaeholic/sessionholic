@@ -229,6 +229,11 @@
   "agent-ui-blocks.schema.json",
   "web/agent-blocks.js",
   "web/agent-blocks.css",
+  "web/acp-chat.js",
+  "web/acp-chat.css",
+  "tests/test_acp_chat_frontend.cjs",
+  "tests/acp_chat_preview_fixture.py",
+  "tests/acp_chat_browser.cjs",
   "tests/test_agent_blocks.cjs",
   "tests/agent_blocks/build-preview-data.cjs",
   "tests/agent_blocks/preview.html",
@@ -242,5 +247,14 @@
   "tests/agent_blocks/examples/media.json",
   "tests/agent_blocks/examples/progress.json",
   "tests/agent_blocks/examples/table_chart_metric.json",
-  "tests/agent_blocks/examples/tabs_media.json"
+  "tests/agent_blocks/examples/tabs_media.json",
+  "acp_blocks.py",
+  "acp_chat.py",
+  "acp_host.py",
+  "acp/package.json",
+  "scripts/install-acp-adapters.sh",
+  "tests/fake_acp_agent.py",
+  "tests/test_acp_blocks.py",
+  "tests/test_acp_chat.py",
+  "tests/test_acp_host.py"
 ]
