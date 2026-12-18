@@ -148,3 +148,18 @@ test("app.js·index.html·sw.js 연결점", () => {
   assert.match(sw, /"\/acp-chat\.js"/);
   assert.match(sw, /"\/acp-chat\.css"/);
 });
+
+test("넘겨받기·돌아오기로 카드 키가 바뀌면 같은 ACP 세션의 새 카드를 고른다(옛 카드의 낡은 상태로 창을 열지 않음)", async () => {
+  const { context, chat } = load();
+  const picked = [];
+  const listed = [{ key: "local|claude||~222:sid", acp: { key: "claude-sid", state: "terminal" } }];
+  context.allSessions = () => listed;
+  context.select = (key) => picked.push(key);
+  const held = { key: "local|claude||~111:sid", retained: true, acp: { key: "claude-sid", state: "idle" } };
+  assert.equal(chat.detail(held), true, "the held card is not drawn");
+  assert.equal(chat.detail(held), true, "a second draw before the switch selects once");
+  await Promise.resolve();
+  assert.deepEqual(picked, ["local|claude||~222:sid"]);
+  listed.push(held);
+  assert.equal(chat.detail({ ...held, acp: { ...held.acp, state: "terminal" } }), false, "a listed card is drawn as it is");
+});

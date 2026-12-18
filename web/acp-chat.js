@@ -47,8 +47,9 @@
   const AGENTS = { claude: "Claude Code", codex: "Codex" };
   // 새 세션의 권한 모드(설계 11절 실측). 서버 options가 modes를 주면 그것을 쓴다.
   const MODES = {
-    claude: [["default", "매번 묻기"], ["acceptEdits", "편집은 자동 허용"], ["plan", "계획만"], ["auto", "자동"], ["bypassPermissions", "모두 허용"]],
-    codex: [["read-only", "읽기 전용"], ["workspace-write", "작업 폴더 쓰기"], ["agent", "에이전트"], ["agent-full-access", "전체 권한"]],
+    // acp_chat.MODES의 label과 같은 이름(새 세션 대화상자와 채팅 창이 같은 말을 쓰게).
+    claude: [["default", "매번 확인"], ["acceptEdits", "편집은 자동 허용"], ["plan", "계획만"], ["auto", "자동 판단"], ["bypassPermissions", "모두 허용"]],
+    codex: [["read-only", "읽기 전용"], ["workspace-write", "작업 폴더 쓰기"], ["agent", "에이전트"], ["agent-full-access", "전체 접근"]],
   };
   const TOOL_STATUS = { pending: "대기", in_progress: "진행 중", completed: "완료", failed: "실패" };
   const PLAN_STATUS = { pending: "대기", in_progress: "진행 중", completed: "완료" };
@@ -370,7 +371,8 @@
   }
   function paintConfig(v, session, screen) {
     const modes = session.modes && Array.isArray(session.modes.availableModes) ? session.modes : null;
-    fill(v.selects.mode, modes ? modes.availableModes.map((mode) => [str(mode?.id), str(mode?.name) || str(mode?.id)]) : [], str(modes?.currentModeId), screen.config);
+    const named = new Map(MODES[session.agent || v.row?.agent] || []);
+    fill(v.selects.mode, modes ? modes.availableModes.map((mode) => [str(mode?.id), named.get(str(mode?.id)) || str(mode?.name) || str(mode?.id)]) : [], str(modes?.currentModeId), screen.config);
     const options = Array.isArray(session.configOptions) ? session.configOptions : [];
     const find = (test) => options.find((option) => option && typeof option.id === "string" && test(option));
     const model = find((option) => option.category === "model" || option.id === "model");
@@ -906,7 +908,7 @@
     if (accounts.some((row) => row.key === previous)) f.account.value = previous;
     f.account.disabled = f.busy || !accounts.length;
     // 권한 모드: 기본은 기기 설정 그대로(보내지 않음).
-    const served = Array.isArray(options?.modes?.[f.agent]) ? options.modes[f.agent].filter((mode) => typeof mode?.id === "string").map((mode) => [mode.id, str(mode.name) || mode.id]) : null;
+    const served = Array.isArray(options?.modes?.[f.agent]) ? options.modes[f.agent].filter((mode) => typeof mode?.id === "string").map((mode) => [mode.id, str(mode.label) || str(mode.name) || mode.id]) : null;
     const modes = [["", "기기 설정 그대로"], ...(served || MODES[f.agent].map(([id, name]) => [id, `${name} (${id})`]))];
     const modeSignature = JSON.stringify(modes);
     if (f.mode.signature !== modeSignature) {
@@ -980,8 +982,22 @@
   }
 
   // ── app.js 연결점 ──
+  // 넘겨받기·돌아오기로 세션을 쓰는 프로세스가 바뀌면 Claude 행의 카드 키(pid가 들어감)도 바뀐다. 고른 카드가
+  // 목록에서 빠지고 같은 ACP 세션의 새 행이 있으면 그 행을 고른다(옛 행의 낡은 상태로 창을 다시 열지 않게).
+  let following = "";
+  function follow(s) {
+    if (typeof allSessions !== "function" || typeof select !== "function") return false;
+    const sessions = allSessions();
+    if (sessions.some((x) => x.key === s.key)) return false;
+    const fresh = sessions.find((x) => acpKey(x) === acpKey(s));
+    if (!fresh || following === fresh.key) return !!fresh;
+    following = fresh.key;
+    Promise.resolve().then(() => { following = ""; select(fresh.key); });
+    return true;
+  }
   function detail(s) {
     if (!acpKey(s)) return false;
+    if (follow(s)) return true;
     if (!owns(s)) {
       if (view?.key === acpKey(s)) teardown(view);
       Promise.resolve().then(() => strip(s));
@@ -991,6 +1007,10 @@
     if (!pane) return false;
     if (!(view && !view.dead && view.key === acpKey(s) && view.authEpoch === app()?.authEpoch && view.root.parentNode === pane)) {
       if (view) teardown(view);
+      // 채팅으로 돌아올 때 실시간 알림이 먼저 오면 인라인 터미널이 아직 이 자리에 있다. 터미널 화면(#terminal-screen)을
+      // 제자리로 돌려놓은 뒤 그린다: 함께 지우면 이 탭의 터미널 보기가 모두 깨진다.
+      if (app()?.inlineTerminal && typeof leaveInlineTerminal === "function") leaveInlineTerminal({ loadChat: false });
+      if (pane.contains($("terminal-screen")) && typeof restoreTerminalHome === "function") restoreTerminalHome();
       view = mount(s, pane);
     } else { updateRow(view, s); if (!view.loaded) paintChrome(view); }
     sync(view);
