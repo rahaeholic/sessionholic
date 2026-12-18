@@ -137,6 +137,9 @@
   const acpKey = (s) => (s && s.acp && typeof s.acp.key === "string" && s.acp.key ? s.acp.key : "");
   // 이 창이 맡는 세션: ACP가 쓰고 있고 터미널로 넘기지 않은 것.
   const owns = (s) => !!acpKey(s) && stateOf(s) !== "terminal";
+  // 기존 대화 읽기(/api/chat/state·/api/events)를 하지 않을 세션: 이 창이 맡았거나, 원본 기록 행 없이
+  // ACP 데몬이 만든 행(kind "acp")이라 읽을 원본이 아직 없는 것. 원본 행에 acp 표시만 붙은 경우는 기존대로 읽는다.
+  const skipsChat = (s) => owns(s) || (!!acpKey(s) && s.kind === "acp");
 
   // ── 창 하나(지금 #detail에 그려진 ACP 세션) ──
   const drafts = new Map();  // ACP 세션별 입력 초안(같은 탭 메모리)
@@ -715,7 +718,10 @@
       if (!v.dead) leaveForTerminal(v);
       if (terminal?.id) {
         if (typeof rememberTerminal === "function") rememberTerminal(terminal);
-        if (typeof openTerminal === "function") await openTerminal(terminal);
+        // 기다리는 동안 다른 세션·목록으로 옮겼으면 그 화면을 가로채지 않는다: 터미널 목록과 알림만.
+        const here = typeof selectedSession === "function" ? acpKey(selectedSession()) === v.key : true;
+        if (here && typeof openTerminal === "function") await openTerminal(terminal);
+        else if (typeof toast === "function") toast("터미널로 넘겼어요. 터미널 목록에서 열 수 있어요.");
         if (typeof refreshTerminals === "function") refreshTerminals();
       } else if (typeof toast === "function") toast("터미널을 만들지 못했어요. '채팅으로 돌아오기'로 다시 채팅에서 이어 갈 수 있어요.");
     } catch (err) {
@@ -1000,7 +1006,7 @@
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", watch, { once: true }); else watch();
 
-  g.SessionholicAcpChat = { detail, owns, newSession, openCreated,
+  g.SessionholicAcpChat = { detail, owns, skipsChat, newSession, openCreated,
     // 시험용(순수 함수)
     _model: { emptyModel, loadModel, applyPatch, screenOf, choices, rowFromMeta } };
 })();

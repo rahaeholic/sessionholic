@@ -123,13 +123,23 @@ test("ACP 세션이 아니면 창을 맡지 않는다", () => {
   const { chat } = load();
   assert.equal(chat.owns({ agent: "claude", sessionId: "x" }), false);
   assert.equal(chat.detail({ agent: "claude", sessionId: "x" }), false);
+  assert.equal(chat.skipsChat({ agent: "claude", sessionId: "x", kind: "cli" }), false);
+});
+
+test("터미널로 넘긴 세션: 원본 행이면 기존 대화를 읽고, ACP가 만든 행이면 읽지 않는다", () => {
+  const { chat } = load();
+  const acp = { key: "claude-1", state: "terminal" };
+  assert.equal(chat.owns({ agent: "claude", kind: "acp", acp }), false);
+  assert.equal(chat.skipsChat({ agent: "claude", kind: "acp", acp }), true);
+  assert.equal(chat.skipsChat({ agent: "claude", kind: "cli", acp }), false);
+  assert.equal(chat.skipsChat({ agent: "claude", kind: "cli", acp: { key: "claude-1", state: "idle" } }), true);
 });
 
 test("app.js·index.html·sw.js 연결점", () => {
   const app = web("app.js");
   assert.match(app, /SessionholicAcpChat\?\.detail\?\.\(s\)/);
-  assert.match(app, /SessionholicAcpChat\?\.owns\?\.\(s\)\) return \{ status: "skipped" \}/);
-  assert.match(app, /!window\.SessionholicAcpChat\?\.owns\?\.\(s\) \? sourceOf\(s\)/);
+  assert.match(app, /SessionholicAcpChat\?\.skipsChat\?\.\(s\)\) return \{ status: "skipped" \}/);
+  assert.match(app, /!window\.SessionholicAcpChat\?\.skipsChat\?\.\(s\) \? sourceOf\(s\)/);
   assert.match(app, /SessionholicAcpChat\?\.newSession\?\.\(\$\("new-session-dialog"\)\)/);
   const html = web("index.html");
   assert.ok(html.indexOf("/acp-chat.css") > html.indexOf("/agent-blocks.css"));

@@ -26,6 +26,14 @@ async function page(browser, viewport, label) {
   const p = await context.newPage();
   p.setDefaultTimeout(10000);
   p.on("pageerror", (error) => problems.push(`[${label}] pageerror ${error.message}`));
+  // 기존 대화 읽기가 ACP 세션을 원본처럼 읽으려다 거절당하면(목록에서 다시 선택…) 실패로 본다.
+  p.on("response", (response) => {
+    const url = new URL(response.url());
+    // 픽스처의 ACP 아닌 원본 행(019aaaaa-…-0009)은 기록 파일이 없어 원래 거절된다: 그 행만 빼고 본다.
+    const asks = `${url.search} ${response.request().postData() || ""}`;
+    if (response.status() >= 400 && /^\/api\/(chat\/|events|history\/)/.test(url.pathname) && !asks.includes("019aaaaa-0000-7000-8000-000000000009"))
+      problems.push(`[${label}] ${response.status()} ${url.pathname}`);
+  });
   p.on("console", (message) => {
     if (message.type() === "error" && !/Failed to load resource|ERR_ABORTED|net::/.test(message.text())) problems.push(`[${label}] console ${message.text()}`);
   });
@@ -120,6 +128,8 @@ const card = (p, title) => p.locator(".card", { hasText: title }).first();
     await shot(d, "desktop-terminal");
     await d.click("#terminal-back").catch(() => {});
     await d.waitForSelector(".acp-chat-strip", { timeout: 15000 });
+    await d.waitForTimeout(3500);  // 기존 대화 재확인(3초 주기)이 한 번 돈 뒤에도 오류 문구가 없어야 한다
+    assert.equal(await d.locator("#detail >> text=목록에서 작업을 다시 선택").count(), 0, "터미널 상태 화면에 오류 문구 없음");
     await shot(d, "desktop-terminal-strip");
     d.once("dialog", (dialog) => dialog.accept());
     await d.click(".acp-chat-strip .primary");
@@ -168,6 +178,20 @@ const card = (p, title) => p.locator(".card", { hasText: title }).first();
     await m.fill("#acp-chat-input", "글을 쓰는 중");
     await shot(m, "phone-composer");
     await m.goBack().catch(() => {});
+    // 휴대폰 스트리밍·열린 승인 카드(데스크톱에서 만든 새 세션)
+    await card(m, "새 ACP 채팅").click();
+    await m.waitForFunction(() => document.querySelector(".acp-chat-meta .badge")?.innerText === "대기", null, { timeout: 15000 });
+    await m.fill("#acp-chat-input", "느리게 보여 줘");
+    await m.click(".acp-chat-send");
+    await m.waitForFunction(() => [...document.querySelectorAll(".acp-chat .msg.assistant")].some((n) => n.innerText.length > 30), null, { timeout: 15000 });
+    await shot(m, "phone-streaming");
+    await m.waitForFunction(() => document.querySelector(".acp-chat-meta .badge")?.innerText === "대기", null, { timeout: 30000 });
+    await m.fill("#acp-chat-input", "승인 받아 줘");
+    await m.click(".acp-chat-send");
+    await m.waitForSelector(".acp-chat-request[data-status=open] .ab-btn", { timeout: 15000 });
+    await shot(m, "phone-approval-open");
+    assert.ok(await m.evaluate(() => document.documentElement.scrollWidth) <= 360, "승인 카드 가로 넘침 없음");
+    await m.goBack().catch(() => {});
     await m.waitForSelector("#new-session:visible, #empty-pane-new:visible").catch(() => {});
     await m.click("#new-session").catch(() => m.click("#empty-pane-new"));
     await m.waitForSelector(".acp-chat-new");
@@ -184,6 +208,8 @@ const card = (p, title) => p.locator(".card", { hasText: title }).first();
     await m.goBack().catch(() => {});
     if (await card(m, "ACP 채팅 화면 점검").isVisible()) await card(m, "ACP 채팅 화면 점검").click();
     await m.waitForSelector(".acp-chat-strip", { timeout: 15000 });
+    await m.waitForTimeout(3500);
+    assert.equal(await m.locator("#detail >> text=목록에서 작업을 다시 선택").count(), 0, "휴대폰 터미널 상태 화면에 오류 문구 없음");
     await shot(m, "phone-terminal-strip");
     m.once("dialog", (dialog) => dialog.accept());
     await m.click(".acp-chat-strip .primary");

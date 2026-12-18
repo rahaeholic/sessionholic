@@ -9237,7 +9237,7 @@ function applyChatReceipt(entry, receipt, selected) {
 }
 const CHAT_RECHECK_RETRY_MS = 3000;
 async function loadChatState(s, manual = false, { join = false } = {}) {
-  if (window.SessionholicAcpChat?.owns?.(s)) return { status: "skipped" };
+  if (window.SessionholicAcpChat?.skipsChat?.(s)) return { status: "skipped" };
   const authEpoch = state.authEpoch;
   const identity = conversationIdentity(s);
   // Found once before the read and once after it (the selection may change meanwhile).
@@ -12152,7 +12152,7 @@ const QUESTIONS_MIN_GAP_MS = 15000;
 const QUESTION_PREVIEW_LABEL = "내 질문 · 저장 기록";
 // A bot's conversation holds many people's messages (Slack), not this user's questions.
 function questionsSupported(s) {
-  return !!s && sessionCategoryOf(s) !== "bot" && !(claudeWithoutId(s) && !s.sessionId);
+  return !!s && sessionCategoryOf(s) !== "bot" && !(claudeWithoutId(s) && !s.sessionId) && !window.SessionholicAcpChat?.skipsChat?.(s);
 }
 function questionsOf(entry, s) {
   const q = entry?.questions;
@@ -17017,7 +17017,7 @@ function syncEvents() {
     return;
   }
   const s = selectedSession();
-  const chat = s && chatVisible() && !claudeWithoutId(s) && !window.SessionholicAcpChat?.owns?.(s) ? sourceOf(s) : null;
+  const chat = s && chatVisible() && !claudeWithoutId(s) && !window.SessionholicAcpChat?.skipsChat?.(s) ? sourceOf(s) : null;
   const key = chat ? chatKey(chat) : "";
   const identity = chat ? conversationIdentity(s) : null;
   if (state.events?.key === key && state.events?.identity === identity) return;
