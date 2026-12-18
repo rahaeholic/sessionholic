@@ -28,6 +28,8 @@ NATIVE_WRITES = ("/api/chat/send", "/api/chat/prompt", "/api/chat/command", "/ap
 STATUS = {"invalid": 400, "not_found": 404, "busy": 409, "terminal": 409, "state": 409, "closed": 409,
           "capacity": 409, "adapter_exit": 409, "adapter_error": 409, "adapter_missing": 503,
           "adapter_failed": 503, "timeout": 504, "internal": 503}
+# ACP chats are opened by hand on the board: listed with 일반 sessions, not the agents' runs.
+HUMAN = {"initiator": "human", "initiatorEvidence": "acp-chat"}
 MODES = {
     "claude": [{"id": "default", "label": "매번 확인"}, {"id": "acceptEdits", "label": "편집은 자동 허용"},
                {"id": "plan", "label": "계획만"}, {"id": "auto", "label": "자동 판단"},
@@ -112,9 +114,9 @@ class AcpChat:
 
     def request(self, op, timeout=30, **fields):
         """One daemon op; starts the daemon when none answers. A refusal becomes AcpError."""
-        if not self.checked:
-            self.ensure_host()
         try:
+            if not self.checked:
+                self.ensure_host()
             try:
                 reply = self.call(op, timeout, **fields)
             except (FileNotFoundError, ConnectionRefusedError):
@@ -179,7 +181,10 @@ class AcpChat:
                                     "--adapters", self.adapters, "--detach"],
                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                    close_fds=True, start_new_session=True, cwd=str(self.directory))
-        process.wait(10)
+        try:
+            process.wait(10)
+        except subprocess.TimeoutExpired:
+            pass  # Whether a daemon answers is what counts (ensure_host asks).
 
     # ---------- list ----------
     def refresh(self):
@@ -207,7 +212,7 @@ class AcpChat:
                     continue
                 try:
                     self.ensure_host()
-                except AcpError:
+                except (AcpError, OSError, ValueError, EOFError):
                     self.stopped.wait(30)
                     continue
             connection = None
@@ -257,14 +262,17 @@ class AcpChat:
                     "pending": session.get("pending", 0)}
             native = [row for row in rows if isinstance(row, dict) and sid in self._row_ids(agent, row)]
             for row in native:
-                row["acp"] = dict(mark)
+                row.update(HUMAN, acp=dict(mark))
+                # The adapter runs Claude through its SDK; the user still opened this chat by hand.
+                if row.get("entrypoint") == "sdk-cli":
+                    row["entrypoint"] = "acp"
                 if session["state"] != "terminal":
                     row["phase"] = session["phase"]
             if not native:
                 rows.append({"id": sid, "sessionId": sid, "agent": agent, "home": session.get("codexHome") or ".claude",
                              "kind": "acp", "cwd": session["cwd"], "title": session.get("title") or "ACP 채팅",
                              "phase": session["phase"], "updatedAt": session.get("updatedAt"),
-                             "lastSeenAt": session.get("updatedAt"), "acp": mark})
+                             "lastSeenAt": session.get("updatedAt"), "acp": mark, **HUMAN})
         return snapshot
 
     def drop_owned(self, rows):

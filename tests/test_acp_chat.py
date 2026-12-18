@@ -160,6 +160,7 @@ class AcpChatUnitTest(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["acp"], {"key": "codex-" + SID, "state": "running", "terminalId": None, "pending": 1})
         self.assertEqual(rows[0]["phase"], "needs_input")
+        self.assertEqual(rows[0]["initiator"], "human")
         self.assertEqual(snapshot["hosts"][1]["data"]["codex"], [])
         # A conversation the terminal holds keeps the native row's phase.
         self.chat.sessions = [self.session(state="terminal", terminalId="a" * 32)]
@@ -176,11 +177,16 @@ class AcpChatUnitTest(unittest.TestCase):
         row = data["claude"][0]
         self.assertEqual((row["id"], row["sessionId"], row["kind"], row["home"], row["acp"]["key"]),
                          (SID, SID, "acp", ".claude", "claude-" + SID))
-        claude_native = {"id": "agent-row", "sessionId": SID, "agent": "claude", "kind": "interactive"}
+        import collector
+        self.assertEqual(collector.session_category(row), "general")
+        claude_native = {"id": "agent-row", "sessionId": SID, "agent": "claude", "kind": "interactive",
+                         "entrypoint": "sdk-cli"}
         snapshot = {"hosts": [{"name": "local", "data": {"claude": [claude_native], "codex": []}}]}
         self.chat.decorate(snapshot)
-        self.assertEqual(len(snapshot["hosts"][0]["data"]["claude"]), 1)
-        self.assertIn("acp", snapshot["hosts"][0]["data"]["claude"][0])
+        rows = snapshot["hosts"][0]["data"]["claude"]
+        self.assertEqual(len(rows), 1)
+        self.assertIn("acp", rows[0])
+        self.assertEqual(collector.session_category(rows[0]), "general", "listed with 일반 sessions")
 
     def test_recovery_rows_and_native_writes_of_an_owned_conversation(self):
         self.chat.sessions = [self.session("claude")]
