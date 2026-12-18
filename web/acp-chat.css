@@ -54,6 +54,8 @@
 .acp-chat-request[data-status="open"] .agent-block { border-color: var(--accent); }
 @media (pointer: coarse) {
   .acp-chat-request .ab-option, .acp-chat-request .ab-btn { min-height: 48px; }
+  /* iOS는 16px보다 작은 입력칸에 초점이 가면 화면을 확대한다 */
+  .acp-chat-select { font-size: 16px; }
 }
 
 /* 계획 */
