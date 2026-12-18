@@ -13,8 +13,9 @@
 .acp-chat-field-label { color: var(--label-2); font-size: var(--fs-cap); font-weight: 600; }
 .acp-chat-select { min-height: var(--tap); max-width: 220px; padding: 0 10px; border: 1px solid var(--sep-strong); border-radius: var(--radius-s); background: var(--surface); color: var(--label); font: inherit; font-size: var(--fs-sub); }
 .acp-chat-select:disabled { background: var(--fill-soft); color: var(--label-2); }
-.acp-chat-handoff { margin-left: auto; font-size: var(--fs-sub); }
-.acp-chat-handoff[hidden] { display: none; }
+.acp-chat-ends { display: flex; gap: 6px; margin-left: auto; }
+.acp-chat-handoff, .acp-chat-close { font-size: var(--fs-sub); }
+.acp-chat-ends[hidden], .acp-chat-handoff[hidden], .acp-chat-close[hidden] { display: none; }
 
 .acp-chat-banner { flex: none; margin: 0; padding: 8px var(--detail-pad); background: var(--fill-soft); color: var(--label-2); font-size: var(--fs-sub); line-height: 1.4; }
 .acp-chat-banner[data-tone="error"] { background: var(--red-tint); color: var(--red); font-weight: 600; }
@@ -102,7 +103,8 @@
   .acp-chat-tools { gap: 6px; }
   .acp-chat-tools .acp-chat-field { flex: 1 1 0; }
   .acp-chat-select { width: 100%; }
-  .acp-chat-handoff { flex: 1 1 100%; margin-left: 0; }
+  .acp-chat-ends { flex: 1 1 100%; margin-left: 0; }
+  .acp-chat-handoff, .acp-chat-close { flex: 1 1 0; }
 }
 @media (prefers-reduced-motion: reduce) {
   .acp-chat-tool[data-status="in_progress"] .acp-chat-tool-mark { animation: none; }

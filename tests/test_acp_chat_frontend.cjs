@@ -25,7 +25,7 @@ function load() {
 
 test("불러오면 ACP 쓰기 경로를 CSRF 재시도·긴 시간 제한·시작됨 안내에 등록한다", () => {
   const { context, listeners } = load();
-  for (const name of ["create", "prompt", "cancel", "action", "config", "handoff", "return", "open"])
+  for (const name of ["create", "prompt", "cancel", "action", "config", "handoff", "return", "open", "close"])
     assert.ok(context.CSRF_RETRY.has(`/api/acp-chat/${name}`), name);
   assert.equal(context.API_PATH_TIMEOUT_MS["/api/acp-chat/create"], 120000);
   assert.equal(context.API_PATH_TIMEOUT_MS["/api/acp-chat/handoff"], 120000);
@@ -95,6 +95,18 @@ test("상태 표: 보내기·중지·설정·넘겨받기와 열린 요청의 '�
   assert.equal(m.screenOf({ state: "idle", pending: 1 }).tone, "red");
   assert.notEqual(m.screenOf({ state: "terminal", pending: 1 }).label, "답 필요");
   assert.equal(m.screenOf({ state: "모름" }).send, false);
+});
+
+test("상태 표: 대기·작업 중·쉬는 중에만 '채팅 닫기', 닫는 중·닫힘에는 아무 조작도 없다", () => {
+  const { model: m } = load();
+  const closable = ["starting", "idle", "running", "stopped", "releasing", "closing", "terminal", "closed"]
+    .filter((state) => m.screenOf({ state }).close);
+  assert.equal(JSON.stringify(closable), JSON.stringify(["idle", "running", "stopped"]));
+  for (const state of ["closing", "closed"]) {
+    const screen = m.screenOf({ state });
+    assert.equal([screen.send, screen.stop, screen.config, screen.handoff, screen.close].some(Boolean), false, state);
+  }
+  assert.equal(m.screenOf({ state: "closing" }).label, "닫는 중");
 });
 
 test("configOptions 선택지는 평평한 목록과 묶음 모두 읽고 모양이 다르면 비운다", () => {

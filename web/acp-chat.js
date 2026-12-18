@@ -15,7 +15,7 @@
   const g = globalThis;
   const $ = (id) => document.getElementById(id);
   const BASE = "/api/acp-chat";
-  const POSTS = ["create", "prompt", "cancel", "action", "config", "handoff", "return", "open"].map((name) => `${BASE}/${name}`);
+  const POSTS = ["create", "prompt", "cancel", "action", "config", "handoff", "return", "open", "close"].map((name) => `${BASE}/${name}`);
   const MAX_TEXT_BYTES = 32 * 1024;
   const MAX_ITEMS = 500;  // 데몬은 최근 400개를 갖는다. 화면도 그보다 조금 넉넉히만 둔다.
   const KNOWN_MS = 30000;  // 넘겨받기·돌아오기 직후 목록이 따라올 때까지 이 창이 아는 상태를 믿는 시간
@@ -29,18 +29,19 @@
   }
   if (typeof API_STARTED_PATHS !== "undefined") for (const name of ["create", "handoff", "prompt"]) API_STARTED_PATHS.add(`${BASE}/${name}`);
 
-  // ── 세션 상태 → 화면(설계 4절 표). 이 표 하나가 배지·보내기·중지·설정·넘겨받기를 정한다. ──
+  // ── 세션 상태 → 화면(설계 4절 표). 이 표 하나가 배지·보내기·중지·설정·넘겨받기·닫기를 정한다. ──
   const STATES = {
-    starting:  { label: "시작 중", tone: "amber", note: "에이전트를 띄우고 있어요…", send: false, stop: false, config: false, handoff: false },
-    idle:      { label: "대기", tone: "gray", note: "", send: true, stop: false, config: true, handoff: true },
-    running:   { label: "작업 중", tone: "amber", note: "", send: false, stop: true, config: true, handoff: true },
-    stopped:   { label: "쉬는 중", tone: "gray", note: "쉬고 있어요. 보내면 이어 붙여서 계속해요.", send: true, stop: false, config: false, handoff: true },
-    releasing: { label: "터미널로 넘기는 중", tone: "amber", note: "터미널로 넘기고 있어요…", send: false, stop: false, config: false, handoff: false },
-    terminal:  { label: "터미널에서 이어 쓰는 중", tone: "gray", note: "", send: false, stop: false, config: false, handoff: false },
-    closed:    { label: "닫힘", tone: "gray", note: "닫힌 세션이에요.", send: false, stop: false, config: false, handoff: false },
+    starting:  { label: "시작 중", tone: "amber", note: "에이전트를 띄우고 있어요…", send: false, stop: false, config: false, handoff: false, close: false },
+    idle:      { label: "대기", tone: "gray", note: "", send: true, stop: false, config: true, handoff: true, close: true },
+    running:   { label: "작업 중", tone: "amber", note: "", send: false, stop: true, config: true, handoff: true, close: true },
+    stopped:   { label: "쉬는 중", tone: "gray", note: "쉬고 있어요. 보내면 이어 붙여서 계속해요.", send: true, stop: false, config: false, handoff: true, close: true },
+    releasing: { label: "터미널로 넘기는 중", tone: "amber", note: "터미널로 넘기고 있어요…", send: false, stop: false, config: false, handoff: false, close: false },
+    closing:   { label: "닫는 중", tone: "amber", note: "채팅을 닫고 있어요…", send: false, stop: false, config: false, handoff: false, close: false },
+    terminal:  { label: "터미널에서 이어 쓰는 중", tone: "gray", note: "", send: false, stop: false, config: false, handoff: false, close: false },
+    closed:    { label: "닫힘", tone: "gray", note: "닫은 채팅이에요. 이 창에서는 더 이어 쓸 수 없어요.", send: false, stop: false, config: false, handoff: false, close: false },
   };
   function screenOf(session) {
-    const row = STATES[session?.state] || { label: "확인 중", tone: "gray", note: "", send: false, stop: false, config: false, handoff: false };
+    const row = STATES[session?.state] || { label: "확인 중", tone: "gray", note: "", send: false, stop: false, config: false, handoff: false, close: false };
     // Codex 질문은 턴 밖에서도 열려 있을 수 있다(설계 11절): 열린 요청이 있으면 상태와 관계없이 답이 먼저다.
     return Number(session?.pending) > 0 && ["running", "idle", "starting"].includes(session?.state) ? { ...row, label: "답 필요", tone: "red" } : row;
   }
@@ -170,7 +171,10 @@
       v.tools.append(field.node);
     }
     v.handoff = btn("터미널로 넘겨받기", "secondary acp-chat-handoff", () => handoff(v));
-    v.tools.append(v.handoff);
+    v.close = btn("채팅 닫기", "secondary acp-chat-close", () => closeChat(v));
+    v.ends = el("div", "acp-chat-ends");
+    v.ends.append(v.handoff, v.close);
+    v.tools.append(v.ends);
     v.banner = el("p", "acp-chat-banner"); v.banner.hidden = true;
     v.list = el("div", "messages acp-chat-messages");
     v.list.tabIndex = 0;
@@ -361,6 +365,10 @@
     v.handoff.hidden = !screen.handoff;
     v.handoff.disabled = !!v.busy;
     v.handoff.textContent = v.busy === "handoff" ? "넘기는 중…" : "터미널로 넘겨받기";
+    v.close.hidden = !screen.close;
+    v.close.disabled = !!v.busy;
+    v.close.textContent = v.busy === "close" ? "닫는 중…" : "채팅 닫기";
+    v.ends.hidden = v.handoff.hidden && v.close.hidden;
     v.stop.hidden = !screen.stop;
     v.stop.disabled = v.busy === "cancel";
     const text = v.input.value.trim();
@@ -732,6 +740,36 @@
       if (refused(err)) v.handoffId = null;
       v.error = err?.message || "터미널로 넘기지 못했어요.";
     } finally { if (alive(v)) { v.busy = ""; paintChrome(v); } }
+  }
+  // 채팅을 끝낸다(closed). 진행 중인 답은 확인한 뒤 멈추고 닫는다. 닫은 뒤에는 목록으로 돌아간다: ACP만 있던
+  // 카드는 목록에서 빠지고, 원본 기록이 있는 대화는 기존 카드로 남는다.
+  async function closeChat(v) {
+    if (v.busy) return;
+    const running = v.model.session?.state === "running";
+    if (!g.confirm?.(running ? "진행 중인 답을 멈추고 이 채팅을 닫을까요? 닫은 채팅은 이 창에서 더 이어 쓸 수 없어요."
+      : "이 채팅을 닫을까요? 닫은 채팅은 이 창에서 더 이어 쓸 수 없어요.")) return;
+    v.busy = "close"; v.error = ""; paintChrome(v);
+    try {
+      const result = await post(`${BASE}/close`, { session: v.key });
+      if (v.authEpoch !== app()?.authEpoch) return;
+      remember(v.key, result?.session || { state: "closed" });
+      leaveClosed(v);
+      if (typeof toast === "function") toast("채팅을 닫았어요.");
+    } catch (err) {
+      if (alive(v) && !quiet(err)) v.error = err?.message || "채팅을 닫지 못했어요.";
+    } finally { if (alive(v)) { v.busy = ""; paintChrome(v); } }
+  }
+  function leaveClosed(v) {
+    const key = v.key;
+    teardown(v);
+    const st = app();
+    if (!st || acpKey(typeof selectedSession === "function" ? selectedSession() : null) !== key) return;
+    st.selected = null; st.selectedHeld = null; st.detailFor = null; st.detailRevision = null; st.detailRun = (st.detailRun || 0) + 1;
+    const pane = $("detail");
+    if (pane) { pane.replaceChildren(); pane.dataset.key = ""; }
+    if (typeof setDetailShown === "function") setDetailShown(false);
+    if (typeof navigateView === "function") navigateView("list", true);
+    if (typeof g.render === "function") g.render();
   }
   // 터미널이 세션 주인이 됐다: 이 창을 닫고 기존 대화·터미널 화면이 그 자리를 그리게 한다.
   function leaveForTerminal(v) {

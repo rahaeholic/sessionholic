@@ -10,7 +10,7 @@
 // - The same assets without a version: network first (pages served before
 //   versioned URLs, or by a server that does not fill them in).
 // - Anything else (API, login, terminal, other queries) is never touched.
-const CACHE = "sessionholic-shell-v17";
+const CACHE = "sessionholic-shell-v18";
 const ASSETS = new Set([
   "/app.js",
   "/woni.js",

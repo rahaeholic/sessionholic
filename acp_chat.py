@@ -275,11 +275,29 @@ class AcpChat:
                     for field in ("runtimeObservation", "lastKnown", "runtimeReason"):
                         row.pop(field, None)
             if not native:
-                rows.append({"id": sid, "sessionId": sid, "agent": agent, "home": session.get("codexHome") or ".claude",
-                             "kind": "acp", "cwd": session["cwd"], "title": session.get("title") or "ACP 채팅",
-                             "phase": session["phase"], "updatedAt": session.get("updatedAt"),
-                             "lastSeenAt": session.get("updatedAt"), "acp": mark, **HUMAN})
+                rows.append(dict(self._row(agent, sid, session), acp=mark))
         return snapshot
+
+    @staticmethod
+    def _row(agent, sid, session):
+        """The row listed for a conversation ACP holds that no native row lists (yet)."""
+        return {"id": sid, "sessionId": sid, "agent": agent, "home": session.get("codexHome") or ".claude",
+                "kind": "acp", "cwd": session["cwd"], "title": session.get("title") or "ACP 채팅",
+                "phase": session["phase"], "updatedAt": session.get("updatedAt"),
+                "lastSeenAt": session.get("updatedAt"), **HUMAN}
+
+    def listed(self, given):
+        """The row decorate() lists for this reference when ACP holds its conversation, else None: display
+        marks (읽음·연 시각) of a card the collector has not listed yet name it."""
+        if not isinstance(given, dict) or given.get("host") != self.local_host():
+            return None
+        agent, sid = given.get("agent"), given.get("id")
+        if not isinstance(agent, str) or not isinstance(sid, str):
+            return None
+        session = self._owned().get((agent, sid))
+        if session is None or (given.get("home") or ".claude") != (session.get("codexHome") or ".claude"):
+            return None
+        return dict(self._row(agent, sid, session), host=given["host"])
 
     def drop_owned(self, rows):
         """recoverySessions rows of a conversation ACP holds are left out (it is listed already)."""
@@ -480,7 +498,7 @@ class AcpChat:
     def post(self, handler, path, data):
         operation = {"create": self.create, "open": self.open, "prompt": self.prompt, "cancel": self.cancel,
                      "action": self.action, "config": self.config, "handoff": self.handoff,
-                     "return": self.return_to_chat}.get(path[len(PREFIX):])
+                     "return": self.return_to_chat, "close": self.close_chat}.get(path[len(PREFIX):])
         if operation is None:
             return handler.send_json(404, {"error": "없는 경로입니다."})
         try:
@@ -529,6 +547,14 @@ class AcpChat:
         reply = self.request("respond", key=key, requestKey=data["requestKey"], blockId=data["blockId"],
                              action=data["action"], values=values, requestId=request_id)
         return {k: reply[k] for k in ("item", "block", "session")}
+
+    def close_chat(self, data):
+        """Ends the chat for good: a running turn is cancelled and the adapter ends (closed). A terminal it was handed
+        to keeps the conversation as a native session."""
+        try:
+            return {"session": self.request("close", 60, key=self.key(data.get("session")))["session"]}
+        finally:
+            self.refresh()
 
     def config(self, data):
         key = self.key(data.get("session"))
