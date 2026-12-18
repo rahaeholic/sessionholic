@@ -163,6 +163,11 @@ def handle(message):
         sid = str(uuid.uuid4())
         history(sid, None)
         result = {"sessionId": sid, "modes": modes(), "configOptions": options()}
+    elif method == "session/load" and (STORE / (params["sessionId"] + ".writer")).exists():
+        # Another Codex client still holds the thread (codex-acp's thread_active_writer refusal).
+        send({"jsonrpc": "2.0", "id": ident, "error": {"code": -32600, "message": "in use",
+                                                         "data": {"reason": "thread_active_writer"}}})
+        return
     elif method == "session/load":
         for role, text in history(params["sessionId"]):
             chunk(params["sessionId"], text, "user_message_chunk" if role == "user" else "agent_message_chunk")

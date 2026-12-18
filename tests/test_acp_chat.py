@@ -423,6 +423,21 @@ class AcpChatHTTPTest(unittest.TestCase):
         config = next(o for o in back["session"]["configOptions"] if o["id"] == "model")
         self.assertEqual(config["currentValue"], "haiku")
 
+    def test_codex_terminal_runs_without_the_shared_server_and_a_held_thread_keeps_the_terminal(self):
+        session = self.ok("POST", "/api/acp-chat/create", {"agent": "codex", "codexHome": ".codex",
+                                                           "cwd": str(self.work), "requestId": "create-h005"})["session"]
+        key, sid = session["key"], session["sessionId"]
+        self.ok("POST", "/api/acp-chat/handoff", {"session": key, "requestId": "handoff-h004"})
+        self.assertEqual(self.terminals.rows[0]["argv"],
+                         ["/native/codex", "resume", sid, "--cd", str(self.work), "--no-daemon"])
+        held = self.work / ".fake-acp" / (sid + ".writer")
+        held.write_text("")
+        response, result = self.request("POST", "/api/acp-chat/return", {"session": key})
+        self.assertEqual((response.status, result["code"]), (409, "in_use"))
+        self.assertEqual(self.state(key)["session"]["state"], "terminal")
+        held.unlink()
+        self.assertEqual(self.ok("POST", "/api/acp-chat/return", {"session": key})["session"]["state"], "idle")
+
     def test_input_validation_at_the_http_boundary(self):
         session = self.create()
         key = session["key"]

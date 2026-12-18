@@ -26,7 +26,7 @@ REPLY_LIMIT = 64 * 1024 * 1024
 OWNED = "ACP 채팅이 쓰고 있는 세션입니다. ACP 채팅 창에서 이어 주세요."
 NATIVE_WRITES = ("/api/chat/send", "/api/chat/prompt", "/api/chat/command", "/api/plan", "/api/session/action")
 STATUS = {"invalid": 400, "not_found": 404, "busy": 409, "terminal": 409, "state": 409, "closed": 409,
-          "capacity": 409, "mode_failed": 409, "adapter_exit": 409, "adapter_error": 409, "adapter_missing": 503,
+          "capacity": 409, "mode_failed": 409, "adapter_exit": 409, "adapter_error": 409, "in_use": 409, "adapter_missing": 503,
           "adapter_failed": 503, "timeout": 504, "internal": 503}
 # ACP chats are opened by hand on the board: listed with 일반 sessions, not the agents' runs.
 HUMAN = {"initiator": "human", "initiatorEvidence": "acp-chat"}
@@ -558,7 +558,9 @@ class AcpChat:
             native = {"host": local, "agent": "claude", "id": sid, "home": None, "cwd": spawn["cwd"],
                       "kind": "interactive", "sessionId": sid}
         else:
-            argv = [binary, "resume", sid, "--cd", spawn["cwd"]]
+            # Without the shared background server: that server keeps the thread loaded (an active
+            # writer) for about a minute after the CLI quits, which refused "채팅으로 돌아오기" meanwhile.
+            argv = [binary, "resume", sid, "--cd", spawn["cwd"], "--no-daemon"]
             native = {"host": local, "agent": "codex", "id": sid, "home": meta["codexHome"], "cwd": spawn["cwd"]}
         metadata = {"title": meta.get("title") or "ACP 채팅", "host": local, "mode": "resume",
                     "createdAt": int(time.time()), "acpSession": key, "nativeSource": native}

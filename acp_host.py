@@ -152,6 +152,9 @@ class Adapter:
             raise HostError("adapter_exit", "ACP 어댑터가 종료되었습니다.")
         if "error" in message:
             error = message["error"] if isinstance(message["error"], dict) else {}
+            data = error.get("data") if isinstance(error.get("data"), dict) else {}
+            if data.get("reason") == "thread_active_writer":
+                raise HostError("in_use", "다른 Codex 화면(앱·CLI·확장)이 이 세션을 쓰고 있습니다. 그쪽을 닫고 잠시 뒤 다시 시도해 주세요.")
             raise HostError("adapter_error", "ACP 어댑터 오류: %s" % str(error.get("message") or "알 수 없는 오류")[:300],
                             rpcCode=error.get("code"))
         return message.get("result") if isinstance(message.get("result"), dict) else {}
