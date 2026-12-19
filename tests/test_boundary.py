@@ -261,67 +261,7 @@ class DecisionTableTest(BoundaryFixture):
             self.assertEqual(build(extra, ('claude', '.claude')), ('blocked', '원본 실행 환경을 확인하지 못했습니다.'))
 
 
-class TransferRecordTest(BoundaryFixture):
-    def execute(self, environment, profile_environment):
-        from transfer import Transfers
-        hosts = [{'name': 'target', 'label': 'Target', 'local': True},
-                 {'name': 'origin', 'label': 'Origin', 'local': False, 'ssh': 'origin', 'python': '/usr/bin/python3'}]
-        profile = {'id': 'codex:.codex-private', 'agent': 'codex', 'home': '.codex-private', 'available': True,
-                   'environment': profile_environment}
-        sent = []
-        flow = Transfers(hosts, str(self.state / environment))
-
-        def rpc(host, op, args=None, timeout=30):
-            flow.runtime_paths[host['name']] = '/safe/runtime.pyz'
-            replies = {'profiles': {'profiles': [profile]}, 'cleanup': {'ok': True}, 'inspect': {'fingerprint': 'f'},
-                       'interrupt': {'confirmed': True, 'safeToTransfer': True, 'phase': 'idle', 'revision': 'r'},
-                       'state': {'safeToTransfer': True, 'revision': 'r'},
-                       'export': {'sha256': 'b' * 64, 'summary': {'fingerprint': 'f', 'sourceEnvironment': environment}}}
-            if op == 'prepare':
-                sent.append(args['metadata'])
-                return {'cwd': '/new/work', 'warnings': []}
-            return replies[op]
-        flow.rpc = rpc
-        flow._copy = lambda *args: None
-        source = {'host': 'origin', 'agent': 'codex', 'home': '.codex', 'id': 'a' * 32, 'cwd': '/work', 'phase': 'idle'}
-        flow.execute(source, {'host': 'target', 'agent': 'codex', 'account': profile['id']}, hosts[1], hosts[0],
-                     profile, 'request-' + environment, lambda: [{'role': 'user', 'text': '이어가기'}])
-        return sent[0]
-
-    def test_new_records_also_carry_the_older_boolean_when_legacy_is_configured(self):
-        metadata = self.execute('private', 'private')
-        self.assertEqual((metadata['sourceEnvironment'], metadata['sourcePersonal']), ('private', True))
-        self.assertIs(self.execute('isolated', 'default')['sourcePersonal'], False)
-        self.write_config({key: value for key, value in CONFIG.items() if key != 'legacy'})
-        self.assertNotIn('sourcePersonal', self.execute('default', 'default'))
-
-
 class WorkflowBoundaryTest(BoundaryFixture):
-    HOST = {'name': 'local', 'label': 'Local', 'local': True}
-
-    def plan(self, source, account, agent):
-        row = {**source, 'phase': 'idle', 'title': '작업', 'updatedAt': 100}
-        board = server.Board([self.HOST], 60, lambda host, args, timeout: {
-            'codex': [row] if row['agent'] == 'codex' else [], 'claude': [row] if row['agent'] == 'claude' else [],
-            'errors': []})
-        board.poll(self.HOST)
-        terminals = type('Terminals', (), {'list': lambda self: []})()
-        flow = server.Workflow(board, terminals, str(self.state))
-        ref = {'host': 'local', 'agent': row['agent'], 'home': row.get('home'), 'id': row['id']}
-        with patch('server.shutil.which', return_value='/usr/bin/tmux'):
-            return flow.plan({'source': ref, 'target': {'host': 'local', 'agent': agent, 'account': account}})
-
-    def test_plan_checks_codex_targets_only_and_resolves_local_paths(self):
-        sources = self.sources()
-        blocked = self.plan(sources['private component'], 'codex:.codex-work', 'codex')
-        self.assertEqual((blocked['allowed'], blocked['reason']), (False, '원본과 대상의 실행 환경 경계가 다릅니다.'))
-        self.assertTrue(self.plan(sources['private component'], 'codex:.codex-private', 'codex')['allowed'])
-        self.assertTrue(self.plan(sources['private component'], 'claude:default', 'claude')['allowed'])
-        self.assertTrue(self.plan(sources['router home'], 'codex:.codex-work', 'codex')['allowed'])
-        self.write_record({'sourcePersonal': 'yes'})
-        with self.assertRaises(ValueError):
-            self.plan(sources['imported'], 'codex:.codex-work', 'codex')
-
     def test_another_hosts_path_is_estimated_from_names(self):
         config = settings.load(self.home)
         def quick(cwd, home='.codex'):

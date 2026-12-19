@@ -49,6 +49,8 @@ WINDOWS_COLLECTOR = HERE / "windows_collector.py"
 HARDWARE = HERE / "hardware.py"
 CLI_MAINTENANCE = HERE / "cli_maintenance.py"
 WINDOWS_READ_ONLY = "이 Windows 작업은 아직 지원하지 않습니다. 기존 세션의 대화·터미널·종료 기능을 사용해 주세요."
+# A session opens only with its own host, agent and account (attach, resume or reconnect).
+ELSEWHERE_UNSUPPORTED = "다른 기기·계정으로 이어가기는 더 이상 지원하지 않습니다."
 # A PC Codex terminal's permissions, as its screen states them (windows_runtime terminal_settle).
 PERMISSIONS_RESTRICTED = ("이 대화는 '승인 없이 · 제한된 샌드박스'라 커넥터 쓰기처럼 승인이 필요한 작업이 거절됩니다. "
                           "필요하면 Codex 화면의 /permissions에서 바꿔 주세요.")
@@ -3044,73 +3046,48 @@ class Workflow:
             raise ValueError("등록되지 않은 기기입니다.")
         current = "claude:default" if source["agent"] == "claude" else "codex:" + source["home"]
         same = source["host"] == target["host"] and source["agent"] == target["agent"] and current == target.get("account")
-        if source.get("recoverySource") and not same:
-            raise ValueError("먼저 원래 기기와 계정에서 같은 세션으로 돌아가 주세요.")
-        cross_host = source["host"] != target["host"]
+        if not same:
+            # Another host (transfer) or another agent/account (handoff) is no longer offered.
+            raise ValueError(ELSEWHERE_UNSUPPORTED)
         source_host = next(h for h in self.board.hosts if h["name"] == source["host"])
         windows = source_host.get("platform") == "windows"
-        if (windows or host.get("platform") == "windows") and not same:
-            raise ValueError(WINDOWS_READ_ONLY)
         # A kept (unlisted) session on its own Mac host reopens as itself; resume_preview refuses
         # one still running. An interactive Claude one is unlisted once its process ended (a
         # background one is attached as before).
         resume = payload.get("resume") is True or bool(
-            source.get("recoverySource") and same and source_host.get("platform") != "windows"
+            source.get("recoverySource") and source_host.get("platform") != "windows"
             and (source["agent"] == "codex" or source.get("kind") == "interactive"))
         # A Claude conversation whose process ended reopens on its own Mac host (launch resume_preview).
-        if resume and (not same or (source["agent"] != "codex" and windows)):
+        if resume and source["agent"] != "codex" and windows:
             raise ValueError("같은 기기·계정의 세션만 다시 열 수 있습니다.")
-        resume = resume or (same and source["agent"] == "codex" and source.get("phase") in ("closed", "notLoaded"))
+        resume = resume or (source["agent"] == "codex" and source.get("phase") in ("closed", "notLoaded"))
         allowed, reason, profile = True, None, None
-        warnings, transfer_preview = [], None
-        if cross_host:
-            try:
-                choices = self.profiles() if host["local"] else self.transfers.profiles(host, refresh=True)
-                profile = next((p for p in choices if p["id"] == target["account"] and p["agent"] == target["agent"]), None)
-                if not profile or not profile.get("available"):
-                    allowed, reason = False, (profile or {}).get("reason") or "대상 기기의 기존 계정을 확인해 주세요."
-            except (ValueError, RuntimeError, OSError) as exc:
-                allowed, reason = False, str(exc)
-            if not self.board.state[host["name"]]["ok"]:
-                allowed, reason = False, "대상 기기의 연결을 확인한 뒤 다시 시도해 주세요."
-        elif host["local"]:
+        warnings = []
+        if host["local"]:
             profile = next((p for p in self.profiles() if p["id"] == target.get("account") and p["agent"] == target["agent"]), None)
             if not profile or not profile.get("available"):
                 allowed, reason = False, (profile or {}).get("reason") or "이 계정의 저장된 로그인을 확인해 주세요."
-        elif same:
-            profile = {"id": current, "agent": source["agent"], "home": source.get("home", ".claude"), "label": source.get("account") or "현재 계정", "available": True}
-        elif not self.board.state[host["name"]]["ok"]:
-            allowed, reason = False, "원격 기기의 연결을 확인한 뒤 다시 시도해 주세요."
         else:
-            # Another agent or account on the same remote host: that host's helper prepares it.
-            try:
-                choices = self.transfers.profiles(host, refresh=True)
-                profile = next((p for p in choices if p["id"] == target["account"] and p["agent"] == target["agent"]), None)
-                if not profile or not profile.get("available"):
-                    allowed, reason = False, (profile or {}).get("reason") or "원격 기기의 대상 계정을 확인해 주세요."
-            except (ValueError, RuntimeError, OSError) as exc:
-                allowed, reason = False, str(exc) or "원격 기기의 실행 연결을 확인하지 못했습니다."
+            profile = {"id": current, "agent": source["agent"], "home": source.get("home", ".claude"), "label": source.get("account") or "현재 계정", "available": True}
         if not source["online"]:
             allowed, reason = False, "원본 기기의 연결을 확인한 뒤 다시 시도해 주세요."
-        if not same and not cross_host and source.get("phase") in ("working", "needs_input"):
-            allowed, reason = False, "진행 중인 실행이나 승인 요청을 원래 터미널에서 마무리한 뒤 전환해 주세요."
         windows_resumed = False
         route_key = hashlib.sha256(json.dumps([self.route_identity(source), target], sort_keys=True).encode()).hexdigest()
         existing = next((item for item in self.terminals.list()
                          if item.get("alive") and not item.get("closed")
                          and item.get("key", "").split(":")[0] == route_key
-                         and (not same or source["agent"] != "claude"
+                         and (source["agent"] != "claude"
                               or (item.get("linkConfidence") != "estimated"
                                   and self.same_native(item.get("nativeSource"), source)))), None)
-        if existing is None and same:
-            # The session already runs in another board terminal linked to it exactly (a handoff's
-            # or a resume's new run): that one opens again, never a second connection to it. A
-            # 새 세션 terminal linked only by its start time is the screen's choice to open.
+        if existing is None:
+            # The session already runs in another board terminal linked to it exactly (an earlier
+            # handoff's or a resume's new run): that one opens again, never a second connection
+            # to it. A 새 세션 terminal linked only by its start time is the screen's choice to open.
             existing = next((item for item in self.terminals.list()
                              if item.get("alive") and not item.get("closed") and item.get("linkConfidence") != "estimated"
                              and isinstance(item.get("nativeSource"), dict)
                              and self.same_native(item["nativeSource"], source)), None)
-        if (same and source["agent"] == "claude" and source.get("kind") != "background" and not windows and not existing
+        if (source["agent"] == "claude" and source.get("kind") != "background" and not windows and not existing
                 and not resume):
             allowed, reason = False, "이 Claude 세션은 기존 터미널에서 실행 중입니다. 백그라운드 세션만 직접 연결할 수 있어요."
         if allowed and resume:
@@ -3125,49 +3102,21 @@ class Workflow:
                     warnings.append("보드 연결이 끊긴 채 PC에 남아 있던 이 대화의 실행을 닫고 같은 대화를 다시 엽니다. 대화 기록은 그대로 유지됩니다.")
             except (ValueError, RuntimeError, OSError) as exc:
                 allowed, reason = False, str(exc)
-        config = settings.load()
-        if source_host["local"]:
-            from launch import source_environment as resolve_environment
-            source_environment = resolve_environment(source)
-        else:
-            # Another host's path is not resolved here: its names give a quick estimate.
-            source_environment = settings.quick_environment(source, config=config)
-        if not same and not cross_host and profile and settings.crosses_boundary(
-                target["agent"], source_environment, profile.get("environment", "default"), config):
-            allowed, reason = False, "원본과 대상의 실행 환경 경계가 다릅니다."
         if not shutil.which("tmux", path=collector_path()):
             allowed, reason = False, "이 기기에 tmux를 설치한 뒤 터미널을 열 수 있어요."
-        mode = "transfer" if cross_host else ("resume" if resume else "attach" if same else "handoff")
-        summary = ("코드·미커밋 변경·최근 대화를 대상 기기로 넘겨 이어갑니다." if cross_host else
-                   "같은 기기·계정에서 저장된 대화를 다시 엽니다. 메시지는 보내지 않습니다." if resume else
-                   "기존 작업의 터미널에 연결합니다." if same else "작업 맥락을 자동으로 넘겨 새 터미널을 준비합니다.")
+        mode = "resume" if resume else "attach"
+        summary = ("같은 기기·계정에서 저장된 대화를 다시 엽니다. 메시지는 보내지 않습니다." if resume else
+                   "기존 작업의 터미널에 연결합니다.")
         if windows_resumed:
             summary = "PC에 저장된 대화를 그 PC의 터미널에서 다시 엽니다. 메시지는 보내지 않습니다."
         if allowed and existing:
             mode, summary = "reconnect", "이미 열어 둔 터미널에 다시 연결합니다."
-            if not same:
-                warnings.append("이전 인계 뒤 원본에 추가된 대화는 다시 전달하지 않습니다. 새 요청은 연결한 터미널에서 입력해 주세요.")
-        elif cross_host and allowed:
-            try:
-                transfer_preview = self.transfers.preview(source, target, source_host, host)
-                source_environment = transfer_preview.get("workspace", {}).get("sourceEnvironment")
-                if not isinstance(source_environment, str) or settings.crosses_boundary(
-                        target["agent"], source_environment, profile.get("environment", "default"), config):
-                    allowed, reason = False, "원본과 대상의 실행 환경 경계가 다릅니다."
-                warnings.extend(transfer_preview.get("workspace", {}).get("warnings", []))
-                warnings.append("진행 중인 응답을 중단한 뒤 이전합니다. 승인 대기와 프로세스 자체는 새 기기로 이동하지 않습니다.")
-            except (ValueError, RuntimeError, OSError) as exc:
-                allowed, reason = False, str(exc)
-        elif not same:
-            warnings.append("최근 대화와 파일 변경 상태를 넘겨 새 실행을 준비합니다. 기존 프로세스·승인 상태는 이어지지 않습니다.")
         plan = {"id": secrets.token_hex(16), "mode": mode, "allowed": allowed,
                 "reason": reason, "summary": summary,
                 "warnings": warnings, "source": self.route_identity(source), "target": target,
                 "expiresAt": int(time.time()) + 180}
         if mode == "reconnect" and existing is not None and existing.get("id"):
             plan["reconnectId"] = existing["id"]
-        if transfer_preview is not None:
-            plan["transfer"] = transfer_preview
         with self.lock:
             self.plans = {k: v for k, v in self.plans.items() if v[0]["expiresAt"] > time.time()}
             if len(self.plans) >= 64:
@@ -3223,6 +3172,8 @@ class Workflow:
         if not saved or saved[0]["expiresAt"] <= time.time():
             raise ValueError("선택이 만료됐어요. 실행 설정을 다시 확인해 주세요.")
         plan, source, profile = saved
+        if plan["mode"] not in ("attach", "resume", "reconnect"):
+            raise ValueError(ELSEWHERE_UNSUPPORTED)
         if not plan["allowed"]:
             raise ValueError(plan["reason"])
         key_base = hashlib.sha256(json.dumps([plan["source"], plan["target"]], sort_keys=True).encode()).hexdigest()
@@ -3261,8 +3212,6 @@ class Workflow:
                 if (fresh.get("cwd") != source.get("cwd") or (source.get("agent") == "claude"
                         and source.get("sessionId") and fresh.get("sessionId") != source["sessionId"])):
                     raise ValueError("원래 작업 폴더나 대화가 변경되었습니다. 다시 확인해 주세요.")
-                if plan["mode"] == "handoff" and fresh.get("phase") in ("working", "needs_input"):
-                    raise ValueError("원래 작업이 실행 중이거나 승인을 기다리고 있어요. 마무리한 뒤 다시 전환해 주세요.")
                 source = fresh
                 self.ensure_direct_session(source)
                 if plan["mode"] == "resume":
@@ -3270,31 +3219,11 @@ class Workflow:
                     if not preview["allowed"]:
                         raise ValueError(preview.get("reason") or "이 세션은 다시 열 수 없습니다.")
                     source = {**source, "resume": True}
-                if plan["mode"] == "transfer":
-                    target_host = next(h for h in self.board.hosts if h["name"] == plan["target"]["host"])
-                    def read_for_transfer():
-                        result = self.board.read(source["host"], source["agent"], source.get("sessionId") or source["id"], source.get("home"), fresh=True)
-                        if result.get("error"):
-                            raise RuntimeError("중단 후 최근 대화를 읽지 못해 이전을 중단했습니다.")
-                        return result.get("messages") or []
-                    spec = self.transfers.execute(source, plan["target"], host, target_host, profile, request_id, read_for_transfer)
-                elif host["local"]:
+                if host["local"]:
                     from launch import build_launch
-                    messages = []
-                    if plan["mode"] == "handoff":
-                        result = self.board.read(source["host"], source["agent"], source.get("sessionId") or source["id"], source.get("home"), fresh=True)
-                        if result.get("error"):
-                            raise RuntimeError("원본 대화를 읽지 못해 인계를 중단했어요.")
-                        messages = result.get("messages") or []
-                    spec = build_launch(source, {**profile, "host": source["host"]}, messages, self.state_dir)
+                    spec = build_launch(source, {**profile, "host": source["host"]}, [], self.state_dir)
                     from managed_launch import bind
                     spec = bind(spec, profile, source["host"], receipt_path=self.state_dir / "native-launches" / (key_base + ".json"))
-                elif plan["mode"] == "handoff":
-                    result = self.board.read(source["host"], source["agent"], source.get("sessionId") or source["id"], source.get("home"), fresh=True)
-                    if result.get("error"):
-                        raise RuntimeError("원본 대화를 읽지 못해 인계를 중단했어요.")
-                    spec = self.remote_handoff(host, source, plan["target"], profile, request_id, key_base,
-                                               result.get("messages") or [])
                 else:
                     spec = self.remote_attach(host, source)
                 metadata = {"title": source.get("title") or "작업", "host": plan["target"]["host"], "agent": profile["agent"],
@@ -3308,8 +3237,6 @@ class Workflow:
                     metadata["nativeSource"] = native_source
                 if spec.get("holdName"):
                     metadata["holdName"] = spec["holdName"]
-                if spec.get("transferId"):
-                    metadata.update(transferId=spec["transferId"], destinationCwd=spec["destinationCwd"], sourceHost=source["host"])
                 if spec.get("windowsRestricted"):
                     metadata["permissionNotice"] = PERMISSIONS_RESTRICTED
                 try:
@@ -3317,13 +3244,11 @@ class Workflow:
                     if spec.get("nativeReceiptPath"):
                         from managed_launch import mark_attached
                         mark_attached(spec, terminal["id"])
-                    if spec.get("transferId"):
-                        self.transfers.mark_started(spec["transferId"], terminal["id"])
                 except (RuntimeError, ValueError, OSError) as exc:
                     # Preparation can start a native turn before the TUI connects.
                     # Retain an explicit recovery result instead of rerunning it.
                     recovery = {"targetStarted": None, "host": plan["target"]["host"],
-                                "destinationCwd": spec.get("destinationCwd") or spec["cwd"]}
+                                "destinationCwd": spec["cwd"]}
                     if native_source:
                         recovery["nativeSource"] = native_source
                     try:
@@ -3340,57 +3265,6 @@ class Workflow:
                 result = self._link_handoff_goals({"terminal": terminal, "mode": plan["mode"]})
                 self._finish(request_id, plan_id, result)
                 return result
-
-    def remote_handoff(self, host, source, target, profile, request_id, route_key, messages):
-        """Another agent or account on the same remote host, prepared and run by that host.
-
-        The host's helper decides the boundary again with its own rules, writes the handoff
-        document, binds the first input (`stage_handoff`) and reports the new native identity.
-        The terminal then runs its `handoff <token>` step, which execs the prepared launch once.
-        """
-        from transfer import PRE_BIND_STAGES, UNKNOWN_HANDOFF, WorkerError
-        from transfer_worker import handoff_token, SELECTOR
-        token = handoff_token(request_id)
-        # A durable request record: one board request never stages twice, even after a restart.
-        marker = self.state_dir / "handoffs" / (token + ".json")
-        if os.path.lexists(marker):
-            raise ValueError("이미 처리한 인계 요청입니다. 열린 터미널이나 원격 기기의 작업 목록을 확인해 주세요.")
-        record = {"token": token, "host": host["name"], "status": "staging", "startedAt": int(time.time())}
-        private_json(marker, record)
-        selector = {key: source.get(key) for key in SELECTOR}
-        try:
-            prepared = self.transfers.rpc(host, "stage_handoff", {
-                "source": selector, "target": target, "messages": messages,
-                "requestId": request_id, "routeKey": route_key}, timeout=120)
-            if (not isinstance(prepared, dict) or prepared.get("token") != token
-                    or not isinstance(prepared.get("cwd"), str) or not prepared["cwd"].startswith("/")):
-                raise RuntimeError("원격 인계 준비 응답이 올바르지 않습니다.")
-        except WorkerError as exc:
-            record.update(status="failed", error=str(exc)[:1000], updatedAt=int(time.time()))
-            private_json(marker, record)
-            # Refused before any native session was bound: nothing started there.
-            if exc.stage in PRE_BIND_STAGES or exc.stage == "prepared":
-                raise ValueError(str(exc)) from None
-            raise RuntimeError(UNKNOWN_HANDOFF) from None
-        except (OSError, RuntimeError, ValueError):
-            record.update(status="unknown", updatedAt=int(time.time()))
-            private_json(marker, record)
-            raise RuntimeError(UNKNOWN_HANDOFF) from None
-        native = prepared.get("nativeSource")
-        keys = ("host", "agent", "id", "home", "cwd", "kind", "sessionId")
-        if (not isinstance(native, dict) or native.get("host") != host["name"]
-                or native.get("agent") != profile["agent"]):
-            native = None
-        else:
-            native = {key: native[key] for key in keys if key in native}
-        record.update(status="prepared", updatedAt=int(time.time()))
-        private_json(marker, record)
-        import collector
-        argv, hold = self.transfers.terminal(host, ["-I", self.transfers.runtime_paths[host["name"]], "handoff", token])
-        return {"argv": argv, "holdName": hold,
-                "cwd": str(Path.home()), "env": collector.tool_env(), "destinationCwd": prepared["cwd"],
-                "nativeSource": native,
-                "connectionMode": "attach" if prepared.get("connectionMode") == "attach" else None}
 
     def windows_takeover(self, source):
         """A PC run can be considered for replacement only if it has no live board terminal."""

@@ -589,7 +589,7 @@ class WindowsRoutingTest(unittest.TestCase):
         self.assertEqual(rpc.call_count, 2)
 
     def test_cross_host_or_account_plan_remains_unsupported(self):
-        with self.assertRaisesRegex(ValueError, REASON):
+        with self.assertRaisesRegex(ValueError, server.ELSEWHERE_UNSUPPORTED):
             self.flow.plan({'source': REF, 'target': {'host': HOST['name'], 'agent': 'codex', 'account': 'codex:.codex-other'}})
 
     def test_windows_runtime_uses_stdin_and_does_not_install_posix_worker(self):

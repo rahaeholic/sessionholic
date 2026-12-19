@@ -891,7 +891,6 @@ summary::-webkit-details-marker {
 }
 .filter-details > summary::after,
 .running-terminals > summary::after,
-.resume-fallback > summary::after,
 .login-help > summary::after,
 .hardware-agents > summary::after,
 .msg.tool summary::after {
@@ -2201,8 +2200,6 @@ button.host:focus-visible {
 .detail-pane.is-reading .detail-meta,
 .detail-pane.is-reading .conversation-bar,
 .detail-pane.is-reading .stale-notice,
-.detail-pane.is-reading .continue-disclosure,
-.detail-pane.is-reading .continue-panel,
 .detail-pane.is-reading .chat-toolbar,
 .detail-pane.is-reading .chat-heading,
 .detail-pane.is-reading .chat-hint {
@@ -2625,94 +2622,6 @@ li[data-task] {
   font-size: 0.875rem;
 }
 
-/* Continue toolbar */
-.continue-panel {
-  flex: none;
-  padding: 14px var(--detail-pad) max(14px, env(safe-area-inset-bottom));
-  border-top: 1px solid var(--sep);
-  background: var(--surface);
-}
-.continue-heading {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 10px;
-  margin-bottom: 10px;
-}
-.continue-heading h2 {
-  font-size: var(--fs-body);
-  font-weight: 600;
-}
-.continue-heading span {
-  color: var(--label-2);
-  font-size: var(--fs-cap);
-}
-.route-form {
-  display: grid;
-  grid-template-columns: 1fr 1fr 1.2fr;
-  gap: 8px;
-}
-.route-field {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-.route-field span {
-  padding-left: 2px;
-  color: var(--label-2);
-  font-size: var(--fs-cap);
-}
-.route-field select {
-  height: var(--tap);
-  background-color: var(--fill-soft);
-  box-shadow: none;
-}
-.continue-actions {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 16px;
-  margin-top: 12px;
-}
-.continue-note {
-  min-width: 0;
-  color: var(--label-2);
-  font-size: var(--fs-sub);
-  line-height: 1.4;
-}
-.continue-actions .primary {
-  flex: none;
-}
-.resume-fallback {
-  margin-top: 6px;
-  color: var(--label-2);
-  font-size: var(--fs-sub);
-}
-.resume-fallback > summary {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 36px;
-}
-.resume-fallback > summary::after {
-  margin-left: 2px;
-}
-.resume-fallback div {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-top: 2px;
-  padding: 8px 8px 8px 12px;
-  border-radius: 10px;
-  background: var(--fill-soft);
-}
-.resume-fallback code {
-  flex: 1;
-  min-width: 0;
-  color: var(--label);
-  font-size: var(--fs-cap);
-}
 .copy {
   flex: none;
   min-height: 36px;
@@ -3607,7 +3516,6 @@ li[data-task] {
     min-height: 40px;
   }
   .conversation-bar button,
-  .resume-fallback > summary,
   .filter-details > summary,
   .copy {
     min-height: var(--tap);
@@ -3762,37 +3670,6 @@ li[data-task] {
     max-width: 88%;
   }
 
-  .continue-panel {
-    padding-top: 12px;
-    padding-bottom: max(12px, env(safe-area-inset-bottom));
-  }
-  .continue-heading {
-    margin-bottom: 8px;
-  }
-  .continue-heading span {
-    display: none;
-  }
-  .route-form {
-    gap: 6px;
-  }
-  .route-field select {
-    padding: 0 26px 0 10px;
-    background-position: right 9px center;
-    font-size: 0.9375rem;
-  }
-  .continue-actions {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 8px;
-    margin-top: 10px;
-  }
-  .continue-actions .primary {
-    min-height: 50px;
-    font-size: var(--fs-head);
-  }
-  .continue-note {
-    font-size: 0.8125rem;
-  }
 
   /* The shared mobile width outranks later desktop dialog variants (e.g.
      end-session-dialog), which otherwise leave a one-sided 32px gap. */
@@ -3902,57 +3779,6 @@ li[data-task] {
     padding-top: 0;
   }
   .conversation-bar button {
-    min-height: var(--tap-short);
-  }
-  .continue-panel {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: end;
-    gap: 4px 10px;
-    padding-top: 8px;
-    padding-bottom: max(8px, env(safe-area-inset-bottom));
-  }
-  .continue-heading {
-    display: none;
-  }
-  .route-form {
-    grid-column: 1;
-    grid-row: 1;
-  }
-  .route-field span {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip: rect(0, 0, 0, 0);
-    white-space: nowrap;
-  }
-  .route-field select {
-    height: max(40px, var(--tap-short));
-  }
-  .continue-actions {
-    display: contents;
-  }
-  .continue-actions .primary {
-    grid-column: 2;
-    grid-row: 1;
-    min-height: max(40px, var(--tap-short));
-    font-size: var(--fs-body);
-  }
-  .continue-note {
-    grid-column: 1 / -1;
-    grid-row: 2;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: var(--fs-cap);
-  }
-  .resume-fallback {
-    grid-column: 1 / -1;
-    grid-row: 3;
-    margin-top: 0;
-  }
-  .resume-fallback > summary {
     min-height: var(--tap-short);
   }
   .plan-dialog {
@@ -4081,7 +3907,7 @@ li[data-task] {
 }
 
 /* Conversation composer */
-/* Stays in the detail column's flow between messages and continue-panel;
+/* Stays in the detail column's flow below the messages;
    never overlays the transcript. */
 .chat-composer {
   flex: none;
@@ -4433,14 +4259,6 @@ li[data-task] {
 .chat-heading { display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px; min-width:0; }
 .chat-heading > strong { font-size:var(--fs-body); line-height:1.4; }
 .chat-hint { margin:0; color:var(--label-2); font-size:var(--fs-cap); line-height:1.45; overflow-wrap:anywhere; }
-.continue-disclosure { flex:none; min-width:0; border-top:1px solid var(--sep); background:var(--surface); }
-.continue-disclosure > summary { min-height:44px; display:flex; align-items:center; gap:8px; padding:10px var(--detail-pad); cursor:pointer; list-style:none; color:var(--accent); font-size:var(--fs-sub); }
-.continue-disclosure > summary::-webkit-details-marker { display:none; }
-.continue-disclosure > summary::after { content:""; flex:none; width:7px; height:7px; margin:0 4px 0 auto; border-right:2px solid currentColor; border-bottom:2px solid currentColor; opacity:0.6; transform:translateY(-2px) rotate(45deg); transition:transform 0.2s; }
-.continue-disclosure[open] > summary::after { transform:translateY(2px) rotate(-135deg); }
-.continue-disclosure > summary:focus-visible { outline:3px solid var(--focus-ring); outline-offset:-3px; }
-.continue-disclosure .continue-panel { border-top:0; }
-
 /* Compact composer revision */
 /* A full-width editor followed by primary actions and a quiet tools row.
    Focus/typing mode folds only the tools; the editor and primary actions stay.
@@ -4457,6 +4275,11 @@ li[data-task] {
   gap: 6px;
   padding-top: 10px;
   padding-bottom: 8px;
+}
+/* The composer is the conversation's last row: it keeps clear of the home indicator
+   (while typing, the keyboard covers it). */
+.detail-pane:not(.is-typing) > .chat-composer {
+  padding-bottom: max(8px, env(safe-area-inset-bottom));
 }
 /* Account for the keyboard once, at the bottom of the active pane. */
 :root[data-ipad] :is(#detail, #terminal-screen, .workspace-pane).ipad-input-pane {
@@ -4721,11 +4544,6 @@ li[data-task] {
   padding: 0 2px;
 }
 
-/* Collapsed continue row respects the home indicator. */
-.continue-disclosure:not([open]) > summary {
-  padding-bottom: max(10px, env(safe-area-inset-bottom));
-}
-
 @media (hover: hover) and (pointer: fine) {
   .chat-toolbar > button:hover:not(:disabled),
   .chat-tools > summary:hover,
@@ -4811,14 +4629,6 @@ li[data-task] {
   max-height: min(34vh, 154px);
   overflow-y: auto;
 }
-.account-context {
-  margin: 0;
-  color: var(--label-2);
-  font-size: var(--fs-cap);
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-}
-
 /* Resilient conversation controls */
 /* Per-message copy: a quiet caption-sized action under the bubble. The
    bubble text stays the subject; the button is user-select:none (base
@@ -6074,8 +5884,6 @@ body.edge-settling :is(.app, .app > *, .list-pane, .detail-pane, .terminal-scree
 .detail-pane.is-typing .conversation-bar,
 .detail-pane.is-typing .stale-notice,
 .detail-pane.is-typing .conversation-sync-notice,
-.detail-pane.is-typing .continue-disclosure,
-.detail-pane.is-typing .continue-panel,
 .detail-pane.is-typing .chat-toolbar,
 .detail-pane.is-typing .chat-heading,
 .detail-pane.is-typing .chat-hint {
@@ -8252,7 +8060,7 @@ input.switch:focus-visible {
 .launcher-chat-messages { min-height: 0; padding-top: 14px; }
 /* Native choices and their uncertain delivery receipts stay in the chat view.
    The visible terminal already owns that menu and its keyboard controls. */
-.detail-pane.is-terminal-mode > :not(.detail-head):not(.detail-mode-tabs):not(.detail-terminal-host):not(.chat-composer):not(.continue-disclosure) { display: none !important; }
+.detail-pane.is-terminal-mode > :not(.detail-head):not(.detail-mode-tabs):not(.detail-terminal-host):not(.chat-composer) { display: none !important; }
 .session-terminal-empty { height: 100%; min-height: 140px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: 24px; text-align: center; color: var(--label-2); background: var(--t-bg); }
 .session-terminal-empty p { max-width: 420px; line-height: 1.6; margin: 0; color: var(--t-label-2); }
 body.terminal-inline #terminal-screen.has-session-composer .draft-panel { display: none; }
