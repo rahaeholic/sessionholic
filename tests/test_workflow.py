@@ -88,35 +88,36 @@ class WorkflowTest(unittest.TestCase):
         self.temp.cleanup()
     def plan(self, profile=PROFILE):
         return self.flow.plan({'source': REF, 'target': {'host': 'local', 'agent': 'codex', 'account': profile['id']}})
-    def test_resume_and_handoff_are_distinct(self):
+    def test_another_account_or_host_is_refused(self):
         self.assertEqual(self.plan()['mode'], 'attach')
-        plan = self.plan(OTHER)
-        self.assertTrue(plan['allowed'])
-        self.assertEqual(plan['mode'], 'handoff')
+        for target in ({'host': 'local', 'agent': 'codex', 'account': OTHER['id']},
+                       {'host': 'local', 'agent': 'claude', 'account': 'claude:default'}):
+            with self.subTest(target=target), self.assertRaisesRegex(ValueError, '더 이상 지원하지 않습니다'):
+                self.flow.plan({'source': REF, 'target': target})
+        self.assertFalse(self.terms.calls)
+    def test_a_saved_handoff_or_transfer_plan_is_never_launched(self):
+        # A plan kept from before (or forged into the store) with another route mode is refused.
+        for mode in ('handoff', 'transfer'):
+            plan = self.plan()
+            saved, source, profile = self.flow.plans[plan['id']]
+            self.flow.plans[plan['id']] = ({**saved, 'mode': mode}, source, profile)
+            with self.subTest(mode=mode), patch('launch.build_launch') as build:
+                with self.assertRaisesRegex(ValueError, '더 이상 지원하지 않습니다'):
+                    self.flow.launch(plan['id'], 'request-' + mode + '-01')
+                build.assert_not_called()
+        self.assertFalse(self.terms.calls)
     def test_browsers_cannot_invent_source_or_account(self):
         with self.assertRaises(ValueError):
             self.flow.plan({'source': {**REF, 'id': 'not-in-snapshot'}, 'target': {}})
-        plan = self.plan({**PROFILE, 'id': 'codex:../../tmp'})
-        self.assertFalse(plan['allowed'])
-    def test_working_can_attach_but_cannot_transfer(self):
+        with self.assertRaises(ValueError):
+            self.plan({**PROFILE, 'id': 'codex:../../tmp'})
+    def test_working_can_attach(self):
         self.rows[0]['phase'] = 'working'
         self.board.poll(HOST)
         self.assertTrue(self.plan()['allowed'])
-        self.assertFalse(self.plan(OTHER)['allowed'])
     def test_offline_source_cannot_launch(self):
         self.board.state['local']['ok'] = False
         self.assertFalse(self.plan()['allowed'])
-    def test_environment_and_default_environment_configs_do_not_cross(self):
-        self.rows[0]['cwd'] = '/Users/u/Isolated/repo'
-        self.board.poll(HOST)
-        with patch('launch.source_environment', return_value='isolated'):
-            self.assertFalse(self.plan(OTHER)['allowed'])
-    def test_state_change_after_plan_prevents_transfer(self):
-        plan = self.plan(OTHER)
-        self.rows[0]['phase'] = 'working'
-        with self.assertRaises(ValueError):
-            self.flow.launch(plan['id'], 'request-0001')
-        self.assertFalse(self.terms.calls)
     def test_launch_is_idempotent(self):
         plan = self.plan()
         with patch('launch.build_launch', return_value={'argv': ['/bin/cat'], 'cwd': '/tmp', 'env': {}}):
@@ -129,30 +130,17 @@ class WorkflowTest(unittest.TestCase):
         plan['expiresAt'] = 0
         with self.assertRaises(ValueError):
             self.flow.launch(plan['id'], 'request-0001')
-    def test_full_capacity_blocks_local_handoff_before_native_preparation(self):
-        plan = self.plan(OTHER)
+    def test_full_capacity_blocks_local_attach_before_native_preparation(self):
+        plan = self.plan()
         self.terms.max_terminals = 1
         self.terms.records = [{'id': 'a'*32, 'key': 'other-route', 'alive': True}]
         with patch('launch.build_launch') as build, patch('managed_launch.bind') as bind:
             with self.assertRaisesRegex(RuntimeError, '가득'):
-                self.flow.launch(plan['id'], 'full-handoff-0001')
+                self.flow.launch(plan['id'], 'full-attach-0001')
             build.assert_not_called()
             bind.assert_not_called()
         self.assertEqual(self.terms.calls, [])
 
-    def test_prepared_handoff_connection_failure_records_target_and_does_not_repeat(self):
-        plan = self.plan(OTHER)
-        native = {**REF, 'home': OTHER['home'], 'id': SOURCE['id'][:-1]+'2', 'cwd': '/tmp'}
-        spec = {'argv': ['/bin/cat'], 'cwd': '/tmp', 'env': {}, 'nativeSource': native}
-        with patch('launch.build_launch', return_value=spec), \
-             patch('managed_launch.bind', return_value=spec) as bind, \
-             patch.object(self.terms, 'create', side_effect=RuntimeError('fixture connection failure')):
-            for _ in range(2):
-                with self.assertRaises(server.LaunchFailure) as result:
-                    self.flow.launch(plan['id'], 'failed-handoff-0001')
-                self.assertEqual(result.exception.recovery['nativeSource'], native)
-                self.assertEqual(result.exception.recovery['host'], 'local')
-            self.assertEqual(bind.call_count, 1)
     def test_failed_host_requires_manual_refresh(self):
         def broken(*args):
             raise RuntimeError('offline')
@@ -206,23 +194,6 @@ class ConcurrencyTest(unittest.TestCase):
         self.assertEqual(len(self.terms.calls), 1)
         self.assertEqual(results[0], results[1])
         self.assertEqual(self.flow.inflight, {})
-
-    def test_a_slow_launch_never_holds_up_another_route(self):
-        attach, handoff = self.plan(), self.plan(OTHER)
-        build, started, release, built = self.blocking_build(lambda profile: profile['id'] == OTHER['id'])
-        with patch('launch.build_launch', side_effect=build):
-            slow = threading.Thread(target=self.flow.launch, args=(handoff['id'], 'request-slow'))
-            slow.start()
-            self.assertTrue(started.wait(5))
-            began = time.monotonic()
-            quick = self.flow.launch(attach['id'], 'request-quick')
-            self.assertLess(time.monotonic() - began, 2)
-            self.assertTrue(slow.is_alive(), 'the other route is still preparing')
-            release.set()
-            slow.join(5)
-        self.assertEqual(quick['mode'], 'attach')
-        self.assertEqual(len(self.terms.calls), 2)
-        self.assertEqual(self.flow.route_locks, {})
 
     def test_the_same_route_launched_twice_at_once_opens_one_terminal(self):
         first_plan, second_plan = self.plan(), self.plan()
@@ -291,14 +262,14 @@ class ConcurrencyTest(unittest.TestCase):
         return route
 
     def test_a_refused_request_can_be_tried_again(self):
-        plan = self.plan(OTHER)
-        self.rows[0]['phase'] = 'working'
+        plan = self.plan()
+        self.rows[0]['cwd'] = '/tmp/moved'
         with self.assertRaises(ValueError):
             self.flow.launch(plan['id'], 'request-0001')
         self.assertEqual(self.flow.inflight, {})
-        self.rows[0]['phase'] = 'idle'
+        self.rows[0]['cwd'] = SOURCE['cwd']
         with patch('launch.build_launch', return_value={'argv': ['/bin/cat'], 'cwd': '/tmp', 'env': {}}):
-            self.assertEqual(self.flow.launch(plan['id'], 'request-0001')['mode'], 'handoff')
+            self.assertEqual(self.flow.launch(plan['id'], 'request-0001')['mode'], 'attach')
 
 
 class SecurityTest(unittest.TestCase):
@@ -710,12 +681,12 @@ class ContinuityTest(unittest.TestCase):
         plan = self.flow.plan({'source': REF, 'target': {'host': 'local', 'agent': 'codex', 'account': PROFILE['id'], 'ignored': 'x'}})
         self.assertEqual(set(plan['target']), {'host', 'agent', 'account'})
 
-    def test_live_route_reconnects_without_reading_or_new_handoff(self):
-        plan = self.plan(OTHER)
+    def test_live_route_reconnects_without_reading_or_new_launch(self):
+        plan = self.plan()
         import hashlib
         key = hashlib.sha256(json.dumps([plan['source'], plan['target']], sort_keys=True).encode()).hexdigest()
         self.terms.list = lambda: [{'id': 'b'*32, 'key': key, 'alive': True}]
-        next_plan = self.plan(OTHER)
+        next_plan = self.plan()
         self.assertEqual(next_plan['mode'], 'reconnect')
         before = len(self.calls)
         with patch('launch.build_launch') as builder:
@@ -753,19 +724,6 @@ class ContinuityTest(unittest.TestCase):
         self.assertEqual(second['terminal']['key'], first['terminal']['key'] + ':' + fresh['id'])
         self.assertEqual([row['alive'] for row in self.terms.list()], [False, True])
         self.assertEqual(len([call for call in self.terms.calls if call[0] == 'create']), 2)
-
-    def test_fresh_handoff_bypasses_previous_transcript(self):
-        self.board.read('local', 'codex', SOURCE['id'], '.codex')
-        old = self.board.runner
-        def runner(host, args, timeout):
-            if args[0] == 'read':
-                return {'messages': [{'role': 'user', 'text': '방금 추가한 결정'}]}
-            return old(host, args, timeout)
-        self.board.runner = runner
-        plan = self.plan(OTHER)
-        with patch('launch.build_launch', return_value={'argv': ['/bin/cat'], 'cwd': '/tmp', 'env': {}}) as builder:
-            self.flow.launch(plan['id'], 'fresh-0001')
-        self.assertEqual(builder.call_args[0][2][0]['text'], '방금 추가한 결정')
 
     def test_private_conversation_survives_offline_and_is_redacted(self):
         self.board.state_dir = Path(self.temp.name)

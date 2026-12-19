@@ -8,7 +8,7 @@
 flowchart LR
     B[브라우저 · PWA · xterm] -->|인증 HTTP API| S[보드 서버 · loopback]
     S --> C[수집기 · 세션/대화 읽기]
-    S --> W[워크플로 · 연결/인계/이전 계획]
+    S --> W[워크플로 · 연결/재개 계획]
     S --> H[채팅 조정기 · 첨부 검증]
     S --> G[자동 작업 · 근거/교정 저장]
     G --> O[기존 목록·대화 관측]
@@ -35,7 +35,7 @@ flowchart LR
    - Mac의 Codex 목록(`thread/list`)은 home마다 최신 25개를 `useStateDbOnly`로 상태 DB에서 읽으며 `sourceKinds`에 `cli`, `vscode`, `exec`, `appServer`, `subAgent`, `unknown`을 지정합니다. 최신 목록 밖에서도 daemon이 열려 있다고 보고하고 해당 계정 DB에서 미보관 상태인 작업은 대화 본문 없이 상태를 확인해 같은 목록에 붙입니다. 이 인자에 오류 응답을 주는 Codex는 상태 DB 전용 옵션 없이 다시 읽고, source 필터도 거부하면 이를 빼고 마지막으로 조회합니다. 이 경우 대화형 기록만 표시될 수 있다는 경고를 함께 반환합니다. 다른 Codex home을 가리키는 심볼릭 링크 home은 같은 daemon을 두 번 읽지 않도록 건너뜁니다.
    - daemon 소켓이 없는 home(보관용 `.codex-router/` 제외)은 가장 높은 번호의 `state_<n>.sqlite`를 읽기 전용(`mode=ro`, daemon이 WAL 색인 없이 남긴 DB는 `immutable=1`)으로 엽니다. 보관하지 않은 스레드를 source 종류와 무관하게 최신 25개까지 읽고 `appServer: "off"`로 표시합니다. 구조화 source의 JSON과 존재하는 이름·부모·명시 시작 메타데이터 열도 보존합니다. 그 대화 읽기는 `app_server_off` 코드로 거절하고, 화면의 "앱 서버 켜기"(`POST /api/app-server`)가 그 기기에서 해당 계정의 실행 환경으로 `codex app-server daemon start`를 실행합니다. 이후 그 계정의 Codex 세션은 이 daemon을 함께 씁니다. 실행 환경에 격리 변수가 없을 때만 사용자의 `SSH_AUTH_SOCK`를 넘깁니다.
    - `watch` 모드는 Codex home마다 daemon 연결 하나를 유지합니다. 모든 연결에 방송되는 스레드 목록 알림(`thread/started`·`thread/status/changed`·`thread/name/updated`·`thread/archived`·`thread/unarchived`·`thread/closed`·`thread/deleted`)을 받으면 0.25초 묶어 상태 DB 목록을 다시 읽습니다. 스레드를 구독(`thread/resume` 등)하지 않으므로 Codex 실행 수명은 바뀌지 않습니다. 알림이 없어도 Codex는 5초마다 상태 DB로, 120초마다 파일 재검토 목록으로 읽고, daemon이 재시작되면 home의 소켓 링크로 다시 연결합니다. Claude Code는 세션 등록 파일·백그라운드 작업 상태·대화 기록 파일의 크기와 수정 시각만 1초마다 확인해, 등록 정보가 바뀌면 `claude agents`를 다시 부르고(최소 2초 간격, 변화가 없어도 60초마다) 기록만 늘면 미리보기만 다시 읽습니다. tmux는 10초마다 읽습니다. 내용이 바뀔 때만 전체 스냅샷을 JSON 한 줄로 내고, 상태·제목·행 변경은 1초, 시각·미리보기만 바뀐 경우는 5초 간격으로 묶습니다. 10초마다 heartbeat를 내고, 표준 입력이 닫히거나 30초 동안 아무 줄도 받지 못하면 스스로 끝납니다. 같은 보드의 상주 수집기는 `/tmp/sessionholic-watch-<uid>/<보드 ID>.lock` 잠금으로 호스트마다 하나만 돌고, 잠금을 35초 안에 얻지 못하면 `busy`를 내고 끝납니다.
-4. `Workflow`는 선택된 세션·계정·호스트를 다시 확인하고 연결 계획을 만듭니다. 같은 native 세션 연결, 최근 맥락을 전달하는 새 native 실행, 새 작업 폴더를 준비하는 호스트 간 이전은 서로 다른 경로입니다.
+4. `Workflow`는 선택된 세션·계정·호스트를 다시 확인하고 연결 계획을 만듭니다. 대상은 원본과 같은 기기·에이전트·계정뿐이며(같은 native 세션 연결, 저장된 대화 재개, 열어 둔 터미널 재연결), 다른 대상은 거절합니다.
 5. `Chat`은 메시지·첨부 요청을 원본 세션이 있는 호스트로 전달하고 결과를 확인합니다. `native_chat.py`는 호스트별 native capability를 검사하고, `attachments.py`는 실제 세션의 작업 경로 안에서 파일을 안전하게 저장·검증합니다.
 6. `terminal.py`는 서버가 검증한 native CLI 명령을 전용 tmux 세션과 PTY에서 실행합니다. 브라우저의 xterm은 해당 PTY에 연결된 터미널 화면입니다. 브라우저 연결을 닫는 것과 CLI 실행을 종료하는 동작은 별도입니다.
 7. `terminal_input.py`는 PTY 입력 전에 요청 해시와 미확인 상태를 SQLite에 저장합니다. 쓰기를 마친 경우만 접수 상태로 바꾸며, 미확인 요청은 재시작 뒤에도 재전송하지 않습니다. 터미널 원문은 이 기록에 넣지 않습니다.
@@ -62,7 +62,7 @@ Windows poll과 선택 대화 읽기는 `runtime_observation.py`의 공통 순�
 
 `POST /api/work/<id>`는 평면 부분 수정과 최신 `revision`을 받습니다. 제목·고정·보관 교정은 자동 갱신과 분리해 보존하며 `resetOverrides`로 자동값을 다시 사용할 수 있습니다. 묶기는 `action: "merge"`, `targetId`, `targetRevision`; 분리는 `action: "split"`, 정확한 세션 참조를 사용합니다. 병합 원본의 `automation.mergedInto` 기록은 목록·검색·보관·칸반에서 제외합니다. CAS 충돌은 409로 반환하고 사용자 입력을 보존합니다. 기존 목표 수정은 현재 레코드에 부분 변경을 합쳐 호환 저장소에 반영합니다.
 
-확인된 인계·기기 이전 결과에 원본과 새 native 세션 식별자가 모두 있으면 같은 작업에 대상 세션을 추가합니다. 연결 저장 실패를 이미 시작된 native 실행 실패로 바꾸거나 자동 재실행하지 않습니다. 세션 참조는 기기·도구·계정 홈·세션 ID를 함께 확인하며, 작업 제목이나 동일한 프로젝트가 계정 경계를 대체하지 않습니다.
+이전 버전에서 연 인계·기기 이전 터미널에 원본과 새 native 세션 식별자가 모두 있으면 그 터미널을 다시 열 때 같은 작업에 대상 세션을 추가합니다. 연결 저장 실패를 이미 시작된 native 실행 실패로 바꾸거나 자동 재실행하지 않습니다. 세션 참조는 기기·도구·계정 홈·세션 ID를 함께 확인하며, 작업 제목이나 동일한 프로젝트가 계정 경계를 대체하지 않습니다.
 
 세션 시작 주체의 공통 필드는 다음과 같습니다.
 
@@ -108,12 +108,12 @@ Codex RPC의 `source.subAgent`와 DB의 `source.subagent` 구조를 보존하고
 ## 세션 전환 모델
 
 - **연결:** 같은 호스트·native 계정·세션 ID의 기존 프로세스에 연결합니다.
-- **인계:** 원본 최근 대화와 작업공간 맥락을 기록하고 대상 native CLI로 새 프로세스를 시작합니다. 기존 프로세스, 실행 turn, 승인 대기 상태를 다른 프로세스에 옮기지 않습니다.
-  - 원격 기기 안의 인계(같은 원격 기기의 다른 에이전트·계정)는 그 기기의 helper가 실행합니다. 보드는 원본 대화를 읽어 `stage_handoff` 요청 하나로 보냅니다. 원격 helper는 자기 규칙으로 대상 프로필과 실행 환경 경계를 다시 판정하고, 인계 문서를 쓰고, 첫 지시를 전달(Codex는 app-server `turn/start`, Claude는 `--session-id`)한 뒤 실행 정보를 비공개 폴더(`remote.transfersDir/handoffs/<요청 해시>/`, 0700·0600)에 저장합니다. 새 native 세션 정보는 보드에 돌려줘 터미널 기록에 남깁니다. 보드 터미널은 SSH로 helper의 `handoff <요청 해시>` 단계를 실행하고, 이 단계는 저장한 실행 정보를 한 번만 읽고 지운 뒤 대상 CLI를 exec합니다.
-  - 같은 요청은 한 번만 처리합니다. 보드는 실행 전에 상태 폴더 `handoffs/<요청 해시>.json`을 남기고, 원격은 같은 요청 해시를 다시 받으면 거절합니다. 첫 지시 전달 기록은 실행 경로(원본·대상) 단위로 원격에 남아, 터미널이 붙기 전에 실패한 경로를 다시 실행하면 같은 Codex 스레드를 다시 열고 첫 지시를 반복하지 않습니다.
-- **기기 간 이전:** 대상 계정을 다시 확인한 뒤 원본 응답을 중단하고 선택된 작업공간과 최근 대화를 새 목적 폴더로 복사합니다. 파일을 검증하고 대상 호스트에서 새 native 세션을 준비합니다. 원본 폴더·대화 기록은 남습니다. 실행 프로세스 자체를 이동하는 기능은 아닙니다.
+- **재개:** 같은 호스트·계정에 저장된 대화를 그 기기의 터미널에서 다시 엽니다. 메시지는 보내지 않습니다.
+- **재연결:** 그 세션에 이미 열어 둔 보드 터미널이 있으면 새로 열지 않고 그 터미널로 돌아갑니다.
 
-원격 연결·이전은 별도 daemon을 설치하지 않습니다. 필요한 제한된 helper 모듈을 표준 입력으로 전송하며, 원격 호스트에는 SHA-256으로 확인한 버전 파일을 개인 상태 디렉터리에 둘 수 있습니다. 요청은 먼저 helper의 SHA-256만 보내고, 원격에 같은 해시의 파일이 없거나 손상됐으면 원격이 아무것도 실행하지 않고 "런타임 필요"를 응답합니다. 이때만 helper 전체를 보내 해시 확인 뒤 원자적으로 설치합니다. 서버는 호스트별 설치 확인 여부를 메모리에만 기억합니다. 사용자 native CLI의 인증 파일이나 설정 전체를 복사하지 않습니다.
+다른 기기로 작업공간과 대화를 옮기는 **기기 간 이전**과 같은 기기의 다른 에이전트·계정으로 맥락을 넘기는 **인계**는 2026-12-19에 내렸습니다. `Workflow.plan`은 원본과 기기·에이전트·계정이 다른 대상을 `ELSEWHERE_UNSUPPORTED`("다른 기기·계정으로 이어가기는 더 이상 지원하지 않습니다.")로 거절하고, `launch`도 연결·재개·재연결 외의 계획은 실행하지 않습니다. 이전 버전이 연 인계·이전 터미널은 목록 표시와 닫기만 유지합니다. 원격 helper(`transfer_worker.py`)에는 이전 버전의 이전·인계 단계가 남아 있지만 보드는 더 이상 부르지 않습니다.
+
+원격 연결은 별도 daemon을 설치하지 않습니다. 필요한 제한된 helper 모듈을 표준 입력으로 전송하며, 원격 호스트에는 SHA-256으로 확인한 버전 파일을 개인 상태 디렉터리에 둘 수 있습니다. 요청은 먼저 helper의 SHA-256만 보내고, 원격에 같은 해시의 파일이 없거나 손상됐으면 원격이 아무것도 실행하지 않고 "런타임 필요"를 응답합니다. 이때만 helper 전체를 보내 해시 확인 뒤 원자적으로 설치합니다. 서버는 호스트별 설치 확인 여부를 메모리에만 기억합니다. 사용자 native CLI의 인증 파일이나 설정 전체를 복사하지 않습니다.
 
 ## 로컬 설정 계약
 
@@ -136,7 +136,7 @@ Codex RPC의 `source.subAgent`와 DB의 `source.subagent` 구조를 보존하고
 - `codexHomes`: `allowSymlinks`(링크 홈 수집), `excludeSuspended`(계정 정책의 중단 계정 `.codex-<a>`·`.codex-personal-<a>` 수집 제외), `requireMarker`(로그인·설정·소켓 파일이 있는 폴더만 실행 프로필로 표시), `hide`(쓰지 않는 홈 이름 목록. 수집과 실행 대상에서 모두 뺍니다).
 - `agentRouter`: `{projectsFile, workspacesRoot, accountPolicy}`. 수집기의 프로젝트 이름표, 작업공간 루트, `.codex-router/<hash>` 홈의 (프로젝트, 계정) 이름표와 중단 계정 실행 정책에 씁니다. 계정 정책의 계정 이름·`suspended_accounts`만 사용하며 이메일 등 계정 값을 응답에 복사하지 않습니다. 중단 계정은 프로필을 남기되 실행 불가로 표시합니다. `excludeSuspended`를 켜지 않았다면 이 정책만으로 이전 기록을 숨기지 않습니다.
 - `tmux`: `{titleOption, taskOption}`. 기존 tmux 세션의 사용자 옵션을 제목·작업으로 표시합니다.
-- `transfer.agentConfig`: `"exclude-private"`(기본, `.claude`·`.codex*`의 개인 상태만 제외) 또는 `"exclude-all"`(이 이름의 폴더·파일 전체 제외).
+- `transfer.agentConfig`: `"exclude-private"`(기본, `.claude`·`.codex*`의 개인 상태만 제외) 또는 `"exclude-all"`(이 이름의 폴더·파일 전체 제외). 내린 기기 간 이전의 작업공간 묶음 설정으로, 설정 검사만 유지합니다.
 - `attachments.gitExclude`: 기본 `true`. `false`면 업로드 때 저장소의 `.git/info/exclude`를 쓰지 않습니다. Windows PC는 이 설정 파일을 읽지 않으므로 PC 세션의 첨부는 항상 추가를 시도합니다.
 - `usage`: 보드 호스트의 사용량 도우미(`usage.py`). `provider: "helper"`, `resources`·`python`·`path`, Codex(`codex`, `codexHelper`, `codexAccounts: [{key, label}]`)·Claude(`claude`, `claudeHelper`) 중 하나 이상, `intervalSeconds`(기본 300)·`manualIntervalSeconds`(기본 20). 없으면 `/api/usage`는 404이고 화면은 사용량을 숨깁니다.
 - `hardware`: `{intervalSeconds, manualIntervalSeconds}`(기본 30·10초, 최소 30·5초). 켜면 맨 위 헤더(기기 연결 칩 옆)의 "기기" 칩과 창이 보드가 아는 모든 기기의 CPU·메모리·디스크·배터리·가동 시간을 보여 줍니다. 값은 `hardware.py`가 읽습니다. 보드 기기에서는 직접 실행하고, 원격 기기에는 수집기와 같은 방식으로 SSH stdin에 보내므로 원격에 파일을 남기지 않습니다. 맥은 커널 CPU tick·`vm_stat`·`pmset`·`kern.boottime`, Windows는 kernel32(GlobalMemoryStatusEx·GetSystemTimes·GetSystemPowerStatus·GetTickCount64)를 씁니다. CPU 사용률은 두 번 읽은 사이의 차이이고, 맥은 1분 평균 부하도 보여 줍니다. 화면이 열려 있을 때만 읽고, 실패한 기기는 마지막 값을 "이전 값"으로 남긴 채 간격을 늘립니다(최대 8배). 없으면 `/api/hardware`는 404이고 칩은 숨겨집니다. 기기 자신의 공통 모델 규칙 파일 `~/.config/agent-models/policy.json`이 있으면 `hardware.py`가 `agentPolicy`로 `revision`(sha256 앞 16자)·`modifiedAt`·`choices`와 에이전트별 정해 둔 값, `observed`에 적힌 곳에서 읽은 실제 값만 함께 보냅니다. 형식 검사는 `agent_models.py`에 있고, `hardware.py`는 혼자 SSH로 가므로 같은 검사 코드를 표시 사이에 그대로 품습니다(시험이 두 사본이 같은지 확인). 기기에서는 틀린 에이전트를 빼고 잘못 적힌 읽을 곳은 그 칸만 표시하며 위치를 `problems`로 보냅니다. 보드는 형식이 맞는 에이전트만 다시 남기고, 실제 모델이 정해 둔 모델과 다르면 `mismatch: true`(대체 모델이어도 마찬가지), 그중 대체 모델(`fallback`)과 같으면 `usingFallback: true`, 마지막 실행 시각은 `observedAt`(epoch 초)으로 붙입니다. 실제 값은 값·JSON·파일 끝부분 정규식으로만 읽고 SQLite 관측은 지원하지 않습니다. 기기 정보를 먼저 읽고, 관측은 칸마다 1.5초(daemon 스레드)와 시작 후 10초 마감 안에서만 해 보드의 20초 제한 전에 JSON을 냅니다(`docs/setup.md`).

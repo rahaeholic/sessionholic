@@ -11,7 +11,7 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager
 from pathlib import Path
 import tempfile
 import unittest
@@ -59,127 +59,6 @@ class CoordinatorTest(unittest.TestCase):
         self.flow.rpc = rpc
         self.flow._copy = lambda *args: self.calls.append(('transport','copy'))
     def tearDown(self): self.temp.cleanup()
-    def execute(self, request='request-1234'):
-        return self.flow.execute(self.source,self.target,HOSTS[1],HOSTS[0],PROFILE,request,lambda:[{'role':'user','text':'이어가기'}])
-    @contextmanager
-    def native_prepare(self):
-        home=Path(tempfile.mkdtemp(prefix='target-home-',dir=self.temp.name)).resolve()
-        destination=home/'project';destination.mkdir()
-        native_id='019aaaaa-0000-7000-8000-000000000001'
-        calls=[]
-        class Native:
-            def __enter__(self):return self
-            def __exit__(self,*args):pass
-            def call(self,method,params):
-                calls.append((method,params))
-                if method=='thread/start':return {'thread':{'id':native_id,'cwd':str(destination)}}
-                if method=='thread/read':return {'thread':{'id':native_id,'turns':[{'id':'fixture-turn'}]}}
-                return {'turn':{'id':'fixture-turn'}}
-        original=self.flow.rpc
-        def rpc(host,op,args=None,timeout=30):
-            if op!='prepare':return original(host,op,args,timeout)
-            self.calls.append((host['name'],op))
-            # Exercise the real worker and binder; only native IO and workspace
-            # import/build boundaries are synthetic. No model is executed.
-            return transfer_worker.rpc({'op':op,'args':args})
-        spec={'mode':'transfer','argv':['/fixture/codex','fixture initial prompt'],
-              'cwd':str(destination),'env':{},'handoffPath':str(home/'handoff.md')}
-        with ExitStack() as stack:
-            stack.enter_context(patch.object(Path,'home',return_value=home))
-            stack.enter_context(patch('transfer_native.profiles',return_value=[PROFILE]))
-            stack.enter_context(patch('transfer_workspace.import_workspace',return_value={
-                'cwd':str(destination),'root':str(destination)}))
-            stack.enter_context(patch('launch.build_transferred_launch',return_value=spec))
-            stack.enter_context(patch('transfer_native._socket_path',return_value=home/'fixture.sock'))
-            stack.enter_context(patch('collector.daemon_socket_state',return_value='ready'))
-            stack.enter_context(patch('native_chat._client',return_value=Native()))
-            stack.enter_context(patch.object(self.flow,'rpc',side_effect=rpc))
-            yield calls
-    def test_interrupt_export_copy_prepare_order_and_once(self):
-        result=self.execute()
-        self.assertEqual(self.calls,[('remote','profiles'),('local','interrupt'),('local','export'),('transport','copy'),('local','inspect'),('local','state'),('remote','prepare'),('local','cleanup'),('remote','cleanup')])
-        self.assertEqual(result['destinationCwd'],'/new/work')
-        self.assertEqual(result['argv'][-2],'exec')
-        with self.assertRaises(ValueError): self.execute()
-        self.assertEqual(sum(op=='interrupt' for _,op in self.calls),1)
-    def test_source_changed_after_copy_never_returns_launch(self):
-        self.fingerprint='changed'
-        with self.assertRaisesRegex(ValueError,'파일이 바뀌'): self.execute()
-        records=list((Path(self.temp.name)/'transfers').glob('*/transfer.json'))
-        self.assertEqual(json.loads(records[0].read_text())['status'],'failed')
-        self.assertEqual(json.loads(records[0].read_text())['targetPreparation'],'not_started')
-        self.assertFalse(any(op=='prepare' for _,op in self.calls))
-    def test_source_resumed_after_copy_never_returns_launch(self):
-        self.phase='working'
-        with self.assertRaisesRegex(ValueError,'원본 작업이 다시'): self.execute()
-        self.assertFalse(any(op=='prepare' for _,op in self.calls))
-    def test_real_prepare_materializes_native_initial_input_only_after_source_revalidation(self):
-        with self.native_prepare() as calls:
-            result=self.execute()
-        self.assertEqual([method for method,_ in calls],['thread/start','turn/start','thread/read'])
-        self.assertEqual(calls[1][1]['input'],[{'type':'text','text':'fixture initial prompt'}])
-        self.assertEqual(result['connectionMode'],'attach')
-        operations=[op for _,op in self.calls]
-        self.assertLess(operations.index('state'),operations.index('prepare'))
-    def test_copy_time_source_changes_never_prime_destination_native_input(self):
-        for change in ('working','files'):
-            self.phase='idle';self.fingerprint='snapshot1'
-            with self.subTest(change=change),self.native_prepare() as calls:
-                def copy(*args):
-                    self.calls.append(('transport','copy'))
-                    if change=='working':self.phase='working'
-                    else:self.fingerprint='changed'
-                self.flow._copy=copy
-                with self.assertRaises(ValueError):self.execute('copy-change-'+change)
-                self.assertEqual(calls,[])
-                self.phase='idle';self.fingerprint='snapshot1'
-    def test_prepare_response_loss_preserves_possible_destination_initialization_without_retry(self):
-        with self.native_prepare() as calls:
-            original=self.flow.rpc
-            def rpc(host,op,args=None,timeout=30):
-                result=original(host,op,args,timeout)
-                if op=='prepare':raise RuntimeError('fixture response lost after native turn start')
-                return result
-            self.flow.rpc=rpc
-            with self.assertRaisesRegex(RuntimeError,'대상.*확인'):self.execute()
-            record=json.loads(next((Path(self.temp.name)/'transfers').glob('*/transfer.json')).read_text())
-            self.assertEqual(record['targetPreparation'],'unknown')
-            self.assertTrue(record['sourceStopped'])
-            self.assertEqual(sum(method=='turn/start' for method,_ in calls),1)
-            with self.assertRaises(ValueError):self.execute()
-            self.assertEqual(sum(method=='turn/start' for method,_ in calls),1)
-    def test_source_resumes_during_final_file_inspection_blocks_native_preparation(self):
-        with self.native_prepare() as calls:
-            original=self.flow.rpc
-            def rpc(host,op,args=None,timeout=30):
-                result=original(host,op,args,timeout)
-                if op=='inspect':self.phase='working'
-                return result
-            self.flow.rpc=rpc
-            with self.assertRaisesRegex(ValueError,'원본 작업이 다시'):self.execute()
-            self.assertEqual(calls,[])
-    def test_target_invalid_never_interrupts_source(self):
-        self.flow.profiles=lambda *a,**k:[]
-        with self.assertRaises(ValueError): self.execute()
-        self.assertFalse(self.calls)
-    def test_target_environment_change_blocks_before_interruption(self):
-        self.flow.profiles=lambda *a,**k:[{**PROFILE,'environment':'different'}]
-        with self.assertRaisesRegex(ValueError,'환경이 바뀌'):
-            self.execute()
-        self.assertFalse(self.calls)
-    def test_exported_source_environment_cannot_cross_target_boundary(self):
-        original=self.flow.rpc
-        self.flow.rpc=lambda h,op,args=None,timeout=30: ({'sha256':'b'*64,'summary':{
-            'fingerprint':'snapshot1','head':'c'*40,'sourceEnvironment':'different'}}
-            if op=='export' else original(h,op,args,timeout))
-        with self.assertRaisesRegex(ValueError,'환경 경계'):
-            self.execute()
-        self.assertFalse(any(op=='prepare' for _,op in self.calls))
-    def test_interruption_unconfirmed_never_exports(self):
-        old=self.flow.rpc
-        self.flow.rpc=lambda h,op,args=None,timeout=30: {'confirmed':False,'safeToTransfer':False} if op=='interrupt' else old(h,op,args,timeout)
-        with self.assertRaises(ValueError): self.execute()
-        self.assertFalse(any(op=='export' for _,op in self.calls))
     def test_remote_terminal_command_has_absolute_binary_and_quoted_args(self):
         command=self.flow.command(HOSTS[1],['-I','/path with space/runtime.pyz','exec','f'*32],tty=True)
         self.assertTrue(Path(command[0]).is_absolute())
@@ -200,88 +79,6 @@ class CoordinatorTest(unittest.TestCase):
         self.assertEqual(len(self.calls),1)
         with self.assertRaises(RuntimeError):self.flow.profiles(HOSTS[1],refresh=True)
         self.assertEqual(len(self.calls),2)
-    def test_failed_postcopy_validation_cleans_both_hosts_and_preserves_error(self):
-        self.fingerprint='changed'
-        with self.assertRaisesRegex(ValueError,'파일이 바뀌'):self.execute()
-        self.assertEqual([host for host,op in self.calls if op=='cleanup'],['local','remote'])
-        record=json.loads(next((Path(self.temp.name)/'transfers').glob('*/transfer.json')).read_text())
-        self.assertEqual(record['status'],'failed')
-        self.assertFalse(record['archiveCleanupPending'])
-    def test_failed_cleanup_is_pending_and_explicit_retry_keeps_failure_state(self):
-        original=self.flow.rpc
-        def fail(host,op,args=None,timeout=30):
-            if op=='cleanup' and host['name']=='remote':raise RuntimeError('fixture cleanup busy')
-            return original(host,op,args,timeout)
-        self.flow.rpc=fail;self.fingerprint='changed'
-        with self.assertRaises(ValueError):self.execute()
-        path=next((Path(self.temp.name)/'transfers').glob('*/transfer.json'))
-        record=json.loads(path.read_text())
-        self.assertEqual(record['archiveCleanupHosts'],['remote'])
-        self.assertTrue(record['archiveCleanupPending'])
-        self.flow.rpc=original
-        result=self.flow.cleanup_pending(record['id'])
-        self.assertFalse(result['archiveCleanupPending'])
-        self.assertEqual(json.loads(path.read_text())['status'],'failed')
-    def test_unknown_prepare_defers_target_until_status_confirms_no_active_prepare(self):
-        original=self.flow.rpc
-        status=[WorkerError('이전 파일을 사용 중입니다.')]
-        def lost(host,op,args=None,timeout=30):
-            if op=='prepare':raise RuntimeError('fixture response lost')
-            if op=='status':
-                if isinstance(status[0],Exception):raise status[0]
-                return status[0]
-            return original(host,op,args,timeout)
-        self.flow.rpc=lost
-        with self.assertRaises(RuntimeError):self.execute()
-        path=next((Path(self.temp.name)/'transfers').glob('*/transfer.json'))
-        record=json.loads(path.read_text())
-        self.assertEqual([host for host,op in self.calls if op=='cleanup'],['local'])
-        # A busy helper lock or an inconsistent receipt keeps the archive.
-        for reply in (WorkerError('이전 파일을 사용 중입니다.'),RuntimeError('fixture ssh down'),{'prepared':False,'started':True},{'prepared':'no'}):
-            status[0]=reply
-            result=self.flow.cleanup_pending(record['id'])
-            self.assertEqual(result['deferredHosts'],['remote'],reply)
-            self.assertTrue(result['archiveCleanupPending'])
-        # Status succeeded with no launch or start receipt: no prepare holds the archive.
-        status[0]={'prepared':False,'started':False}
-        self.assertFalse(self.flow.cleanup_pending(record['id'])['archiveCleanupPending'])
-        self.assertEqual([host for host,op in self.calls if op=='cleanup'],['local','remote'])
-        self.assertEqual(json.loads(path.read_text())['targetPreparation'],'unknown')
-    def test_pre_bind_worker_failure_is_failed_with_reason_and_cleans_target(self):
-        original=self.flow.rpc
-        for stage in ('validate','import','build'):
-            self.calls.clear()
-            def fail(host,op,args=None,timeout=30):
-                if op=='prepare':
-                    self.calls.append((host['name'],op))
-                    raise WorkerError('fixture 대상 기기에 native CLI가 없습니다. ('+stage+')',stage)
-                return original(host,op,args,timeout)
-            self.flow.rpc=fail
-            with self.subTest(stage=stage):
-                with self.assertRaisesRegex(WorkerError,'native CLI가 없습니다') as raised:self.execute('pre-bind-'+stage)
-                self.assertEqual(raised.exception.stage,stage)
-                record=json.loads((Path(self.temp.name)/'transfers'/raised_id('pre-bind-'+stage)/'transfer.json').read_text())
-                self.assertEqual(record['status'],'failed')
-                self.assertEqual(record['targetPreparation'],'failed')
-                self.assertIn('native CLI가 없습니다',record['error'])
-                self.assertEqual([host for host,op in self.calls if op=='cleanup'],['local','remote'])
-                self.assertFalse(record['archiveCleanupPending'])
-    def test_bind_untagged_and_transport_prepare_failures_stay_unknown(self):
-        original=self.flow.rpc
-        for index,error in enumerate((WorkerError('fixture bind failed','bind'),WorkerError('fixture save failed','save'),
-                                      WorkerError('fixture lock busy'),WorkerError('fixture earlier receipt','prepared'),
-                                      RuntimeError('원격 실행 오류: fixture crash'))):
-            self.calls.clear()
-            def fail(host,op,args=None,timeout=30):
-                if op=='prepare':raise error
-                return original(host,op,args,timeout)
-            self.flow.rpc=fail
-            with self.subTest(error=error):
-                with self.assertRaisesRegex(RuntimeError,'대상 준비 결과를 확인하지 못했습니다') as raised:self.execute('unknown-%d'%index)
-                self.assertNotIsInstance(raised.exception,WorkerError)
-                record=json.loads((Path(self.temp.name)/'transfers'/raised_id('unknown-%d'%index)/'transfer.json').read_text())
-                self.assertEqual(record['targetPreparation'],'unknown')
-                self.assertEqual([host for host,op in self.calls if op=='cleanup'],['local'])
     def test_profile_failure_expires_after_bounded_time(self):
         def fail(*a,**k):self.calls.append(('host','probe'));raise RuntimeError('offline')
         self.flow.rpc=fail
@@ -329,66 +126,54 @@ class CoordinatorTest(unittest.TestCase):
             clock[0]+=21
             with self.assertRaisesRegex(RuntimeError,'offline'):self.flow.profiles(HOSTS[1])
             self.assertEqual(reads[3:],['failed'])
-    def test_handoff_metadata_omits_preview_size_listing(self):
+    def record(self, identifier, **fields):
+        """A transfer record an earlier board release left (transfers are no longer started)."""
+        folder=Path(self.temp.name)/'transfers'/identifier;folder.mkdir(parents=True,mode=0o700)
+        record={'id':identifier,'status':'failed','source':{'host':'local','agent':'codex','home':'.codex-isolated','id':'a'*32,'cwd':'/work'},
+                'target':self.target,'startedAt':1,'sourceStopped':True,'targetPreparation':'not_started',
+                'archiveCleanupHosts':['local','remote'],'archiveCleanupPending':True,**fields}
+        transfer_worker.save(folder/'transfer.json',record)
+        return folder/'transfer.json'
+    def test_failed_cleanup_is_pending_and_explicit_retry_keeps_failure_state(self):
+        identifier=raised_id('left-failed')
+        path=self.record(identifier,archiveCleanupHosts=['remote'])
+        result=self.flow.cleanup_pending(identifier)
+        self.assertFalse(result['archiveCleanupPending'])
+        self.assertEqual([host for host,op in self.calls if op=='cleanup'],['remote'])
+        self.assertEqual(json.loads(path.read_text())['status'],'failed')
+    def test_unknown_prepare_defers_target_until_status_confirms_no_active_prepare(self):
         original=self.flow.rpc
-        seen={}
-        def rpc(host,op,args=None,timeout=30):
-            if op=='export':return {'sha256':'b'*64,'summary':{'fingerprint':'snapshot1','head':'c'*40,'sourceEnvironment':'isolated',
-                                    'largestFiles':[{'path':'big.bin','bytes':9}],'excludedSensitive':['token.json']}}
-            if op=='prepare':seen.update(args['metadata']['workspace'])
+        status=[None]
+        def lost(host,op,args=None,timeout=30):
+            if op=='status':
+                if isinstance(status[0],Exception):raise status[0]
+                return status[0]
             return original(host,op,args,timeout)
-        self.flow.rpc=rpc
-        self.execute()
-        self.assertNotIn('largestFiles',seen)
-        self.assertEqual(seen['excludedSensitive'],['token.json'])
-    def test_active_copy_cannot_be_cleaned_in_rpc_gap(self):
-        entered,release=threading.Event(),threading.Event()
-        identifier=hashlib.sha256(b'active-copy-fixture').hexdigest()[:32]
-        archive=Path(self.temp.name)/'transfers'/identifier/'workspace.tar.gz'
-        def copy(*args):
-            archive.write_bytes(b'fixture active archive');archive.chmod(0o600)
-            entered.set()
-            if not release.wait(3):raise RuntimeError('fixture timeout')
-            archive.unlink()
-        self.flow._copy=copy
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-            active=pool.submit(self.execute,'active-copy-fixture')
-            try:
-                self.assertTrue(entered.wait(3))
-                with self.assertRaisesRegex(RuntimeError,'진행 중'):self.flow.cleanup_pending(identifier)
-                self.assertTrue(archive.exists())
-                self.assertFalse(any(op=='cleanup' for _,op in self.calls))
-            finally:release.set()
-            active.result(3)
-    def test_cleanup_and_mark_started_are_serialized_without_overwriting_terminal_id(self):
-        result=self.execute()
-        identifier=result['transferId'];path=Path(self.temp.name)/'transfers'/identifier/'transfer.json'
-        record=json.loads(path.read_text());record.update(archiveCleanupHosts=['local'],archiveCleanupPending=True)
-        transfer_worker.save(path,record)
-        original=self.flow.rpc;entered,release,marking=threading.Event(),threading.Event(),threading.Event()
-        def rpc(host,op,args=None,timeout=30):
-            if op=='cleanup':
-                entered.set()
-                if not release.wait(3):raise RuntimeError('fixture timeout')
-            return original(host,op,args,timeout)
-        self.flow.rpc=rpc
-        def mark():
-            marking.set();self.flow.mark_started(identifier,'a'*32)
-        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-            clean=pool.submit(self.flow.cleanup_pending,identifier)
-            try:
-                self.assertTrue(entered.wait(3))
-                started=pool.submit(mark)
-                self.assertTrue(marking.wait(3));self.assertFalse(started.done())
-            finally:release.set()
-            clean.result(3);started.result(3)
-        saved=json.loads(path.read_text())
-        self.assertEqual(saved['status'],'started');self.assertEqual(saved['terminalId'],'a'*32)
-        self.assertFalse(saved['archiveCleanupPending'])
+        self.flow.rpc=lost
+        identifier=raised_id('left-unknown')
+        path=self.record(identifier,targetPreparation='unknown',archiveCleanupHosts=['remote'])
+        # A busy helper lock or an inconsistent receipt keeps the archive.
+        for reply in (WorkerError('이전 파일을 사용 중입니다.'),RuntimeError('fixture ssh down'),{'prepared':False,'started':True},{'prepared':'no'}):
+            status[0]=reply
+            result=self.flow.cleanup_pending(identifier)
+            self.assertEqual(result['deferredHosts'],['remote'],reply)
+            self.assertTrue(result['archiveCleanupPending'])
+        # Status succeeded with no launch or start receipt: no prepare holds the archive.
+        status[0]={'prepared':False,'started':False}
+        self.assertFalse(self.flow.cleanup_pending(identifier)['archiveCleanupPending'])
+        self.assertEqual([host for host,op in self.calls if op=='cleanup'],['remote'])
+        self.assertEqual(json.loads(path.read_text())['targetPreparation'],'unknown')
+    def test_a_held_record_cannot_be_cleaned_at_the_same_time(self):
+        identifier=raised_id('left-held')
+        folder=self.record(identifier,status='copying').parent
+        archive=folder/'workspace.tar.gz';archive.write_bytes(b'fixture active archive');archive.chmod(0o600)
+        with self.flow.coordinator_operation(identifier):
+            with self.assertRaisesRegex(RuntimeError,'진행 중'):self.flow.cleanup_pending(identifier)
+        self.assertTrue(archive.exists())
+        self.assertFalse(any(op=='cleanup' for _,op in self.calls))
     def test_stale_coordinator_archive_is_exact_private_regular_cleanup_only(self):
-        identifier=self.execute()['transferId'];folder=Path(self.temp.name)/'transfers'/identifier
-        path=folder/'transfer.json';record=json.loads(path.read_text());record['status']='copying'
-        transfer_worker.save(path,record)
+        identifier=raised_id('left-copying')
+        folder=self.record(identifier,status='copying',archiveCleanupHosts=[],archiveCleanupPending=False).parent
         archive=folder/'workspace.tar.gz';archive.write_bytes(b'fixture crash archive');archive.chmod(0o600)
         self.assertFalse(self.flow.cleanup_pending(identifier)['archiveCleanupPending'])
         self.assertFalse(archive.exists())
@@ -396,98 +181,6 @@ class CoordinatorTest(unittest.TestCase):
         archive.symlink_to(external)
         with self.assertRaises(ValueError):self.flow.cleanup_pending(identifier)
         self.assertEqual(external.read_bytes(),b'preserve')
-
-
-class WorkflowTransferTest(unittest.TestCase):
-    def setUp(self):
-        self.temp=tempfile.TemporaryDirectory()
-        self.rows={name:{'agent':'codex','id':('a' if name=='local' else 'b')*32,'home':'.codex-isolated',
-                       'cwd':'/Users/test/Isolated/work','title':'검증','phase':'working'} for name in ('remote','local')}
-        def runner(host,args,timeout):
-            if args[0]=='snapshot':return {'codex':[self.rows[host['name']]],'claude':[],'errors':[]}
-            return {'messages':[{'role':'user','text':'최근 작업'}]}
-        self.board=server.Board(HOSTS,60,runner)
-        for h in HOSTS:self.board.poll(h)
-        class Terminals:
-            max_terminals=4
-            def __init__(self):self.records=[]
-            def list(self):return list(self.records)
-            @contextmanager
-            def reserve(self,key):
-                if sum(bool(row.get('alive')) for row in self.records)>=self.max_terminals:
-                    raise ValueError('열린 터미널이 가득 찼습니다.')
-                yield
-            def create(self,key,argv,cwd,env,metadata):
-                t={'id':str(len(self.records)+1)*32,'key':key,'alive':True,**metadata};self.records.append(t);return t
-        self.terms=Terminals();self.flow=server.Workflow(self.board,self.terms,self.temp.name)
-        self.flow.profiles=lambda:[PROFILE]
-        self.executions=[]
-        self.flow.transfers.profiles=lambda *a,**k:[PROFILE]
-        self.flow.transfers.preview=lambda *a:{'requiresInterrupt':True,'workspace':{'fileCount':2,'bytes':100,'sourceEnvironment':'isolated'}}
-        def execute(source,target,sourcehost,targethost,profile,request,read):
-            self.assertEqual(read()[0]['text'],'최근 작업')
-            self.executions.append((sourcehost['name'],targethost['name']))
-            return {'argv':['/usr/bin/true'],'cwd':'/tmp','env':{},'transferId':'f'*32,'destinationCwd':'/new/work'}
-        self.flow.transfers.execute=execute;self.flow.transfers.mark_started=lambda *a:None
-        self.which=patch('server.shutil.which',return_value='/usr/bin/tmux');self.which.start()
-    def tearDown(self):self.which.stop();self.temp.cleanup()
-    def test_both_directions_allow_working_and_start_on_target(self):
-        for source,target in (('local','remote'),('remote','local')):
-            ref={k:self.rows[source][k] for k in ('agent','id','home')};ref['host']=source
-            plan=self.flow.plan({'source':ref,'target':{'host':target,'agent':'codex','account':PROFILE['id']}})
-            self.assertTrue(plan['allowed'],plan['reason']);self.assertEqual(plan['mode'],'transfer')
-            self.assertTrue(plan['transfer']['requiresInterrupt'])
-            result=self.flow.launch(plan['id'],'request-'+source)
-            self.assertEqual(result['terminal']['host'],target)
-            self.assertEqual(result['terminal']['sourceHost'],source)
-            again=self.flow.launch(plan['id'],'request-'+source)
-            self.assertEqual(again,result)
-        self.assertEqual(self.executions,[('local','remote'),('remote','local')])
-    def test_concurrent_route_launches_transfer_once(self):
-        import concurrent.futures
-        import threading
-        entered, release = threading.Event(), threading.Event()
-        old = self.flow.transfers.execute
-        def delayed(*args):
-            entered.set()
-            self.assertTrue(release.wait(2))
-            return old(*args)
-        self.flow.transfers.execute = delayed
-        ref={'host':'local',**{k:self.rows['local'][k] for k in ('agent','id','home')}}
-        plan=self.flow.plan({'source':ref,'target':{'host':'remote','agent':'codex','account':PROFILE['id']}})
-        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-            first=pool.submit(self.flow.launch,plan['id'],'concurrent-first')
-            self.assertTrue(entered.wait(2))
-            second=pool.submit(self.flow.launch,plan['id'],'concurrent-second')
-            release.set()
-            a,b=first.result(3),second.result(3)
-        self.assertEqual(a['terminal']['id'],b['terminal']['id'])
-        self.assertEqual(len(self.executions),1)
-        self.assertTrue(b['reused'])
-    def test_offline_target_blocks_before_interruption(self):
-        self.board.state['remote']['ok']=False
-        ref={'host':'local',**{k:self.rows['local'][k] for k in ('agent','id','home')}}
-        plan=self.flow.plan({'source':ref,'target':{'host':'remote','agent':'codex','account':PROFILE['id']}})
-        self.assertFalse(plan['allowed']);self.assertFalse(self.executions)
-    def test_capacity_blocks_before_interruption(self):
-        self.terms.max_terminals=0
-        ref={'host':'local',**{k:self.rows['local'][k] for k in ('agent','id','home')}}
-        plan=self.flow.plan({'source':ref,'target':{'host':'remote','agent':'codex','account':PROFILE['id']}})
-        with self.assertRaisesRegex(ValueError,'가득'):self.flow.launch(plan['id'],'capacity-test')
-        self.assertFalse(self.executions)
-    def test_imported_claude_environment_context_controls_target_profile(self):
-        source={'host':'local','hostLabel':'로컬 기기','agent':'claude','home':'.claude',
-                'id':'claude-id','cwd':'/Users/other/.local/share/sessionholic/workspaces/'+'a'*32+'/project',
-                'phase':'idle','online':True}
-        self.board.source=lambda ref:source
-        self.flow.transfers.preview=lambda *a:{'requiresInterrupt':False,'workspace':{'sourceEnvironment':'isolated'}}
-        default_environment={'id':'codex:.codex','agent':'codex','home':'.codex','available':True}
-        self.flow.profiles=lambda:[PROFILE,default_environment]
-        def plan(account):
-            return self.flow.plan({'source':{},'target':{'host':'remote','agent':'codex','account':account}})
-        self.assertTrue(plan(PROFILE['id'])['allowed'])
-        self.assertFalse(plan(default_environment['id'])['allowed'])
-        self.assertFalse(self.executions)
 
 
 class WorkerCleanupTest(unittest.TestCase):
@@ -629,7 +322,7 @@ class WorkerPrepareStageTest(unittest.TestCase):
         transfer_worker.save(transfer_worker.job(self.identifier)/'launch.json',{'argv':['/fixture']})
         reply=self.main()
         self.assertEqual((reply['ok'],reply['stage']),(False,'prepared'))
-        self.assertNotIn(reply['stage'],transfer.PRE_BIND_STAGES)
+        self.assertNotIn(reply['stage'],('validate','import','build'))
 
 
 class RuntimeInstallTest(unittest.TestCase):
@@ -928,131 +621,6 @@ class SshReuseTest(unittest.TestCase):
         self.assertIn('ControlPath='+str(fallback/'cm-%C'),options)
         self.assertEqual(fallback.stat().st_mode&0o777,0o700)
         self.assertFalse((long_base/'ssh').exists())
-
-
-@unittest.skipUnless(shutil.which('git'),'requires local git')
-class LocalTransferEndToEndTest(unittest.TestCase):
-    """preview→export→send→receive→prepare with real local helpers and synthetic native IO.
-
-    Native session state and turn interruption need a live CLI, so those replies
-    and export/inspect/prepare run in-process with the real worker code. The
-    helper install, profile probe, archive streaming and cleanup are real processes.
-    """
-    def setUp(self):
-        self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
-        self.home=Path(self.temp.name).resolve()
-        env=patch.dict(os.environ,{'HOME':str(self.home)});env.start();self.addCleanup(env.stop)
-        config=self.home/'.config/sessionholic/config.json';config.parent.mkdir(parents=True)
-        config.write_text(json.dumps({'version':1,'environments':{'isolated':{}},'profiles':[
-            {'agent':'codex','home':'.codex-isolated','label':'격리','environment':'isolated'}]}))
-        (self.home/'.codex-isolated').mkdir();(self.home/'.codex-isolated/auth.json').write_text('fixture-only-never-read')
-        binary=self.home/'.local/bin/codex';binary.parent.mkdir(parents=True)
-        binary.write_text('#!/bin/sh\nexit 1\n');binary.chmod(0o700)
-        self.repo=self.home/'work/project';self.repo.mkdir(parents=True)
-        def git(*args):subprocess.run(['git','-C',str(self.repo),*args],check=True,capture_output=True,env=transfer_workspace_env())
-        git('init','-q','-b','main');git('config','user.name','Fixture');git('config','user.email','fixture@example.invalid')
-        for name in ('README.md','.claude/agents/reviewer.md','.claude/settings.json','.codex/AGENTS.md','.gitignore'):
-            path=self.repo/name;path.parent.mkdir(parents=True,exist_ok=True)
-            path.write_text('target/\n' if name=='.gitignore' else 'shared '+name+'\n')
-        git('add','.');git('commit','-qm','initial')
-        (self.repo/'notes.txt').write_text('untracked work\n')
-        (self.repo/'client_secret_x.json').write_text('fixture-secret-never-transport')
-        (self.repo/'.claude/settings.local.json').write_text('fixture-personal-never-transport')
-        (self.repo/'target/debug').mkdir(parents=True);(self.repo/'target/debug/app').write_text('build output')
-        self.hosts=[{'name':'source','label':'원본','local':True},{'name':'target','label':'대상','local':True}]
-        self.flow=Transfers(self.hosts,self.home/'board-state')
-        self.source={'host':'source','agent':'codex','home':'.codex-isolated','id':'019aaaaa-0000-7000-8000-000000000001','cwd':str(self.repo)}
-        self.target={'host':'target','agent':'codex','account':PROFILE['id']}
-        self.ops=[]
-        real=self.real=self.flow.rpc
-        def rpc(host,op,args=None,timeout=30):
-            self.ops.append((host['name'],op))
-            if op=='interrupt':return {'confirmed':True,'safeToTransfer':True,'phase':'idle','revision':'r1'}
-            if op=='state':return {'safeToTransfer':True,'revision':'r1'}
-            if op in ('export','inspect','prepare'):
-                return json.loads(json.dumps(transfer_worker.rpc({'op':op,'args':args})))
-            return real(host,op,args,timeout)
-        self.flow.rpc=rpc
-        self.bound=[]
-        def bind(spec,profile,host,**kwargs):
-            self.bound.append(spec['cwd'])
-            return {**spec,'nativeSource':{'host':host,'agent':'codex','id':'019bbbbb-0000-7000-8000-000000000002'},'connectionMode':'attach'}
-        self.native_start=patch('managed_launch.ensure_app_server',return_value=False)
-        self.ensure_app_server=self.native_start.start();self.addCleanup(self.native_start.stop)
-        # The system CLI is searched before ~/.local/bin in production. This test
-        # exercises file transfer, so neither app-server startup nor binary discovery
-        # may escape to an installed native CLI, even when one exists on the machine.
-        for context in (patch('transfer_worker.source_ready',return_value={'safeToTransfer':True,'revision':'r1'}),
-                        patch.object(launch,'_binary',side_effect=lambda agent,home:str(home/'.local/bin'/agent)),
-                        patch('managed_launch.bind',side_effect=bind)):
-            context.start();self.addCleanup(context.stop)
-        self.helpers=[]
-        real_popen=subprocess.Popen
-        allowed={str(Path(sys.executable).resolve()),str(Path(shutil.which('git')).resolve())}
-        def helper_process(args,*positional,**kwargs):
-            self.assertIsInstance(args,(list,tuple))
-            executable=args[0] if os.path.isabs(args[0]) else shutil.which(args[0],path=kwargs.get('env',os.environ).get('PATH'))
-            self.assertIsNotNone(executable)
-            self.assertIn(str(Path(executable).resolve()),allowed,'native CLI escaped the transfer fixture')
-            process=real_popen(args,*positional,**kwargs)
-            self.helpers.append(process)
-            return process
-        process_patch=patch.object(subprocess,'Popen',side_effect=helper_process)
-        process_patch.start();self.addCleanup(process_patch.stop)
-        self.addCleanup(self.reap_helpers)
-    def reap_helpers(self):
-        leaked=[]
-        for process in self.helpers:
-            if process.poll() is not None:continue
-            leaked.append(process.pid)
-            # Only Popen handles owned by this test; no PID search or process groups.
-            process.terminate()
-            try:process.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                process.kill();process.wait(timeout=2)
-        self.assertEqual(leaked,[],'transfer helper remained alive before temporary HOME cleanup')
-    def test_workspace_moves_through_real_helper_processes(self):
-        preview=self.flow.preview(self.source,self.target,self.hosts[0],self.hosts[1])
-        workspace=preview['workspace']
-        self.assertEqual(workspace['excludedSensitive'],['client_secret_x.json'])
-        self.assertIn('.claude/settings.local.json',workspace['excluded'])
-        self.assertIn('target/',workspace['excluded'])
-        self.assertIn('README.md',[row['path'] for row in workspace['largestFiles']])
-        # In real use the source helper path is known from an earlier poll.
-        self.real(self.hosts[0],'status',{'transferId':'0'*32})
-        result=self.flow.execute(self.source,self.target,self.hosts[0],self.hosts[1],{'environment':'isolated'},
-                                 'e2e-request',lambda:[{'role':'user','text':'이어가기'}])
-        destination=Path(result['destinationCwd'])
-        self.assertEqual(destination,self.home/'.local/share/sessionholic/workspaces'/result['transferId']/'project')
-        self.assertEqual(self.bound,[str(destination)])
-        self.ensure_app_server.assert_called_once()
-        spec,profile=self.ensure_app_server.call_args[0]
-        self.assertEqual(spec['argv'][0],str(self.home/'.local/bin/codex'))
-        self.assertEqual(spec['env']['CODEX_HOME'],str(self.home/'.codex-isolated'))
-        self.assertEqual(profile['home'],'.codex-isolated')
-        for name in ('README.md','.claude/agents/reviewer.md','.claude/settings.json','.codex/AGENTS.md','notes.txt'):
-            self.assertEqual((destination/name).read_text(),(self.repo/name).read_text(),name)
-        for name in ('client_secret_x.json','.claude/settings.local.json','target'):
-            self.assertFalse((destination/name).exists(),name)
-        self.assertIn(('target','profiles'),self.ops)
-        self.assertEqual([host for host,op in self.ops if op=='cleanup'],['source','target'])
-        job=self.home/'.local/state/sessionholic-transfers'/result['transferId']
-        self.assertTrue((job/'launch.json').exists())
-        self.assertFalse((job/'incoming.tar.gz').exists())
-        self.assertEqual(list((job/'export').glob('workspace-*.tar.gz')),[])
-        record=json.loads((self.home/'board-state/transfers'/result['transferId']/'transfer.json').read_text())
-        self.assertEqual((record['status'],record['archiveCleanupPending']),('ready',False))
-        handoff=next(job.glob('handoff-*.md')).read_text()
-        self.assertNotIn('largestFiles',handoff);self.assertNotIn('fixture-secret-never-transport',handoff)
-        installed=list((self.home/'.local/state/sessionholic-transfer-runtime').glob('worker-*.pyz'))
-        self.assertEqual([path.name for path in installed],['worker-'+self.flow.runtime()['sha256']+'.pyz'])
-        self.assertEqual(result['argv'][:2],[sys.executable,'-I'])
-        self.assertEqual(result['argv'][-2:],['exec',result['transferId']])
-
-
-def transfer_workspace_env():
-    import transfer_workspace
-    return transfer_workspace._git_env()
 
 
 # Another agent or account on the same remote host (remote handoff). The board plans with
@@ -1531,134 +1099,14 @@ class WorkflowRemoteHandoffTest(unittest.TestCase):
         ref['host'] = 'air'
         return self.flow.plan({'source': ref, 'target': {'host': host, 'agent': agent, 'account': account}})
 
-    def test_same_remote_handoff_is_planned_like_a_local_handoff(self):
-        plan = self.plan()
-        self.assertTrue(plan['allowed'], plan['reason'])
-        self.assertEqual(plan['mode'], 'handoff')
-        self.assertEqual(plan['summary'], '작업 맥락을 자동으로 넘겨 새 터미널을 준비합니다.')
-        self.assertEqual(plan['warnings'], ['최근 대화와 파일 변경 상태를 넘겨 새 실행을 준비합니다. 기존 프로세스·승인 상태는 이어지지 않습니다.'])
-        self.assertEqual(self.profile_calls, [('air', True)])
-        self.assertEqual(self.rpcs, [])
+    def test_another_agent_account_or_host_is_refused_without_contacting_it(self):
+        for target in ({'account': 'codex:.codex', 'agent': 'codex'},
+                       {'account': 'claude:default', 'agent': 'claude', 'host': 'board'}):
+            with self.subTest(target=target), self.assertRaisesRegex(ValueError, server.ELSEWHERE_UNSUPPORTED):
+                self.plan(**target)
+        self.assertEqual((self.profile_calls, self.rpcs, self.reads, self.terms.created), ([], [], [], []))
         # The same account on the same remote host is still a plain attach.
         self.assertEqual(self.plan(agent='claude', account='claude:default')['mode'], 'attach')
-
-    def test_missing_unavailable_or_unreachable_profiles_refuse(self):
-        plan = self.plan(account='codex:.codex-none')
-        self.assertFalse(plan['allowed'])
-        self.assertEqual(plan['reason'], '원격 기기의 대상 계정을 확인해 주세요.')
-        plan = self.plan(account='codex:.codex-off')
-        self.assertEqual((plan['allowed'], plan['reason']), (False, '이 호스트에 저장된 로그인 파일이 없습니다.'))
-
-        def failing(host, refresh=False):
-            raise RuntimeError('기기의 이전 도우미에 연결하지 못했습니다. SSH 연결을 확인해 주세요.')
-        self.flow.transfers.profiles = failing
-        plan = self.plan()
-        self.assertEqual((plan['allowed'], plan['reason']),
-                         (False, '기기의 이전 도우미에 연결하지 못했습니다. SSH 연결을 확인해 주세요.'))
-
-    def test_working_or_waiting_source_is_refused(self):
-        for phase in ('working', 'needs_input'):
-            self.row['phase'] = phase
-            self.board.poll(HANDOFF_HOSTS[1])
-            plan = self.plan()
-            self.assertFalse(plan['allowed'])
-            self.assertIn('진행 중인 실행', plan['reason'])
-
-    def test_board_estimate_of_the_boundary_refuses_first(self):
-        self.row['cwd'] = '/Users/u/Private/notes'
-        self.board.poll(HANDOFF_HOSTS[1])
-        plan = self.plan()
-        self.assertEqual((plan['allowed'], plan['reason']), (False, '원본과 대상의 실행 환경 경계가 다릅니다.'))
-        self.assertTrue(self.plan(account='codex:.codex-private')['allowed'])
-
-    def test_offline_remote_is_refused_without_contacting_it(self):
-        self.board.state['air']['ok'] = False
-        plan = self.plan()
-        self.assertFalse(plan['allowed'])
-        self.assertEqual(self.profile_calls, [])
-
-    def test_launch_stages_on_the_host_and_opens_its_handoff_step(self):
-        plan = self.plan()
-        result = self.flow.launch(plan['id'], 'request-0001')
-        token = transfer_worker.handoff_token('request-0001')
-        self.assertEqual(self.reads, [('air', ['read', 'claude', CLAUDE_SOURCE['sessionId']])])
-        (name, op, args, timeout), = self.rpcs
-        self.assertEqual((name, op), ('air', 'stage_handoff'))
-        self.assertGreaterEqual(timeout, 90)
-        route = hashlib.sha256(json.dumps([plan['source'], plan['target']], sort_keys=True).encode()).hexdigest()
-        self.assertEqual(args['routeKey'], route)
-        self.assertEqual(args['messages'], HANDOFF_MESSAGES)
-        self.assertEqual(args['target'], {'host': 'air', 'agent': 'codex', 'account': 'codex:.codex'})
-        self.assertEqual(set(args['source']), set(transfer_worker.SELECTOR))
-        self.assertEqual(args['source']['cwd'], '/Users/u/Work/project')
-        (argv, cwd, metadata), = self.terms.created
-        self.assertEqual(argv[0], '/usr/bin/ssh')
-        self.assertIn('-tt', argv)
-        self.assertEqual(argv[-2:], ['air', 'exec /usr/bin/python3 -I /Users/u/.local/state/rt/worker-'
-                                     + 'a' * 64 + '.pyz handoff ' + token])
-        self.assertEqual(cwd, str(self.home))
-        self.assertEqual((metadata['mode'], metadata['launchMode'], metadata['host']), ('attach', 'handoff', 'air'))
-        self.assertEqual(metadata['nativeSource']['id'], NATIVE_ID)
-        self.assertEqual(result['terminal']['nativeSource']['host'], 'air')
-        marker = self.state / 'handoffs' / (token + '.json')
-        self.assertEqual(file_mode(marker), 0o600)
-        self.assertEqual(json.loads(marker.read_text())['status'], 'prepared')
-        self.assertEqual(self.flow.launch(plan['id'], 'request-0001'), result)
-        self.assertEqual(len(self.rpcs), 1)
-
-    def test_a_request_is_staged_once_even_after_a_board_restart(self):
-        plan = self.plan()
-        self.reply = WorkerError('원본과 대상의 실행 환경 경계가 다릅니다.', 'validate')
-        with self.assertRaisesRegex(ValueError, '경계'):
-            self.flow.launch(plan['id'], 'request-0002')
-        marker = self.state / 'handoffs' / (transfer_worker.handoff_token('request-0002') + '.json')
-        self.assertEqual(json.loads(marker.read_text())['status'], 'failed')
-        restarted = server.Workflow(self.board, self.terms, self.state)
-        restarted.transfers.profiles, restarted.transfers.rpc = self.flow.transfers.profiles, self.flow.transfers.rpc
-        self.flow = restarted
-        with self.assertRaisesRegex(ValueError, '이미 처리한 인계 요청'):
-            self.flow.launch(self.plan()['id'], 'request-0002')
-        self.assertEqual(len(self.rpcs), 1)
-        self.assertEqual(self.terms.created, [])
-
-    def test_unknown_preparation_is_never_reported_as_not_started(self):
-        for number, reply in enumerate((WorkerError('bind failed', 'bind'), RuntimeError('기기 응답 시간이 초과됐습니다.'),
-                                        {'token': 'f' * 32, 'cwd': '/x'})):
-            self.reply = reply
-            with self.assertRaises(RuntimeError) as caught:
-                self.flow.launch(self.plan()['id'], 'request-unknown-%d' % number)
-            self.assertNotIsInstance(caught.exception, server.LaunchFailure)
-            self.assertEqual(str(caught.exception), transfer.UNKNOWN_HANDOFF)
-        self.assertEqual(self.terms.created, [])
-
-    def test_state_change_after_plan_blocks_before_staging(self):
-        plan = self.plan()
-        self.row['phase'] = 'working'
-        with self.assertRaisesRegex(ValueError, '실행 중이거나 승인'):
-            self.flow.launch(plan['id'], 'request-0003')
-        self.assertEqual(self.rpcs, [])
-
-    def test_unexpected_native_identity_is_not_recorded(self):
-        plan = self.plan()
-        self.reply = {'token': transfer_worker.handoff_token('request-0004'), 'cwd': '/Users/u/Work/project',
-                      'connectionMode': 'bogus',
-                      'nativeSource': {'host': 'elsewhere', 'agent': 'codex', 'home': '.codex', 'cwd': '/x', 'id': NATIVE_ID}}
-        self.flow.launch(plan['id'], 'request-0004')
-        (_, _, metadata), = self.terms.created
-        self.assertNotIn('nativeSource', metadata)
-        self.assertEqual(metadata['mode'], 'handoff')
-
-    def test_terminal_failure_after_staging_reports_the_prepared_target(self):
-        plan = self.plan()
-
-        def broken(*args):
-            raise RuntimeError('tmux fixture failure')
-        self.terms.create = broken
-        with self.assertRaises(server.LaunchFailure) as caught:
-            self.flow.launch(plan['id'], 'request-0005')
-        recovery = caught.exception.recovery
-        self.assertEqual((recovery['host'], recovery['destinationCwd']), ('air', '/Users/u/Work/project'))
-        self.assertEqual(recovery['nativeSource']['id'], NATIVE_ID)
 
 
 if __name__=='__main__':unittest.main()

@@ -135,7 +135,7 @@ function client(
   vm.runInContext(messageSource, context);
   vm.runInContext(source, context);
   const api = vm.runInContext(
-    "({state,api,sourceOf,accountOf,sendInput,pasteDraft,prepareDraftPaste,startDraftComposition,endDraftComposition,inputDraft,stopTerminalReader,startTerminalReader,closePlan,navigateView,backToList,backFromTerminal,closeTerminal,cancelTerminalClose,confirmTerminalClose,populateAccount,populateRoute,updateContinue,renderPlan,launchPlan,openTerminal,saveDraft,draftKey,refreshTerminals,renderTerminals,renderTerminalReturn,renderFilters,terminalCloseCopy,warnDraftUnload,preparePlan,renderGroups,renderMessages,loadDetail,chatKey,chatEntry,currentChat,chatSupported,chatRecovery,recoverChatSession,openChatTerminal,chatAttachmentsSupported,buildChatComposer,sendChat,recoverChatSend,loadChatState,applyChatReceipt,uploadChatFiles,pasteChat,scheduleChatPoll,stopChatPolling,openNativeChat,allSessions,buildContinuePanel,chatReceiptCopy,returnToBoard,readChatClipboard,accountDisplay,sessionAccountLabel,closeChatToolsOutside,closeChatToolsEscape,drawDetail,refreshDetail,loadCapabilities,matches,recoverConnection,networkOffline,poll,select,focusDetailBack,restoreSelectedCardFocus,showLogin,lock,beginAuthEpoch,resizeChatInput,updateViewport,draftKeydown,configureTerminalKeyboard,queueTerminalScroll,flushTerminalScroll,terminalScrollEnd,resetTerminalScroll,renderAttention,chatPollDelay,pullRefresh,readingScroll,renderJump,pullDistance,listScroll,setReading,renderPrompt,promptAction,renderUsage,loadUsage,applyTheme,setTheme,updateThemeColor,haptic,navTransition,setDetailShown,chatVisible,sheetRelease,BottomSheet,sheet,openSettings,closeSettings,setTyping,pinchFontSize,setTerminalFontSize,loadXterm,assetUrl,syncEvents,closeEvents,eventsHealthy,renderFreshness,schedule,touchDevice,togglePhaseFilter,renderCounts,createLongPress,swipeIntent,swipeRelease,groupMessageRows,setTextSize,applyTextSize,renderConnectivity,terminalForSession,swipeActionFor,openMessageMenu,openCardMenu,messageActions,outboxShape,outboxMatches,outboxOrigin,settleOutbox,markOutbox,retryOutbox,renderAttachmentTiles,attachmentThumb,sendUpload,openActionSheet,closeActionSheet,setListCollapsed,closeSwipe,settleSwipe,prepareSwipe,runSwipeAction,GESTURE,setChromeVisible,toggleChrome,revealChrome,isChromeTap,snapshotAnnounced,updateChatComposer,capabilitiesRevision,toolKindOf,userMessageParts,formatElapsed,tickWorking,renderTerminalMarks,renderDetailTerminal,terminalsAnnounced,goToSessionTerminal,rememberTerminal,terminalMenu,updateTerminalMenu,chooseTerminalMenu,clearTerminalMenu,renderNewSession,openNewSession,startNewSession,startAppServer,rememberConversationView,restoreConversationView,conversationIdentity,initiatorOf,initiatorLabel,documentKeydown,sessionCategoryOf,setSessionCategory,renderSessionCategories,prepareSessionListFor,sessionCategoryKeydown,render,resetFilters,terminalTitle,renameTerminals,requestedSessionFrom,requestSessionOpen,openRequestedSession,answerOnOpen,hardReload,terminalKeyBytes,terminalKeyFromEvent,pressTerminalKey,toggleTerminalMod,clearTerminalMods,renderTerminalMods,draftBeforeInput,terminalDocumentKey,xtermKeyEvent,renderHardware,loadHardware,startDictation,stopDictation,dictationText,toggleDraftDictation,renderDictation,DICTATION_LISTENING,DICTATION_ERRORS,DICTATION_PREPARING,DICTATION_STALLED,DICTATION_ENDED_AT_ONCE,DICTATION_INTERRUPTED,DICTATION_NOT_STARTED,DICTATION_SILENCE_END,DICTATION_CHANGED,DICTATION_ENDING,DICTATION_STUCK,DICTATION_PARKED,dropParkedDictation,bindDraftInput,insertChatText,reloadForUpdate,checkWebVersion,unsavedWork,detailMetaChildren,updateBannerPressed,manualRefresh,listNavigationKeydown,sessionUnread,markSeen,quickReplies,saveQuickReplies,openQuickReplies,terminalEndedCopy,terminalContextCopy,sessionForTerminal,showTerminalEnded,reopenEndedTerminal,csrfRetryable,tidySession,sessionRemoved,removeSession,showSessionAgain,markOpened,groupOf,chatPlaceholder,applyDock,dockWidth,boardCovered,boardKeysBlocked,noteDockSide,toggleDock,redock,finishTerminalClose,renderKeyboardRoom})",
+    "({state,api,sourceOf,accountOf,sendInput,pasteDraft,prepareDraftPaste,startDraftComposition,endDraftComposition,inputDraft,stopTerminalReader,startTerminalReader,closePlan,navigateView,backToList,backFromTerminal,closeTerminal,cancelTerminalClose,confirmTerminalClose,renderPlan,launchPlan,openTerminal,saveDraft,draftKey,refreshTerminals,renderTerminals,renderTerminalReturn,renderFilters,terminalCloseCopy,warnDraftUnload,preparePlan,renderGroups,renderMessages,loadDetail,chatKey,chatEntry,currentChat,chatSupported,chatRecovery,recoverChatSession,openChatTerminal,chatAttachmentsSupported,buildChatComposer,sendChat,recoverChatSend,loadChatState,applyChatReceipt,uploadChatFiles,pasteChat,scheduleChatPoll,stopChatPolling,openNativeChat,allSessions,chatReceiptCopy,returnToBoard,readChatClipboard,accountDisplay,sessionAccountLabel,closeChatToolsOutside,closeChatToolsEscape,drawDetail,refreshDetail,loadCapabilities,matches,recoverConnection,networkOffline,poll,select,focusDetailBack,restoreSelectedCardFocus,showLogin,lock,beginAuthEpoch,resizeChatInput,updateViewport,draftKeydown,configureTerminalKeyboard,queueTerminalScroll,flushTerminalScroll,terminalScrollEnd,resetTerminalScroll,renderAttention,chatPollDelay,pullRefresh,readingScroll,renderJump,pullDistance,listScroll,setReading,renderPrompt,promptAction,renderUsage,loadUsage,applyTheme,setTheme,updateThemeColor,haptic,navTransition,setDetailShown,chatVisible,sheetRelease,BottomSheet,sheet,openSettings,closeSettings,setTyping,pinchFontSize,setTerminalFontSize,loadXterm,assetUrl,syncEvents,closeEvents,eventsHealthy,renderFreshness,schedule,touchDevice,togglePhaseFilter,renderCounts,createLongPress,swipeIntent,swipeRelease,groupMessageRows,setTextSize,applyTextSize,renderConnectivity,terminalForSession,swipeActionFor,openMessageMenu,openCardMenu,messageActions,outboxShape,outboxMatches,outboxOrigin,settleOutbox,markOutbox,retryOutbox,renderAttachmentTiles,attachmentThumb,sendUpload,openActionSheet,closeActionSheet,setListCollapsed,closeSwipe,settleSwipe,prepareSwipe,runSwipeAction,GESTURE,setChromeVisible,toggleChrome,revealChrome,isChromeTap,snapshotAnnounced,updateChatComposer,capabilitiesRevision,toolKindOf,userMessageParts,formatElapsed,tickWorking,renderTerminalMarks,renderDetailTerminal,terminalsAnnounced,goToSessionTerminal,rememberTerminal,terminalMenu,updateTerminalMenu,chooseTerminalMenu,clearTerminalMenu,renderNewSession,openNewSession,startNewSession,startAppServer,rememberConversationView,restoreConversationView,conversationIdentity,initiatorOf,initiatorLabel,documentKeydown,sessionCategoryOf,setSessionCategory,renderSessionCategories,prepareSessionListFor,sessionCategoryKeydown,render,resetFilters,terminalTitle,renameTerminals,requestedSessionFrom,requestSessionOpen,openRequestedSession,answerOnOpen,hardReload,terminalKeyBytes,terminalKeyFromEvent,pressTerminalKey,toggleTerminalMod,clearTerminalMods,renderTerminalMods,draftBeforeInput,terminalDocumentKey,xtermKeyEvent,renderHardware,loadHardware,startDictation,stopDictation,dictationText,toggleDraftDictation,renderDictation,DICTATION_LISTENING,DICTATION_ERRORS,DICTATION_PREPARING,DICTATION_STALLED,DICTATION_ENDED_AT_ONCE,DICTATION_INTERRUPTED,DICTATION_NOT_STARTED,DICTATION_SILENCE_END,DICTATION_CHANGED,DICTATION_ENDING,DICTATION_STUCK,DICTATION_PARKED,dropParkedDictation,bindDraftInput,insertChatText,reloadForUpdate,checkWebVersion,unsavedWork,detailMetaChildren,updateBannerPressed,manualRefresh,listNavigationKeydown,sessionUnread,markSeen,quickReplies,saveQuickReplies,openQuickReplies,terminalEndedCopy,terminalContextCopy,sessionForTerminal,showTerminalEnded,reopenEndedTerminal,csrfRetryable,tidySession,sessionRemoved,removeSession,showSessionAgain,markOpened,groupOf,chatPlaceholder,applyDock,dockWidth,boardCovered,boardKeysBlocked,noteDockSide,toggleDock,redock,finishTerminalClose,renderKeyboardRoom})",
     context,
   );
   api.state.csrf = "csrf-test";
@@ -243,133 +243,6 @@ test("routing uses runtime identity; Codex accounts preserve home isolation", ()
     c.accountOf({ agent: "codex", home: ".codex-example" }),
     "codex:.codex-example",
   );
-});
-
-test("cross-host transfer keeps the source Codex home or requires an explicit target account", () => {
-  const c = client();
-  const source = {
-    host: "workstation",
-    hostLabel: "Workstation",
-    agent: "codex",
-    home: ".codex-example",
-    account: "Sample profile",
-  };
-  c.state.csrf = "csrf-test";
-  c.state.capabilities = {
-    terminal: { available: true },
-    hosts: [{
-      name: "homeserver",
-      label: "Home server",
-      agents: [{
-        id: "codex",
-        accounts: [
-          { id: "codex:.codex-secondary", label: "업무" },
-          { id: "codex:.codex-example", label: "Sample profile" },
-        ],
-      }],
-    }],
-  };
-  c.state.route = { host: "homeserver", agent: "codex", account: "" };
-  c.populateAccount(source);
-  assert.equal(c.get("route-account").value, "codex:.codex-example");
-
-  c.state.capabilities.hosts[0].agents[0].accounts = [
-    { id: "codex:.codex-secondary", label: "업무" },
-  ];
-  c.state.route.account = "";
-  c.populateAccount(source);
-  assert.equal(c.get("route-account").value, "");
-  assert.equal(c.get("route-account").children[0].textContent, "대상 계정을 선택하세요");
-  assert.equal(c.get("continue-open").disabled, true);
-  assert.match(c.get("continue-open").textContent, /이 기기로 넘기기/);
-  assert.match(c.get("continue-note").textContent, /계정을 직접 선택/);
-});
-
-test("transfer plan states interruption, copied workspace, exclusions, and fresh destination", () => {
-  const c = client();
-  c.state.capabilities = {
-    hosts: [{ name: "homeserver", label: "Home server", agents: [{
-      id: "codex",
-      label: "Codex",
-      accounts: [{ id: "codex:.codex-example", label: "Sample profile" }],
-    }] }],
-  };
-  const source = {
-    hostLabel: "Workstation",
-    agent: "codex",
-    account: "Sample profile",
-  };
-  const target = { host: "homeserver", agent: "codex", account: "codex:.codex-example" };
-  const plan = {
-    allowed: true,
-    id: "transfer-plan",
-    mode: "transfer",
-    transfer: {
-      sourceHostLabel: "Workstation",
-      targetHostLabel: "Home server",
-      requiresInterrupt: true,
-      destinationNote: "Worktrees/sample-app-20300101T0900",
-      workspace: {
-        root: "/home/demo/projects/sample-app",
-        cwdRelative: "sample-app",
-        git: true,
-        head: "1234567890abcdef",
-        branch: "feature/mobile",
-        fileCount: 14,
-        bytes: 1048576,
-        excluded: [".git", "node_modules"],
-        warnings: ["일부 생성 파일은 제외됩니다."],
-      },
-    },
-  };
-  c.renderPlan(source, plan, target);
-  const body = textOf(c.get("plan-body"));
-  assert.match(body, /Workstation.*sample-app.*Home server/);
-  assert.match(body, /진행 중인 응답을 중단하고/);
-  assert.match(body, /14개 파일.*1MB/);
-  assert.match(body, /브랜치 feature\/mobile.*기준 12345678/);
-  assert.match(body, /제외 항목: \.git · node_modules/);
-  assert.match(body, /왕복 인계도 매번 새 폴더/);
-  assert.match(body, /Worktrees\/sample-app/);
-  assert.equal(c.get("plan-launch").textContent, "중단하고 Home server로 넘기기");
-
-  plan.transfer.requiresInterrupt = false;
-  c.renderPlan(source, plan, target);
-  assert.match(textOf(c.get("plan-body")), /진행 중인 응답은 없습니다/);
-  assert.equal(c.get("plan-launch").textContent, "Home server로 넘기기");
-});
-
-test("transfer launch shows interruption progress and reports the new execution host", async () => {
-  const calls = [];
-  let release;
-  const c = client(async (url, options) => {
-    calls.push({ url, options });
-    if (url === "/api/launch")
-      return await new Promise((resolve) => {
-        release = () => resolve({
-          ok: true,
-          status: 200,
-          json: async () => ({ terminal: { id: "transfer-terminal", title: "project" }, mode: "transfer" }),
-        });
-      });
-    return { ok: true, status: 200, json: async () => ({ terminals: [] }) };
-  });
-  c.state.plan = {
-    id: "transfer-plan",
-    allowed: true,
-    mode: "transfer",
-    transfer: { requiresInterrupt: true, targetHostLabel: "Home server" },
-  };
-  const pending = c.launchPlan();
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(c.state.launchBusy, true);
-  assert.match(textOf(c.get("plan-body")), /응답 중단·파일 복사·대상 실행 준비 중/);
-  assert.equal(c.get("plan-launch").disabled, true);
-  assert.equal(c.get("plan-close").disabled, true);
-  release();
-  await pending;
-  assert.equal(calls.filter((call) => call.url === "/api/launch").length, 1);
-  assert.match(c.get("toast").textContent, /실제 실행 위치가 Home server로 바뀌었습니다/);
 });
 
 test("mutating requests carry CSRF and never place credentials in a URL", async () => {
@@ -1128,26 +1001,8 @@ test('터미널 정리 closes only the picked terminals, one by one, then says h
   assert.equal(c.state.terminalTidy, null);
 });
 
-test("capability and filter refresh retain selected choices and block missing accounts or offline hosts", () => {
+test("filter refresh retains a selected choice that is temporarily missing", () => {
   const c = client();
-  const source = { key: "source", host: "workstation", agent: "codex", home: ".codex-example" };
-  c.state.selected = source.key;
-  c.state.route = { host: "homeserver", agent: "codex", account: "chosen-account" };
-  c.state.capabilities = { terminal: { available: true }, hosts: [
-    { name: "workstation", online: true },
-    { name: "homeserver", online: true, agents: [{ id: "codex", accounts: [{ id: "another-account", available: true }] }] },
-  ] };
-  c.populateRoute(source);
-  assert.equal(c.state.route.account, "chosen-account");
-  assert.equal(c.get("route-account").value, "chosen-account");
-  assert.equal(c.get("continue-open").disabled, true);
-  c.state.capabilities.hosts[1].agents[0].accounts.push({ id: "chosen-account", available: true });
-  c.populateRoute(source);
-  assert.equal(c.get("continue-open").disabled, false);
-  c.state.capabilities.hosts[0].online = false;
-  c.updateContinue(source);
-  assert.equal(c.get("continue-open").disabled, true);
-  assert.match(c.get("continue-note").textContent, /열린 목록/);
   c.state.filters.project = "temporarily-missing";
   c.renderFilters([]);
   const field = c.get("filter-fields").children.find((item) => item.children[0].id === "filter-project");
@@ -2389,21 +2244,38 @@ for (const file of fs.readdirSync(path.join(__dirname, 'parity')).filter((file) 
   }
 }
 
-test('environment changes live in a native disclosure that starts closed and retains the existing controls', () => {
-  const c = client(undefined, noChatTimers);
-  const details = c.buildContinuePanel({ host: 'workstation', agent: 'codex', home: '.codex-example', id: 'session', key: 'source-key' });
-  assert.equal(details.tagName, 'DETAILS');
-  assert.equal(details.className, 'continue-disclosure');
-  assert.ok(!details.open);
-  assert.equal(details.hidden, false);
-  assert.equal(details.children[0].tagName, 'SUMMARY');
-  assert.equal(details.children[0].textContent, '다른 기기·계정에서 이어가기');
-  const panel = details.children[1];
-  assert.equal(panel.className, 'continue-panel');
-  const controls = panel.children[1].children.map((field) => field.children[1].id);
-  assert.deepEqual(controls, ['route-host', 'route-agent', 'route-account']);
-  assert.equal(panel.children[2].children[1].id, 'continue-open');
-  assert.equal(typeof panel.children[2].children[1].events.click, 'function');
+test('the conversation offers no other device or account, and a plan always targets the session itself', async () => {
+  const plans = [];
+  const c = client(async (url, options) => {
+    if (url === '/api/plan') {
+      plans.push(JSON.parse(options.body));
+      return { ok: true, status: 200, json: async () => ({ id: 'plan', allowed: false, mode: 'attach', reason: 'fixture', warnings: [] }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ capability: { supported: true }, phase: 'idle', route: JSON.parse(options.body).source }) };
+  }, noChatTimers);
+  const { s } = selectChat(c, { home: '.codex-example' });
+  c.state.capabilities = { terminal: { available: true }, hosts: [{ name: s.host, label: 'Workstation', online: true,
+    agents: [{ id: 'codex', accounts: [{ id: 'codex:.codex-example', available: true }, { id: 'codex:.codex-other', available: true }] },
+             { id: 'claude', accounts: [{ id: 'claude:default', available: true }] }] },
+    { name: 'homeserver', label: 'Home server', online: true, agents: [{ id: 'codex', accounts: [{ id: 'codex:.codex-example', available: true }] }] }] };
+  c.render();
+  const text = textOf(c.get('detail'));
+  assert.doesNotMatch(text, /다른 기기·계정에서 이어가기|어디서 이어갈까요|기존 터미널에서 직접 열기/);
+  const ids = (node) => [node.id, ...(node.children || []).flatMap(ids)].filter(Boolean);
+  const shown = ids(c.get('detail'));
+  assert.ok(shown.includes('chat-input'), 'the composer is still drawn');
+  for (const id of ['route-host', 'route-agent', 'route-account', 'continue-open', 'continue-note', 'account-context'])
+    assert.equal(shown.includes(id), false, id);
+  const classes = (node) => [node.className, ...(node.children || []).flatMap(classes)].filter(Boolean);
+  assert.equal(classes(c.get('detail')).some((name) => /continue-|route-form|resume-fallback/.test(name)), false);
+  for (const name of ['buildContinuePanel', 'populateRoute', 'populateAgent', 'populateAccount', 'updateContinue'])
+    assert.equal(vm.runInContext(`typeof ${name}`, c.context), 'undefined', name);
+  // Even a leftover choice of another device or account in the old state is never sent.
+  c.state.route = { host: 'homeserver', agent: 'claude', account: 'claude:default' };
+  await c.preparePlan();
+  assert.equal(plans.length, 1);
+  assert.deepEqual(plans[0].target, { host: s.host, agent: 'codex', account: 'codex:.codex-example' });
+  assert.equal(plans[0].resume, undefined);
 });
 
 test('a confirmed native turn failure clears its submitted draft while an unaccepted failure preserves it', () => {
@@ -2665,35 +2537,6 @@ test('clipboard images and paste-event file items upload to their exact session 
   assert.equal(JSON.parse(decodeURIComponent(uploads[1].headers['X-Chat-Source'])).id, entry.source.id);
   assert.match(entry.text, /붙여넣은 사진/);
   assert.equal(entry.attachments.length, 2);
-});
-
-test('account settings group named environments without merging identities or implying verified login', () => {
-  const c = client(undefined, noChatTimers);
-  const personal = { id: 'codex:.codex-lab-sample', label: '실험 환경 · sample', scope: 'lab',
-    scopeLabel: '실험 환경', accountKey: 'sample', accountLabel: 'sample', home: '.codex-lab-sample', identityVerified: false, available: true };
-  const standard = { ...personal, id: 'codex:.codex-sample', label: '공용 환경 · sample', scope: 'shared', scopeLabel: '공용 환경', home: '.codex-sample' };
-  c.state.capabilities = { terminal: { available: true }, hosts: [{ name: 'workstation', label: 'Workstation', online: true,
-    agents: [{ id: 'codex', accounts: [personal, standard] }] }] };
-  const { s } = selectChat(c, { home: '.codex-lab-sample' });
-  c.state.route = { host: 'workstation', agent: 'codex', account: personal.id };
-  c.populateAccount(s);
-  const select = c.get('route-account');
-  assert.equal(select.value, personal.id);
-  assert.deepEqual(select.children.map((child) => child.tagName), ['OPTGROUP', 'OPTGROUP']);
-  assert.deepEqual(select.children.map((child) => child.label), ['실험 환경', '공용 환경']);
-  const options = select.children.flatMap((group) => group.children);
-  assert.deepEqual(options.map((option) => option.value), [personal.id, standard.id]);
-  assert.match(options[0].textContent, /실험 환경 · sample · 현재 사용 중/);
-  assert.equal(options[1].textContent, '공용 환경 · sample');
-  assert.doesNotMatch(options.map((option) => option.textContent).join(' '), /인증 완료|로그인 확인/);
-  assert.equal(c.sourceOf(s).home, personal.home);
-  select.value = standard.id; select.onchange();
-  assert.equal(c.state.route.account, standard.id);
-  assert.equal(c.sourceOf(s).home, personal.home);
-  assert.equal(c.allSessions()[0].account, personal.label);
-  const disclosure = c.buildContinuePanel(s);
-  assert.match(textOf(disclosure), /계정 설정/);
-  assert.match(textOf(disclosure), /같은 이름도 로그인은 별도로 관리/);
 });
 
 test('native destination account display uses the exact profile label and never exposes its home as an account name', async () => {
@@ -3393,27 +3236,6 @@ test('UI preferences and startup cleanup never read or remove another applicatio
   assert.deepEqual(reads, ['sessionholic:ui:fontSize']);
   assert.deepEqual(removed, ['sessionholic:selected', 'sessionholic:filters', 'sessionholic:showOld']);
   assert.deepEqual(writes, [['sessionholic:ui:screenReaderMode', 'true']]);
-});
-
-test('arbitrary environment metadata determines account groups and descriptions without changing source identity', () => {
-  const c = client(undefined, noChatTimers); const { s } = selectChat(c, { home: '.codex-example' });
-  const profiles = [
-    { id: 'codex:.codex-example', scope: 'research-team', scopeLabel: '연구 환경', accountLabel: 'Sample profile',
-      scopeDescription: '이 환경은 연구 프로젝트용 실행 설정입니다.', available: true },
-    { id: 'codex:.codex-secondary', scope: 'personal', scopeLabel: '자율 설정', label: 'Secondary profile', available: true },
-  ];
-  c.state.capabilities = { terminal: { available: true }, hosts: [{ name: 'workstation', online: true,
-    agents: [{ id: 'codex', accounts: profiles }] }] };
-  c.state.route = { host: 'workstation', agent: 'codex', account: profiles[0].id };
-  c.populateAccount(s);
-  assert.deepEqual(c.get('route-account').children.map((group) => group.label), ['연구 환경', '자율 설정']);
-  assert.equal(c.get('route-account').value, profiles[0].id);
-  assert.match(c.get('account-context').textContent, /연구 프로젝트용 실행 설정/);
-  assert.equal(c.sourceOf(s).home, '.codex-example');
-  assert.doesNotMatch(c.get('account-context').textContent, /인증 완료|로그인 확인/);
-  profiles.forEach((profile) => { delete profile.scope; delete profile.scopeLabel; });
-  c.populateAccount(s);
-  assert.equal(c.get('route-account').children.some((child) => child.tagName === 'OPTGROUP'), false);
 });
 
 test('first-run, empty-session and unavailable-host views give the installer a concrete next action', () => {
@@ -7521,7 +7343,7 @@ test('typing on a phone folds the conversation chrome, sending keeps the keyboar
   send.events.pointerdown({ preventDefault() { prevented++; } });
   assert.equal(prevented, 1, 'focus is kept only while typing');
   const css = styleSheet();
-  for (const part of ['.conversation-bar', '.continue-disclosure', '.chat-toolbar', '.detail-meta'])
+  for (const part of ['.conversation-bar', '.chat-toolbar', '.detail-meta'])
     assert.match(css, new RegExp(`\\.detail-pane\\.is-typing ${part.replace('.', '\\.')}`));
 });
 
@@ -12875,8 +12697,6 @@ test('the terminal button opens the session terminal already open instead of pla
   assert.equal(c.context.openedTerminal.id, exact.id);
   assert.match(c.context.toasts[0], /같은 대화에 연결/);
   assert.equal(c.context.planned, 1);
-  assert.equal(c.state.route.host, s.host);
-  assert.equal(c.state.route.account, 'codex:' + s.home);
   // None live for this session (ended, or another session's): a plan as before.
   c.state.terminals = [{ ...exact, alive: false }, { ...exact, id: 'c'.repeat(32), nativeSource: { ...exact.nativeSource, id: 'other' } }];
   c.openChatTerminal(s);
@@ -17962,7 +17782,7 @@ test('터미널 크기는 포커스를 받은 창만 보내고 재포커스 때 
 
 test('통합 터미널은 작성창을 유지하고 대화 목록과 질문 카드를 숨긴다', () => {
   const css = styleSheet();
-  assert.match(css, /is-terminal-mode > :not\(\.detail-head\):not\(\.detail-mode-tabs\):not\(\.detail-terminal-host\):not\(\.chat-composer\):not\(\.continue-disclosure\) \{ display: none !important;/);
+  assert.match(css, /is-terminal-mode > :not\(\.detail-head\):not\(\.detail-mode-tabs\):not\(\.detail-terminal-host\):not\(\.chat-composer\) \{ display: none !important;/);
   assert.match(css, /has-session-composer \.draft-panel \{ display: none;/);
   assert.doesNotMatch(css, /is-record-mode > \.chat-composer[^}]*display:\s*none/);
 });

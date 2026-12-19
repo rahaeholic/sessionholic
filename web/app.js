@@ -4674,7 +4674,6 @@ function select(key) {
   state.selected = key;
   stopChatPolling();
   state.detailFor = null;
-  state.route = null;
   // The conversation read that render() starts checks this, so it is set
   // first; setDetailShown then switches the screen (and syncs live updates).
   const wasShown = state.detailShown;
@@ -5011,7 +5010,7 @@ function drawDetail(s) {
   const bot = sessionCategoryOf(s) === "bot";
   const context = el("details", "work-context"); context.id = "work-context"; context.hidden = true;
   pane.append(bar, ...(bot ? [] : [context]), sync, ...(bot ? [] : [buildQuestionPin()]), list, jump, hint,
-    ...(bot ? [botWatchNotice(s)] : [buildChatComposer(s), buildContinuePanel(s)]));
+    ...(bot ? [botWatchNotice(s)] : [buildChatComposer(s)]));
   setChromeVisible(state.chromeVisible);
   renderSessionRelations(s);
   renderDetailMode();
@@ -8914,8 +8913,6 @@ function updateChatComposer(entry, selected = selectedSession() || null, { defer
   $("chat-terminal").disabled = state.launchBusy || oneShot;
   $("chat-terminal").hidden = oneShot;
   if (sessionComposerTerminal(selected)) $("chat-terminal").hidden = true;
-  const continuation = $("detail").querySelector?.(".continue-disclosure");
-  if (continuation) continuation.hidden = oneShot;
   const native = terminalInfo(state.terminal).nativeSource;
   $("chat-native-open").hidden = !native || chatKey(native) === chatKey(entry.source) || !state.terminalAlive;
   const openTerminalRow = terminalForSession(selected);
@@ -11605,7 +11602,6 @@ async function recoverChatSession(s) {
   const recovery = chatRecovery(entry);
   if (!recovery || entry.recovering) return;
   if (recovery.action === "resume_session") {
-    state.route = { host: s.host, agent: s.agent, account: accountOf(s) };
     return preparePlan({ resume: true, inline: true });
   }
   const authEpoch = state.authEpoch;
@@ -11649,8 +11645,6 @@ function openChatTerminal(s) {
   if (chatRecovery(chatEntry(s))) return recoverChatSession(s);
   if (s.nativeSource) { toast("이 실행의 터미널이 종료됐습니다. 새로고침 후 세션 목록에서 선택해 주세요."); return; }
   if (open) toast("기존 터미널의 연결을 확인하지 못해, 같은 대화에 연결하는 방법을 확인합니다.");
-  state.route = { host: s.host, agent: s.agent, account: accountOf(s) };
-  populateRoute(s);
   preparePlan({ inline: true });
 }
 function openNativeChat(terminal) {
@@ -13301,229 +13295,9 @@ function formatBytes(bytes) {
   }
   return `${value.toLocaleString("ko-KR", { maximumFractionDigits: 1 })}${unit}`;
 }
-function buildContinuePanel(s) {
-  const disclosure = el("details", "continue-disclosure");
-  disclosure.hidden = sessionOneShot(s);
-  disclosure.append(el("summary", null, "다른 기기·계정에서 이어가기"));
-  const panel = el("section", "continue-panel");
-  panel.setAttribute("aria-label", "이어서 사용할 환경 선택");
-  const heading = el("div", "continue-heading");
-  heading.append(
-    el("h2", null, "어디서 이어갈까요?"),
-    el("span", null, "기기와 실행 환경을 변경합니다"),
-  );
-  const form = el("div", "route-form");
-  for (const [id, label] of [
-    ["route-host", "기기"],
-    ["route-agent", "에이전트"],
-    ["route-account", "계정 설정"],
-  ]) {
-    const field = el("label", "route-field");
-    field.append(el("span", null, label));
-    const select = el("select");
-    select.id = id;
-    field.append(select);
-    form.append(field);
-  }
-  const actions = el("div", "continue-actions");
-  const note = el("p", "continue-note");
-  note.id = "continue-note";
-  const action = button("터미널 열기 ↗", "primary", () => preparePlan());
-  action.id = "continue-open";
-  actions.append(note, action);
-  panel.append(heading, form, actions);
-  const accountContext = el("p", "account-context", "실행 환경과 프로필은 설치한 서버의 설정을 따릅니다. 같은 이름도 로그인은 별도로 관리됩니다.");
-  accountContext.id = "account-context";
-  panel.append(accountContext);
-  if (s.resume) {
-    const fallback = el("details", "resume-fallback");
-    fallback.append(el("summary", null, "기존 터미널에서 직접 열기"));
-    const row = el("div");
-    row.append(
-      el("code", null, s.resume),
-      button("명령 복사", "copy", async () => {
-        try {
-          await navigator.clipboard.writeText(s.resume);
-          toast("재개 명령을 복사했습니다.");
-        } catch {
-          toast("클립보드에 접근할 수 없습니다.");
-        }
-      }),
-    );
-    fallback.append(row);
-    panel.append(fallback);
-  }
-  queueMicrotask(() => populateRoute(s));
-  disclosure.append(panel);
-  return disclosure;
-}
-function populateRoute(s) {
-  if (!$("route-host") || state.selected !== s.key) return;
-  const hosts = state.capabilities?.hosts || [];
-  const preserve = !!state.route;
-  state.route = state.route || {
-    host: s.host,
-    agent: s.agent,
-    account: accountOf(s),
-  };
-  const hostSelect = $("route-host");
-  hostSelect.replaceChildren();
-  for (const host of hosts) {
-    const option = new Option(
-      `${host.label}${host.online ? "" : " · 연결 확인 필요"}`,
-      host.name,
-    );
-    hostSelect.append(option);
-  }
-  if (!hosts.some((h) => h.name === state.route.host)) {
-    hostSelect.append(
-      new Option(s.hostLabel || state.route.host, state.route.host),
-    );
-  }
-  hostSelect.value = state.route.host;
-  hostSelect.onchange = () => {
-    state.route = {
-      host: hostSelect.value,
-      agent: state.route.agent,
-      account: state.route.account,
-    };
-    populateAgent(s, false);
-  };
-  populateAgent(s, preserve);
-}
-function populateAgent(s, preserve = false) {
-  const host = capsHost(state.route.host);
-  const agents = host?.agents || [];
-  const select = $("route-agent");
-  select.replaceChildren();
-  for (const agent of agents)
-    select.append(
-      new Option(agent.label || AGENTS[agent.id] || agent.id, agent.id),
-    );
-  if (!agents.some((a) => a.id === state.route.agent) && !preserve)
-    state.route.agent = agents[0]?.id || s.agent;
-  if (!agents.some((a) => a.id === state.route.agent))
-    select.append(
-      new Option(
-        `${AGENTS[state.route.agent] || state.route.agent}${preserve ? " · 확인 필요" : ""}`,
-        state.route.agent,
-      ),
-    );
-  select.value = state.route.agent;
-  select.onchange = () => {
-    state.route.agent = select.value;
-    state.route.account = "";
-    populateAccount(s);
-  };
-  populateAccount(s, preserve);
-}
-function populateAccount(s, preserve = false) {
-  const accounts =
-    capsAgent(state.route.host, state.route.agent)?.accounts || [];
-  const select = $("route-account");
-  select.replaceChildren();
-  const crossHost = state.route.host !== s.host;
-  const current = accounts.find(
-    (a) => a.id === state.route.account && (preserve || a.available !== false),
-  );
-  const sourceAccount = accounts.find(
-    (a) => a.id === accountOf(s) && a.available !== false,
-  );
-  const retainedMissing = preserve && !!state.route.account && !current;
-  const match = current || (!retainedMissing ? sourceAccount : null);
-  const needsChoice = crossHost && !match && !retainedMissing && accounts.length > 0;
-  if (match) state.route.account = match.id;
-  if (needsChoice)
-    select.append(new Option("대상 계정을 선택하세요", ""));
-  const groups = new Map();
-  const grouped = accounts.some((account) => account.scope || account.scopeLabel);
-  for (const account of accounts) {
-    const actualSource = state.route.host === s.host && state.route.agent === s.agent && account.id === accountOf(s);
-    const option = new Option(
-      `${accountDisplay(account)}${actualSource ? " · 현재 사용 중" : ""}${account.available === false ? " · 사용 불가" : ""}`,
-      account.id,
-    );
-    option.disabled = account.available === false;
-    if (!grouped) select.append(option);
-    else {
-      const scope = account.scope || account.scopeLabel || "other";
-      if (!groups.has(scope)) {
-        const group = el("optgroup");
-        group.label = account.scopeLabel || "다른 실행 환경";
-        groups.set(scope, group);
-        select.append(group);
-      }
-      groups.get(scope).append(option);
-    }
-  }
-  if (retainedMissing)
-    select.append(new Option(`${state.route.account} · 확인 필요`, state.route.account));
-  if (!match && !retainedMissing)
-    state.route.account = needsChoice
-      ? ""
-      : accounts.find((a) => a.available !== false)?.id || "";
-  if (!accounts.length && !retainedMissing) select.append(new Option("사용할 계정 없음", ""));
-  select.value = state.route.account;
-  select.onchange = () => {
-    state.route.account = select.value;
-    updateContinue(s);
-  };
-  updateContinue(s);
-}
-function updateContinue(s) {
-  const crossHost = state.route.host !== s.host;
-  const same =
-    state.route.host === s.host &&
-    state.route.agent === s.agent &&
-    state.route.account === accountOf(s);
-  const account = capsAgent(
-    state.route.host,
-    state.route.agent,
-  )?.accounts?.find((a) => a.id === state.route.account);
-  const accountContext = $("account-context");
-  if (accountContext) accountContext.textContent = `${account?.scopeDescription || "실행 환경과 프로필은 설치한 서버의 설정을 따릅니다."} 같은 이름도 로그인은 별도로 관리됩니다.`;
-  const hasAvailableAccounts = !!capsAgent(
-    state.route.host,
-    state.route.agent,
-  )?.accounts?.some((a) => a.available !== false);
-  const terminal = state.capabilities?.terminal;
-  const offline = capsHost(s.host)?.online === false || capsHost(state.route.host)?.online === false;
-  const ready = !!(
-    state.csrf &&
-    state.route.account &&
-    account && account.available !== false &&
-    terminal?.available && !offline
-  );
-  $("continue-open").disabled = !ready || state.launchBusy;
-  $("continue-open").textContent = crossHost
-    ? "이 기기로 넘기기 ↗"
-    : same
-      ? "터미널 열기 ↗"
-      : "이 설정으로 이어가기 ↗";
-  $("continue-note").textContent = !state.capabilities
-    ? "연결 환경을 확인하고 있습니다."
-    : offline
-      ? "출발·대상 기기 연결을 확인해 주세요. 열어 둔 터미널은 열린 목록에서 확인할 수 있습니다."
-    : !terminal?.available
-      ? terminal?.reason || "터미널 실행 환경이 아직 준비되지 않았습니다."
-      : !state.route.account
-        ? crossHost && hasAvailableAccounts
-          ? "대상 기기의 계정을 직접 선택해 주세요."
-          : "사용 가능한 계정이 없습니다."
-        : !account
-          ? "선택한 계정을 확인하지 못했습니다. 선택은 유지됩니다. 연결 후 다시 확인해 주세요."
-        : account.available === false
-          ? account.reason || "이 계정을 사용할 수 없습니다."
-          : crossHost
-            ? `실제 실행 위치가 ${hostLabel(state.route.host)}로 바뀝니다. 코드·미커밋 변경과 최근 대화가 새 작업 폴더로 옮겨집니다.`
-            : same
-              ? "현재 환경으로 연결합니다."
-              : "작업 맥락을 전달할 수 있는지 먼저 확인합니다.";
-}
-
 async function preparePlan({ resume = false, inline = false } = {}) {
   const s = selectedSession();
-  if (!s || !state.route) return;
+  if (!s) return;
   if (chatOneShot(chatEntry(s))) { toast(ONE_SHOT_NO_INPUT); return; }
   const bot = botRequestForNative(sourceOf(s));
   if (bot) { selectBotRequest(botGroupKey(bot)); return; }
@@ -13532,7 +13306,8 @@ async function preparePlan({ resume = false, inline = false } = {}) {
     return;
   }
   if (resume && chatRecovery(chatEntry(s))?.action !== "resume_session") return;
-  const target = resume ? { host: s.host, agent: s.agent, account: accountOf(s) } : { ...state.route };
+  // Only the session's own host, agent and account: another device or account is no longer offered.
+  const target = { host: s.host, agent: s.agent, account: accountOf(s) };
   const run = ++state.planRun;
   state.plan = null;
   state.planInline = inline ? inlineTerminalRef(s) : null;
@@ -13576,135 +13351,46 @@ function renderPlan(s, plan, target) {
   $("plan-title").textContent = plan.allowed
     ? plan.mode === "resume"
       ? "같은 세션을 다시 열까요?"
-      : plan.mode === "transfer"
-      ? "새 작업 폴더로 옮길까요?"
       : plan.mode === "reconnect"
       ? "열어 둔 터미널로 돌아갑니다"
-      : plan.mode === "attach"
-        ? "이 작업으로 돌아갑니다"
-        : "작업 맥락을 이어갑니다"
-    : "지금은 전환할 수 없습니다";
+      : "이 작업으로 돌아갑니다"
+    : "지금은 열 수 없습니다";
   const body = $("plan-body");
   body.replaceChildren();
   const route = el("div", "plan-route");
-  const transfer = plan.mode === "transfer" ? plan.transfer || {} : null;
-  if (transfer) {
-    const workspace = transfer.workspace || {};
-    route.append(
-      el("span", null, "출발 · 실제 작업 위치"),
-      el(
-        "strong",
-        null,
-        [transfer.sourceHostLabel || s.hostLabel,
-          workspace.cwdRelative && workspace.cwdRelative !== "."
-            ? workspace.cwdRelative
-            : workspace.projectName || workspace.root]
-          .filter(Boolean)
-          .join(" · "),
-      ),
-      el("span", "plan-route-arrow", "↓"),
-      el("span", null, "도착 · 새 작업 폴더"),
-      el(
-        "strong",
-        null,
-        targetLabel(target),
-      ),
-    );
-    body.append(route);
-    body.append(
-      el(
-        "p",
-        "plan-summary",
-        transfer.requiresInterrupt
-          ? "진행 중인 응답을 중단하고, 코드·미커밋 변경·최근 대화를 새 작업 폴더로 옮깁니다. 원본 파일·기록은 남습니다."
-          : "진행 중인 응답은 없습니다. 코드·미커밋 변경·최근 대화를 새 작업 폴더로 옮깁니다. 원본 파일·기록은 남습니다.",
-      ),
-    );
-    const metrics = [];
-    if (Number.isFinite(workspace.fileCount))
-      metrics.push(`${workspace.fileCount.toLocaleString("ko-KR")}개 파일`);
-    const size = formatBytes(workspace.bytes);
-    if (size) metrics.push(size);
-    const sourceDetails = [
-      workspace.git === true ? "Git 작업 폴더" : "",
-      typeof workspace.git === "string" && workspace.git
-        ? `Git ${workspace.git}`
-        : "",
-      workspace.branch ? `브랜치 ${workspace.branch}` : "",
-      workspace.head ? `기준 ${String(workspace.head).slice(0, 8)}` : "",
-    ].filter(Boolean);
-    if (metrics.length || sourceDetails.length)
-      body.append(
-        el("p", "plan-preserve", [...metrics, ...sourceDetails].join(" · ")),
-      );
-    const excluded = Array.isArray(workspace.excluded)
-      ? workspace.excluded.map((item) => typeof item === "string" ? item : item?.path || item?.name).filter(Boolean)
-      : [];
-    if (excluded.length)
-      body.append(
-        el("p", "plan-preserve", `제외 항목: ${excluded.join(" · ")}`),
-      );
-    body.append(
-      el(
-        "p",
-        "plan-preserve",
-        `대상 기기에 새 폴더를 만듭니다. 원본 폴더를 덮어쓰지 않으며, 왕복 인계도 매번 새 폴더를 사용합니다.${transfer.destinationNote ? ` ${transfer.destinationNote}` : ""}`,
-      ),
-    );
-  } else {
-    route.append(
-      el("span", null, "현재 작업"),
-      el(
-        "strong",
-        null,
-        [s.hostLabel, AGENTS[s.agent], s.account].filter(Boolean).join(" · "),
-      ),
-      el("span", "plan-route-arrow", "↓"),
-      el("span", null, "이어서 사용할 환경"),
-      el("strong", null, targetLabel(target)),
-    );
-    body.append(route);
-  }
-  if (!transfer && s.cwd) {
+  route.append(
+    el("span", null, "현재 작업"),
+    el(
+      "strong",
+      null,
+      [s.hostLabel, AGENTS[s.agent], s.account].filter(Boolean).join(" · "),
+    ),
+    el("span", "plan-route-arrow", "↓"),
+    el("span", null, "열 환경"),
+    el("strong", null, targetLabel(target)),
+  );
+  body.append(route);
+  if (s.cwd) {
     const commit = s.sessionCommit ? ` · 세션 기록 커밋 ${s.sessionCommit.slice(0, 12)}` : "";
     body.append(el("p", "plan-preserve", `작업 폴더 ${s.cwd}${commit}`));
   }
-  if (plan.summary && !transfer) body.append(el("p", "plan-summary", plan.summary));
+  if (plan.summary) body.append(el("p", "plan-summary", plan.summary));
   if (!plan.allowed && plan.reason) body.append(el("p", "error", plan.reason));
-  const warningItems = [
-    ...(plan.warnings || []),
-    ...(transfer?.workspace?.warnings || []),
-  ];
+  const warningItems = [...new Set(plan.warnings || [])];
   if (warningItems.length) {
     const warningList = el("ul", "plan-warnings");
-    for (const warning of [...new Set([
-      ...(plan.warnings || []),
-      ...(transfer?.workspace?.warnings || []),
-    ])])
+    for (const warning of warningItems)
       warningList.append(el("li", null, String(warning)));
     body.append(warningList);
   }
-  if (!transfer)
-    body.append(
-      el(
-        "p",
-        "plan-preserve",
-        plan.mode !== "handoff"
-          ? "새 화면을 열어도 기존 작업 기록은 유지됩니다."
-          : "원본 대화는 그대로 두고, 대상 환경에 전달할 맥락을 준비합니다.",
-      ),
-    );
+  body.append(el("p", "plan-preserve", "새 화면을 열어도 기존 작업 기록은 유지됩니다."));
   $("plan-launch").disabled = !plan.allowed;
   $("plan-launch").textContent =
     plan.mode === "resume"
       ? "세션 다시 열기"
-      : plan.mode === "transfer"
-      ? `${transfer.requiresInterrupt ? "중단하고 " : ""}${transfer.targetHostLabel || hostLabel(target.host)}로 넘기기`
       : plan.mode === "reconnect"
       ? "열어 둔 터미널로 ↗"
-      : plan.mode === "attach"
-        ? "터미널 열기 ↗"
-        : "맥락 전달 후 열기 ↗";
+      : "터미널 열기 ↗";
 }
 function closePlan() {
   if (state.launchBusy) return;
@@ -13725,15 +13411,7 @@ async function launchPlan() {
   $("plan-cancel").disabled = true;
   $("plan-error").textContent = "";
   $("plan-body").append(
-    progress(
-      plan.mode === "transfer"
-        ? plan.transfer?.requiresInterrupt
-          ? "응답 중단·파일 복사·대상 실행 준비 중…"
-          : "파일 복사·대상 실행 준비 중…"
-        : plan.mode !== "handoff"
-        ? "터미널에 연결하고 있습니다…"
-        : "작업 맥락을 전달하고 터미널을 준비하고 있습니다…",
-    ),
+    progress("터미널에 연결하고 있습니다…"),
   );
   try {
     const result = await api("/api/launch", {
@@ -13752,11 +13430,7 @@ async function launchPlan() {
     assertAuthEpoch(authEpoch);
     if (result.goalLinkWarning) notice(result.goalLinkWarning);
     window.SessionholicGoals?.refresh?.();
-    if (plan.mode === "transfer" || result.mode === "transfer")
-      toast(
-        `실제 실행 위치가 ${plan.transfer?.targetHostLabel || hostLabel(plan.target?.host || "")}로 바뀌었습니다. 새 작업 폴더에서 이어가세요.`,
-      );
-    else if (result.reused)
+    if (result.reused)
       toast(
         "열어 둔 터미널에 다시 연결했습니다. 새 요청은 터미널에서 이어가세요.",
       );
@@ -13789,7 +13463,6 @@ async function launchPlan() {
       $("plan-close").disabled = false;
       $("plan-cancel").disabled = false;
       const s = selectedSession();
-      if (s && $("continue-open")) updateContinue(s);
       if (s) updateChatComposer(chatEntry(s));
     }
   }
@@ -13992,7 +13665,6 @@ function reopenEndedTerminal() {
   $("terminal-reopen").hidden = true;
   if (state.inlineTerminal) {
     leaveInlineTerminal({ loadChat: false });
-    state.route = { host: s.host, agent: s.agent, account: accountOf(s) };
     return preparePlan({ inline: true });
   }
   if (window.history.state?.[INSTANCE.historyKey] && window.history.state.view === "terminal") {
@@ -17151,8 +16823,6 @@ async function loadCapabilities(authEpoch = state.authEpoch, { refreshView = tru
   }
   if (!refreshView) return;
   render();
-  const s = selectedSession();
-  if (s && $("route-host")) populateRoute(s);
 }
 // What /api/capabilities depends on: the server process (bootId; a restarted
 // server has a new CSRF token), each host's reachability (a host that recovers

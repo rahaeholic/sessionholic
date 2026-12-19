@@ -1497,14 +1497,9 @@ class TmuxFixtureTest(unittest.TestCase):
         # Replace every native/SSH launch boundary with this local Python echo.
         with patch('launch.build_launch', return_value=spec), \
              patch('managed_launch.bind', side_effect=lambda value, *a, **kw: {**value, "nativeSource": native}), \
-             patch.object(flow.transfers, 'profiles', return_value=profiles), \
-             patch.object(flow.transfers, 'preview', return_value={"workspace": {"sourceEnvironment": "default"}}), \
-             patch.object(flow.transfers, 'execute', return_value={**spec, "transferId": "a" * 32,
-                          "destinationCwd": self.directory.name, "nativeSource": {**native, "host": "remote"}}), \
-             patch.object(flow.transfers, 'mark_started'):
-            for index, (mode, target_host, account) in enumerate((
-                    ("attach", "local", "codex:.codex"), ("handoff", "local", "codex:.codex-alt"),
-                    ("transfer", "remote", "codex:.codex-alt"))):
+             patch.object(flow.transfers, 'profiles', return_value=profiles):
+            # Only the session's own host and account opens (another device or account is refused).
+            for index, (mode, target_host, account) in enumerate((("attach", "local", "codex:.codex"),)):
                 plan = flow.plan({"source": ref, "target": {"host": target_host, "agent": "codex", "account": account}})
                 self.assertTrue(plan["allowed"])
                 self.assertEqual(plan["mode"], mode)
@@ -1521,7 +1516,7 @@ class TmuxFixtureTest(unittest.TestCase):
         replacement = terminal.TerminalManager(state_dir=self.directory.name, socket_name=self.socket)
         self.managers.append(replacement)
         self.assertEqual({row["id"]: row["nativeSource"] for row in replacement.list()}, expected)
-        self.assertEqual(self.launch_count.read_text(), "start\n" * 3)
+        self.assertEqual(self.launch_count.read_text(), "start\n")
 
     def test_terminal_limit_and_dead_sessions_are_not_implicitly_restarted(self):
         created = self.create()

@@ -147,7 +147,6 @@
   "tests/test_work_service.py",
   "tests/test_workflow.py",
   "tests/test_workspace.cjs",
-  "tests/transfer_preview_fixture.py",
   "tests/uiux_preview_fixture.py",
   "transfer.py",
   "transfer_native.py",

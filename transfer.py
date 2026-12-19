@@ -1,4 +1,4 @@
-"""Bounded SSH transfer coordinator for registered machines and fresh workspaces."""
+"""SSH helper coordinator for registered machines (remote calls, terminals, leftover transfer cleanup)."""
 import base64
 import hashlib
 import fcntl
@@ -22,7 +22,6 @@ import instance
 from launch import scrub_text
 import settings
 
-MAX_ARCHIVE = 128 * 1024 * 1024
 # PowerShell ends a single-quoted string at any of these (not only '); doubled, each stays literal.
 PS_SINGLE_QUOTES = "'\u2018\u2019\u201a\u201b"
 # The longest remote command a PC terminal is opened with (cmd.exe, a possible default shell,
@@ -43,12 +42,6 @@ PROFILE_FAILURE_TTL = 120
 RUNTIME_MODULES = ('collector.py', 'launch.py', 'transfer_native.py', 'transfer_workspace.py', 'transfer_worker.py',
                    'native_chat.py', 'attachments.py', 'managed_launch.py', 'settings.py', 'instance.py',
                    'agent_router.py', 'session_control.py', 'launcher_programs.py', 'history_native.py')
-# Prepare stages before a native session is bound; a failure there started nothing.
-PRE_BIND_STAGES = frozenset(('validate', 'import', 'build'))
-UNKNOWN_PREPARE = ('대상 준비 결과를 확인하지 못했습니다. 이미 작업이 시작되었을 수 있으므로 '
-                   '대상 기기의 작업 목록과 이전 기록을 확인해 주세요.')
-UNKNOWN_HANDOFF = ('원격 기기의 인계 준비 결과를 확인하지 못했습니다. 새 작업이 이미 시작됐을 수 있으므로 '
-                   '다시 실행하지 말고 그 기기의 작업 목록을 먼저 확인해 주세요.')
 # Only this versioned helper is installed. Credentials, dotfile profiles and hooks are not copied.
 # A call normally carries only the helper's SHA-256. When `worker-<sha>.pyz` is missing or
 # corrupt the bootstrap answers {"needRuntime": true} without running anything, and the
@@ -560,56 +553,6 @@ class Transfers:
                 'label': status['label'] if isinstance(status.get('label'), str) else None,
                 'reason': status['reason'] if isinstance(status.get('reason'), str) else None}
 
-    def preview(self, source, target, source_host, target_host):
-        status = self.rpc(source_host, 'state', {'source': source}, timeout=12)
-        if not status.get('safeToTransfer') and not status.get('canInterrupt'):
-            raise ValueError(status.get('reason') or '원본 응답을 안전하게 중단할 수 없습니다.')
-        workspace = self.rpc(source_host, 'inspect', {'source': source}, timeout=45)
-        return {'sourceHostLabel': source_host['label'], 'targetHostLabel': target_host['label'],
-                'workspace': workspace, 'requiresInterrupt': not status.get('safeToTransfer'),
-                'destinationNote': '대상 기기의 별도 작업 폴더에 복사합니다. 원본 파일과 기록은 유지됩니다.'}
-
-    def _copy(self, source_host, target_host, transfer_id, expected, folder):
-        import collector
-        archive = folder / 'workspace.tar.gz'
-        source_args = ['-I', self.runtime_paths[source_host['name']], 'send', transfer_id]
-        # Stream to a private file, bounding by the helper's verified 128MiB limit.
-        fd = os.open(str(archive), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        try:
-            with os.fdopen(fd, 'wb') as out:
-                process = subprocess.Popen(self.command(source_host, source_args), stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL, env=collector.tool_env())
-                timer = threading.Timer(180, process.kill); timer.daemon = True; timer.start()
-                try:
-                    total = 0
-                    while True:
-                        chunk = process.stdout.read(1024 * 1024)
-                        if not chunk: break
-                        total += len(chunk)
-                        if total > MAX_ARCHIVE:
-                            process.kill()
-                            raise RuntimeError('원본 파일 묶음이 허용 크기를 넘었습니다.')
-                        out.write(chunk)
-                    if process.wait(timeout=5): raise RuntimeError('원본 파일 묶음을 받지 못했습니다.')
-                finally:
-                    timer.cancel(); process.stdout.close()
-                    if process.poll() is None: process.kill()
-                    process.wait(timeout=5)
-            digest = hashlib.sha256()
-            with archive.open('rb') as inp:
-                for chunk in iter(lambda: inp.read(1024*1024), b''): digest.update(chunk)
-            if digest.hexdigest() != expected: raise RuntimeError('전송한 원본 파일의 검증에 실패했습니다.')
-            args = ['-I', self.runtime_paths[target_host['name']], 'receive', transfer_id, expected]
-            with archive.open('rb') as inp:
-                result = subprocess.run(self.command(target_host, args), stdin=inp, stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE, timeout=180, env=collector.tool_env())
-            if result.returncode: raise RuntimeError('대상 기기로 파일을 전송하지 못했습니다.')
-            if not json.loads(result.stdout).get('ok'): raise RuntimeError('대상 파일 검증에 실패했습니다.')
-        except subprocess.TimeoutExpired:
-            raise RuntimeError('파일 전송 시간이 초과됐습니다. 원본 파일은 유지됩니다.') from None
-        finally:
-            if archive.exists(): archive.unlink()
-
     @contextmanager
     def coordinator_operation(self, transfer_id, wait=False):
         if not isinstance(transfer_id, str) or not re.fullmatch('[a-f0-9]{32}', transfer_id):
@@ -633,103 +576,6 @@ class Transfers:
             yield
         finally:
             os.close(fd)
-
-    def execute(self, source, target, source_host, target_host, profile, request_id, read_messages):
-        transfer_id = hashlib.sha256(request_id.encode()).hexdigest()[:32]
-        with self.coordinator_operation(transfer_id):
-            return self._execute(source, target, source_host, target_host, profile, request_id, read_messages)
-
-    def _execute(self, source, target, source_host, target_host, profile, request_id, read_messages):
-        # Durable request identity prevents a lost HTTP response from starting a second model.
-        transfer_id = hashlib.sha256(request_id.encode()).hexdigest()[:32]
-        folder = self.state_dir / transfer_id
-        if folder.exists():
-            raise ValueError('이미 처리한 이전 요청입니다. 열린 터미널이나 이전 기록을 확인해 주세요.')
-        folder.mkdir(mode=0o700, parents=True)
-        record = {'id': transfer_id, 'status': 'stopping', 'source': {k:source.get(k) for k in ('host','agent','home','id','cwd')},
-                  'target': target, 'startedAt': int(time.time()), 'sourceStopped': False,
-                  'targetPreparation': 'not_started', 'archiveCleanupHosts': [],
-                  'archiveCleanupPending': False}
-        def status(value):
-            record['status'] = value; record['updatedAt'] = int(time.time()); _save(folder/'transfer.json', record)
-        status('stopping')
-        try:
-            # Re-resolve the target before interrupting any source turn.
-            available = self.profiles(target_host, refresh=True)
-            actual = next((p for p in available if p['id']==target['account'] and p['agent']==target['agent'] and p.get('available')), None)
-            if not actual: raise ValueError('대상 기기의 기존 계정을 사용할 수 없습니다.')
-            if actual.get('environment', 'default') != profile.get('environment', 'default'):
-                raise ValueError('대상 실행 환경이 바뀌었습니다. 실행 설정을 다시 확인해 주세요.')
-            stopped = self.rpc(source_host, 'interrupt', {'source': source}, timeout=20)
-            if not stopped.get('confirmed') or not stopped.get('safeToTransfer'):
-                raise ValueError(stopped.get('reason') or '원본 응답이 멈추지 않아 이전을 중단했습니다.')
-            record['sourceStopped'] = True
-            source = {**source, 'phase': stopped.get('phase', 'idle')}
-            messages = read_messages()
-            if not messages: raise ValueError('최근 대화를 읽지 못해 이전을 중단했습니다.')
-            record['archiveCleanupHosts'] = [source_host['name']]
-            record['archiveCleanupPending'] = True
-            status('packing')
-            exported = self.rpc(source_host, 'export', {'source': source, 'transferId': transfer_id,
-                                'revision': stopped.get('revision')}, timeout=180)
-            record['archiveCleanupHosts'].append(target_host['name'])
-            status('copying')
-            self._copy(source_host, target_host, transfer_id, exported['sha256'], folder)
-            status('preparing')
-            source_environment = exported.get('summary', {}).get('sourceEnvironment')
-            if not isinstance(source_environment, str) or not settings.GROUP.fullmatch(source_environment):
-                raise ValueError('원본 작업의 실행 환경을 확인하지 못했습니다.')
-            config = settings.load()
-            if settings.crosses_boundary(target['agent'], source_environment, actual.get('environment', 'default'), config):
-                raise ValueError('원본과 대상의 실행 환경 경계가 다릅니다.')
-            # The preview-only size listing stays out of the handoff record.
-            workspace = {k: v for k, v in exported.get('summary', {}).items() if k != 'largestFiles'}
-            metadata = {'transferId': transfer_id, 'sourceHost':source_host['name'], 'targetHost':target_host['name'],
-                        'sourceCwd': source['cwd'], 'sourceStopped': True, 'originalHead': exported.get('summary',{}).get('head'),
-                        'sourceEnvironment': source_environment,
-                        'archiveSha256':exported['sha256'], 'workspace':workspace}
-            legacy = config['legacy'].get('sourcePersonal')
-            if legacy:
-                # Also the older boolean, so a previous release can still read this record.
-                metadata['sourcePersonal'] = (settings.boundary_group(source_environment, config)
-                                              == settings.boundary_group(legacy['true'], config))
-            # prepare can materialize the initial native input, before TUI exec.
-            # Validate files first, then read native state at the last boundary.
-            workspace_now = self.rpc(source_host, 'inspect', {'source':source}, timeout=45)
-            if workspace_now.get('fingerprint') != exported.get('summary', {}).get('fingerprint'):
-                raise ValueError('복사 중 원본 파일이 바뀌었습니다. 대상 실행을 시작하지 않았습니다.')
-            current = self.rpc(source_host, 'state', {'source':source}, timeout=12)
-            if not current.get('safeToTransfer') or current.get('revision') != stopped.get('revision'):
-                raise ValueError('복사 중 원본 작업이 다시 바뀌었습니다. 대상 실행을 시작하지 않았습니다.')
-            record['targetPreparation'] = 'unknown'
-            status('preparing')
-            try:
-                prepared = self.rpc(target_host, 'prepare', {'source': source, 'target': target, 'messages': messages,
-                                'transferId':transfer_id, 'sha256':exported['sha256'], 'metadata':metadata}, timeout=180)
-            except WorkerError as exc:
-                if exc.stage not in PRE_BIND_STAGES:
-                    raise RuntimeError(UNKNOWN_PREPARE) from None
-                # The helper reported a failure before binding any native session:
-                # keep its reason and let the target archive be cleaned now.
-                record['targetPreparation'] = 'failed'
-                raise
-            except (OSError, RuntimeError, ValueError):
-                raise RuntimeError(UNKNOWN_PREPARE) from None
-            record['targetPreparation'] = 'prepared'
-            record.update(destinationCwd=prepared['cwd'], sourceRevision=stopped.get('revision'))
-            status('ready')
-            self._cleanup_record(record, folder / 'transfer.json')
-            import collector
-            argv, hold = self.terminal(target_host, ['-I', self.runtime_paths[target_host['name']], 'exec', transfer_id])
-            return {'argv':argv, 'holdName':hold,
-                    'cwd':str(Path.home()), 'env':collector.tool_env(), 'transferId':transfer_id,
-                    'destinationCwd':prepared['cwd'], 'nativeSource':prepared.get('nativeSource'), 'connectionMode':prepared.get('connectionMode'), 'warnings':prepared.get('warnings',[])}
-        except Exception as exc:
-            record['error'] = scrub_text(str(exc))[:1000]; status('failed')
-            # An unknown prepare may still be reading its incoming archive.
-            # The target remains pending until an explicit status-confirmed retry.
-            self._cleanup_record(record, folder / 'transfer.json')
-            raise
 
     def _cleanup_record(self, record, path, explicit=False):
         names = record.get('archiveCleanupHosts', [])
@@ -795,12 +641,3 @@ class Transfers:
             settings.safe_path(archive, private=True)
             archive.unlink()
         return self._cleanup_record(record, path, explicit=True)
-
-    def mark_started(self, transfer_id, terminal_id):
-        with self.coordinator_operation(transfer_id, wait=True):
-            return self._mark_started(transfer_id, terminal_id)
-
-    def _mark_started(self, transfer_id, terminal_id):
-        path = self.state_dir / transfer_id / 'transfer.json'
-        record = json.loads(path.read_text()); record.update(status='started', terminalId=terminal_id, updatedAt=int(time.time()))
-        _save(path, record)

@@ -675,7 +675,7 @@ class MessageTest(unittest.TestCase):
                   for cwd in ("/private/tmp/claude-501/s/070574612257/scratchpad/cc-try",
                               "/tmp/claude-501/s/1/scratchpad", "/tmp/claude-501")]
         work = [{"sessionId": "11111111-2222-3333-4444-666666666666", "cwd": cwd}
-                for cwd in ("/tmp/claude-work", "/Users/air15/Personal/tmp/claude-501", "/private/tmp/claude-5x/a", "")]
+                for cwd in ("/tmp/claude-work", "/Users/example/Personal/tmp/claude-501", "/private/tmp/claude-5x/a", "")]
         out = collector.claude_session_rows(trials + work, [], [], transcripts={})
         self.assertEqual([row["cwd"] for row in out], [row["cwd"] for row in work])
 
