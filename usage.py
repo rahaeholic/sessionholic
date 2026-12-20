@@ -85,7 +85,7 @@ class UsageMeter:
         return [self.resources / name for name in (self.codex_helper, self.claude_helper) if name]
 
     def available(self):
-        return all(path.is_file() for path in self.helpers() + [self.python])
+        return self.python.is_file() and any(path.is_file() for path in self.helpers())
 
     def snapshot(self, refresh=False, force=False):
         with self.lock:
@@ -105,7 +105,10 @@ class UsageMeter:
         return result
 
     def public(self):
-        return {"available": self.available(), "refreshing": self.refreshing, "fetchedAt": self.fetched_at,
+        if not self.available():
+            return {"available": False, "error": "사용량 조회 도구를 확인해 주세요.", "providers": [],
+                    "refreshing": False, "fetchedAt": None}
+        return {"available": True, "refreshing": self.refreshing, "fetchedAt": self.fetched_at,
                 "error": self.error, "providers": copy.deepcopy(self.providers)}
 
     def run_helper(self, argv):
@@ -164,21 +167,31 @@ class UsageMeter:
     def collect(self, force=False):
         try:
             results = []
-            if self.codex_helper:
+            if self.codex_helper and (self.resources / self.codex_helper).is_file():
                 codex = self.runner([str(self.python), str(self.resources / self.codex_helper), str(self.codex),
                                      "--json", "--accounts"] + [key for key, _ in self.accounts])
-                results.append(self.codex_provider(codex))
-            if self.claude_helper:
+                try:
+                    results.append(self.codex_provider(codex))
+                except (ValueError, TypeError, AttributeError, OverflowError):
+                    results.append(self.codex_provider(None))
+            elif self.codex_helper:
+                results.append(self.codex_provider(None))
+            if self.claude_helper and (self.resources / self.claude_helper).is_file():
                 claude = self.claude_by_token(force)
                 if claude is None:
                     claude = self.runner([str(self.python), str(self.resources / self.claude_helper), str(self.claude)])
-                results.append(self.claude_provider(claude))
+                try:
+                    results.append(self.claude_provider(claude))
+                except (ValueError, TypeError, AttributeError, OverflowError):
+                    results.append(self.claude_provider(None))
+            elif self.claude_helper:
+                results.append(self.claude_provider(None))
             previous = {item["id"]: item for item in self.providers}
             providers = []
             for item in results:
                 if item is None:
                     continue
-                if item["status"] != "ready" and previous.get(item["id"], {}).get("status") in ("ready", "stale"):
+                if not item.get("rows") and item["status"] != "ready" and previous.get(item["id"], {}).get("status") in ("ready", "stale"):
                     # Keep the last good numbers, clearly marked as earlier ones.
                     kept = copy.deepcopy(previous[item["id"]])
                     kept["status"], kept["note"] = "stale", "이전 조회 값입니다. 최신 조회에 실패했습니다."
@@ -222,11 +235,15 @@ class UsageMeter:
                     "note": "Codex 사용량을 확인하지 못했습니다.", "rows": []}
         accounts = {item.get("key"): item for item in data["accounts"] if isinstance(item, dict)}
         rows, summary, status = [], None, "error"
-        # The summary follows the first configured account.
-        for index, (key, name) in enumerate(self.accounts):
+        # The first available configured account supplies the summary.
+        for key, name in self.accounts:
             account = accounts.get(key) or {}
+            if not isinstance(account.get("windows"), dict):
+                account = {"status": account.get("status") if account.get("status") != "ready" else "unavailable"}
             ready = account.get("status") == "ready"
             windows = account.get("windows") if ready and isinstance(account.get("windows"), dict) else {}
+            if any(windows.get(k) is not None and not isinstance(windows.get(k), dict) for k in ("five_hour", "weekly")):
+                ready, windows = False, {}
             entries = [{"label": label, "remaining": self.remaining((windows.get(field) or {}).get("remaining")),
                         "resetsAt": self.reset((windows.get(field) or {}).get("resets_at"))}
                        for field, label in (("five_hour", "5시간"), ("weekly", "주간"))]
@@ -234,7 +251,7 @@ class UsageMeter:
                          "note": None if ready else STATUS.get(account.get("status"), "조회 실패"),
                          "credits": self.credits(account.get("credits")) if ready else None,
                          "windows": entries if ready else []})
-            if index == 0 and ready:
+            if ready and status != "ready":
                 status = "ready"
                 values = [entry["remaining"] for entry in entries if entry["remaining"] is not None]
                 summary = min(values) if values else None

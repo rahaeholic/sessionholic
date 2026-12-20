@@ -246,6 +246,7 @@ class InitialTitles(SessionLabels):
         return _KeptRead.state_key(self)
 
     def capture(self, sources):
+        sources = list(sources)
         candidates = {}
         for source in sources:
             value = source.get('initialTitle')
@@ -272,7 +273,9 @@ class InitialTitles(SessionLabels):
                 if added:
                     data['revision'] += 1
                     self._write(data)
-        return {key: row['title'] for key, row in data['labels'].items()}
+        # A page needs titles only for its own rows, including rows whose current title is empty.
+        wanted = {_row_key(source) for source in sources}
+        return {key: data['labels'][key]['title'] for key in wanted if key in data['labels']}
 
 
 # ---------- read marks ----------

@@ -3807,7 +3807,7 @@ class SnapshotResponses:
             return body, None
         if packed is not None and packed[:2] == (key, now) and key is not None:
             return body, packed[2]
-        compressed = gzip.compress(body, compresslevel=6, mtime=0)
+        compressed = gzip.compress(body, compresslevel=1, mtime=0)
         with self.lock:
             if key is not None and key == self.key:
                 # Several pages asking within the same second share one compression.
@@ -4859,8 +4859,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def send_snapshot(self):
         """send_json(200, self.snapshot()), served by SnapshotResponses while nothing in it changed."""
+        started = time.monotonic()
         self.server.workflow.link_new_sessions()
+        linked = time.monotonic()
         body, packed = self.server.snapshot_responses.body(self, self.accepts_gzip())
+        elapsed = time.monotonic() - started
+        if elapsed >= 2:
+            print(f"snapshot slow link_ms={int((linked-started)*1000)} body_ms={int((elapsed-linked+started)*1000)} "
+                  f"bytes={len(body)}", file=sys.stderr, flush=True)
         extra = {"Cache-Control": "no-store", "Vary": "Accept-Encoding"}
         if packed is not None:
             extra["Content-Encoding"] = "gzip"
@@ -5472,6 +5478,14 @@ def run_termination_job(server, job, initial):
 
 
 class BoardHTTPServer(ThreadingHTTPServer):
+    def server_bind(self):
+        # Only loopback needs no PTR lookup. A slow resolver would block startup before listen().
+        if self.server_address[0] not in ("127.0.0.1", "::1"):
+            return super().server_bind()
+        from socketserver import TCPServer
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = "localhost", self.server_address[1]
+
     # A page asks for its styles, scripts and first reads at once, and Tailscale Serve opens an
     # upstream connection for each: socketserver's backlog of 5 reset the rest (a 502, and a
     # page without its stylesheet that scrolls as one long sheet).

@@ -6,6 +6,8 @@ never browser-provided. Native approvals remain in the original terminal.
 from __future__ import annotations
 
 import fcntl
+from concurrent.futures import Future
+import threading
 from collections import Counter
 import hashlib
 import json
@@ -246,9 +248,30 @@ def _client(identity, home, deadline, *, wait_until_deadline=False):
     return ChatAppServer(native._socket_path(identity, home), deadline, wait_until_deadline=wait_until_deadline)
 
 
-def _thread(client, identity):
+def _status_thread(client, identity):
+    """Only turn statuses are needed to observe a running job. Never use this for messages or receipts."""
+    thread_id = identity["id"]
+    result = client.call("thread/read", {"threadId": thread_id, "includeTurns": False})
+    thread = result.get("thread") if isinstance(result, dict) else None
+    if not isinstance(thread, dict) or thread.get("id") != thread_id:
+        return result
+    method = "thread/turns/list"
+    try:
+        page = client.call(method, {"threadId": thread_id, "limit": 80,
+                                    "sortDirection": "desc", "itemsView": "notLoaded"})
+    except collector.RpcError as error:
+        if collector.paging_unsupported(error, method):
+            return None
+        raise
+    turns = page.get("data") if isinstance(page, dict) else None
+    if not isinstance(turns, list) or any(not isinstance(t, dict) or not isinstance(t.get("id"), str) for t in turns):
+        raise ValueError("Codex turn 상태 형식이 올바르지 않습니다.")
+    return {"thread": {**thread, "turns": turns[::-1]}}
+
+
+def _thread(client, identity, *, status_only=False):
     # Only the latest turns: a whole-history read of a long session can outlast the deadline.
-    result = collector.codex_recent_thread(client, identity["id"])
+    result = _status_thread(client, identity) if status_only else collector.codex_recent_thread(client, identity["id"])
     if result is None:
         result = client.call("thread/read", {"threadId": identity["id"], "includeTurns": True})
     thread = result.get("thread") if isinstance(result, dict) else None
@@ -738,7 +761,7 @@ def _claude(identity, action, home, deadline, args):
         row, transcript = listed
     else:
         try:
-            row, transcript = _agents_row(identity, home, deadline, source), None
+            row, transcript = _agents_row(identity, home, deadline, source, observe=action == "capabilities"), None
         except ClaudeNotListed:
             # Only a read shows the saved conversation; a send or capabilities still needs the
             # listed session (chat connect reopens it first, server plan resume).
@@ -795,10 +818,42 @@ def _claude(identity, action, home, deadline, args):
     return result
 
 
-def _agents_row(identity, home, deadline, source):
+_listing_lock = threading.Lock()
+_listings = {}
+
+
+def _agent_listing(binary, home, deadline):
+    """Coalesce concurrent observations for the same home. Never reuse a completed list for sending."""
+    key = (binary, str(home))
+    with _listing_lock:
+        pending = _listings.get(key)
+        if pending is None:
+            _listings[key] = pending = Future()
+            owner = True
+        else:
+            owner = False
+    if not owner:
+        try:
+            return pending.result(timeout=max(0, deadline - time.monotonic()))
+        except TimeoutError:
+            raise ValueError("Claude 세션 목록 확인 시간이 초과됐습니다.") from None
+    try:
+        rows = json.loads(native._claude_run(binary, ["agents", "--json", "--all"], deadline))
+        pending.set_result(rows)
+        return rows
+    except BaseException as exc:
+        pending.set_exception(exc)
+        raise
+    finally:
+        with _listing_lock:
+            _listings.pop(key, None)
+
+
+def _agents_row(identity, home, deadline, source, *, observe=False):
     """The session's row as `claude agents` lists it now (exactly one, in the listed folder)."""
     binary = native._claude_binary(home)
-    rows = json.loads(native._claude_run(binary, ["agents", "--json", "--all"], deadline))
+    rows = (_agent_listing(binary, home, deadline) if observe else
+            json.loads(native._claude_run(binary, ["agents", "--json", "--all"], deadline)))
     sid = source.get("sessionId")
     # Read and listing no row of this worker id or conversation (any kind, any folder).
     absent = isinstance(rows, list) and not any(
@@ -851,7 +906,7 @@ def handle(args, *, home=None, timeout=10):
 
 def _codex(identity, action, home, deadline, args, request_ids):
     with _client(identity, home, deadline, wait_until_deadline=action in ("send", "read", "capabilities")) as client:
-        thread = _thread(client, identity)
+        thread = _thread(client, identity, status_only=action == 'capabilities')
         if action == 'command':
             return _codex_command(client, identity, args, thread, home)
         result = {"source": identity, "cwd": thread.get("cwd"), **_state(thread),

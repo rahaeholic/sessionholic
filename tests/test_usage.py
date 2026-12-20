@@ -110,6 +110,22 @@ class UsageMeterTest(unittest.TestCase):
         self.assertEqual((codex['status'], codex['remaining']), ('stale', 68))
         self.assertEqual((claude['status'], claude['remaining']), ('stale', 84))
 
+    def test_one_missing_helper_does_not_disable_others(self):
+        meter, calls, _, folder = self.meter([CODEX])
+        Path(folder, 'claude-usage.py').unlink()
+        data = meter.snapshot(refresh=True)
+        self.assertTrue(data['available'])
+        self.assertEqual([p['status'] for p in data['providers']], ['ready', 'error'])
+        self.assertEqual(len(calls), 1)
+
+    def test_malformed_primary_account_keeps_second_account(self):
+        meter, _, _, _ = self.meter([])
+        data = meter.codex_provider({'accounts': [
+            {'key': 'alpha', 'status': 'ready', 'windows': {'weekly': 1}},
+            {'key': 'beta', 'status': 'ready', 'windows': {'weekly': {'remaining': 0}}}]})
+        self.assertEqual([r['status'] for r in data['rows']], ['error', 'ready'])
+        self.assertEqual(data['remaining'], 0)
+
     def test_missing_helpers_are_unavailable_and_never_run(self):
         meter = UsageMeter(config('/nonexistent/helpers'), runner=lambda argv: self.fail('ran'), threaded=False)
         data = meter.snapshot(refresh=True, force=True)
@@ -165,6 +181,11 @@ class UsageRouteTest(unittest.TestCase):
         response = connection.getresponse()
         return response, response.read()
 
+    def test_loopback_bind_needs_no_reverse_dns(self):
+        with patch("socket.getfqdn", side_effect=AssertionError("unexpected reverse DNS")):
+            httpd = self.serve()
+            self.assertEqual(httpd.server_port, httpd.socket.getsockname()[1])
+
     def test_routes_are_absent_without_a_provider(self):
         httpd = self.serve()
         auth = {'Authorization': 'Bearer ' + TOKEN}
@@ -192,7 +213,7 @@ class UsageRouteTest(unittest.TestCase):
     def test_settings_section_builds_the_meter(self):
         with tempfile.TemporaryDirectory(dir='/tmp') as folder:
             home = Path(folder).resolve()
-            path = home / '.config/sessionholic/config.json'
+            path = settings.config_path(home)
             path.parent.mkdir(parents=True, mode=0o700)
             path.write_text(json.dumps({'version': 2, 'usage': {
                 'provider': 'helper', 'resources': '~/helpers', 'python': '/usr/bin/python3',

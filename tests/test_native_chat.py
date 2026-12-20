@@ -97,6 +97,29 @@ class FakeClient:
 
 
 class NativeChatTests(unittest.TestCase):
+    def test_concurrent_observation_reuses_only_inflight_listing_for_this_home(self):
+        import time
+        from concurrent.futures import Future
+        waiting = Future()
+        waiting.set_result([{"id": "a"}])
+        with patch.dict(chat._listings, {("claude", "/one"): waiting}), patch.object(
+                chat.native, "_claude_run", return_value="[]") as run:
+            deadline = time.monotonic() + 2
+            self.assertEqual(chat._agent_listing("claude", "/one", deadline), [{"id": "a"}])
+            run.assert_not_called()
+            for _ in range(2):
+                self.assertEqual(chat._agent_listing("claude", "/two", deadline), [])
+            self.assertEqual(run.call_count, 2)
+
+    def test_observation_does_not_download_tool_history(self):
+        thread = {"id": "x", "status": {"type": "active"}, "turns": [
+            {"id": "a", "status": "completed"}, {"id": "b", "status": "inProgress"}]}
+        client = FakeClient(thread, snapshot(thread))
+        result = chat._thread(client, {"id": "x"}, status_only=True)
+        self.assertEqual(chat._state(result)["activeTurnId"], "b")
+        self.assertEqual([m for m, _ in client.calls], ["thread/read", "thread/turns/list"])
+        self.assertEqual(client.calls[-1][1]["itemsView"], "notLoaded")
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
