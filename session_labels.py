@@ -47,7 +47,6 @@ def _key(identity):
 
 # Every store identifies every listed row on every snapshot (six times a row): a row's key
 # is kept by the fields _identity reads. Bounded; emptied when full.
-_ROW_FIELDS = ('host', 'agent', 'id', 'home', 'kind', 'sessionId')
 _ROW_KEYS = {}
 _ROW_KEYS_LIMIT = 8192
 
@@ -55,7 +54,8 @@ _ROW_KEYS_LIMIT = 8192
 def _row_key(source):
     """_key(_identity(source)) of a listed row, or None when it cannot be identified."""
     try:
-        memo = tuple(source.get(name) for name in _ROW_FIELDS)
+        memo = (source.get('host'), source.get('agent'), source.get('id'),
+                source.get('home'), source.get('kind'), source.get('sessionId'))
         found = _ROW_KEYS.get(memo, False)
     except TypeError:
         # A field that cannot be a dictionary key: identified without the memo.
@@ -246,9 +246,21 @@ class InitialTitles(SessionLabels):
         return _KeptRead.state_key(self)
 
     def capture(self, sources):
+        # Existing initial titles are immutable. Validate only new titles for writing.
         sources = list(sources)
+        if not self.path.exists() and not any(
+                isinstance(title := source.get('initialTitle'), str) and title.strip() and title != '(제목 없음)'
+                for source in sources):
+            return {}
+        wanted = set()
         candidates = {}
+        with self._storage():
+            data = self._read_cached()
         for source in sources:
+            key = _row_key(source)
+            wanted.add(key)
+            if key is None or key in data['labels']:
+                continue
             value = source.get('initialTitle')
             if not isinstance(value, str) or not value.strip() or value == '(제목 없음)':
                 continue
@@ -257,11 +269,7 @@ class InitialTitles(SessionLabels):
                 candidates[_key(identity)] = {'source': identity, 'title': _title(value)}
             except (GoalError, ValueError):
                 continue
-        if not candidates and not self.path.exists():
-            return {}
-        with self._storage():
-            data = self._read_cached()
-            missing = set(candidates) - set(data['labels'])
+        missing = set(candidates)
         if missing:
             with self._storage(write=True):
                 data = self._read()
@@ -274,7 +282,6 @@ class InitialTitles(SessionLabels):
                     data['revision'] += 1
                     self._write(data)
         # A page needs titles only for its own rows, including rows whose current title is empty.
-        wanted = {_row_key(source) for source in sources}
         return {key: data['labels'][key]['title'] for key in wanted if key in data['labels']}
 
 

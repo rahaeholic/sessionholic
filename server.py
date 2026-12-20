@@ -1032,6 +1032,17 @@ class HostStream:
                 return
 
 
+def _copy_snapshot(value):
+    """Copy the JSON tree on publication without a memo lookup per scalar."""
+    if type(value) is dict:
+        return {k: _copy_snapshot(v) for k, v in value.items()}
+    if type(value) is list:
+        return [_copy_snapshot(v) for v in value]
+    if value is None or type(value) in (str, int, float, bool):
+        return value
+    return copy.deepcopy(value)
+
+
 class Board:
     """Visible-client driven collection.
 
@@ -1581,7 +1592,7 @@ class Board:
     def snapshot(self):
         with self.lock:
             return {"serverTime": int(time.time()), "interval": self.interval, "version": self.version,
-                    "hosts": copy.deepcopy(list(self.state.values()))}
+                    "hosts": _copy_snapshot(list(self.state.values()))}
 
     @staticmethod
     def _listed_id(row, agent):

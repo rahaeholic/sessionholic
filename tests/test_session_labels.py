@@ -1000,10 +1000,15 @@ class SnapshotResponseTest(unittest.TestCase):
         """Patches counting deep copies and store file reads (both still done)."""
         copies, reads = [], []
         deepcopy, labels, seen = copy.deepcopy, SessionLabels._read, SessionSeen._read
+        tree_copy = server._copy_snapshot
         patches = (patch('copy.deepcopy', side_effect=lambda *a, **k: copies.append(1) or deepcopy(*a, **k)),
                    patch.object(SessionSeen, '_read', autospec=True, side_effect=lambda store: reads.append(1) or seen(store)),
                    patch.object(SessionLabels, '_read', autospec=True, side_effect=lambda store: reads.append(1) or labels(store)))
-        return copies, reads, patches
+        def count_tree(value):
+            if isinstance(value, list) and value and value[0] is next(iter(self.board.state.values())):
+                copies.append(1)
+            return tree_copy(value)
+        return copies, reads, (*patches, patch.object(server, '_copy_snapshot', side_effect=count_tree))
 
     def raw(self, gzip_ok=False):
         client = http.client.HTTPConnection('127.0.0.1', self.httpd.server_address[1], timeout=5)
@@ -1048,7 +1053,7 @@ class SnapshotResponseTest(unittest.TestCase):
         self.httpd.session_labels.set(self.source, 'Alias')
         first = self.warm()
         copies, reads, patches = self.counted()
-        with patches[0], patches[1], patches[2]:
+        with patches[0], patches[1], patches[2], patches[3]:
             again = self.snapshot()
         self.assertEqual((len(copies), len(reads)), (0, 0))
         self.assertEqual({**again, 'serverTime': 0}, {**first, 'serverTime': 0})
@@ -1061,7 +1066,7 @@ class SnapshotResponseTest(unittest.TestCase):
         self.board.changed()
         copies, reads, patches = self.counted()
         identities, identity = [], session_labels._identity
-        with patches[0], patches[1], patches[2], \
+        with patches[0], patches[1], patches[2], patches[3], \
              patch.object(session_labels, '_identity', side_effect=lambda source: identities.append(1) or identity(source)):
             row = self.snapshot()['hosts'][0]['data']['codex'][0]
         self.assertEqual((row['displayTitle'], row['originalTitle']), ('Alias', 'Changed native title'))
@@ -1207,3 +1212,28 @@ class SnapshotResponseTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class SnapshotIsolationTest(unittest.TestCase):
+    def test_nested_snapshot_observations_and_lists_are_not_shared(self):
+        source = [{'data': {'codex': [{'runtimeObservation': {'known': True},
+                                        'values': [None, 1, 0.25, False, '한글']}]}}]
+        copied = server._copy_snapshot(source)
+        self.assertEqual(copied, source)
+        row = copied[0]['data']['codex'][0]
+        row['values'].clear()
+        row['runtimeObservation']['known'] = False
+        original = source[0]['data']['codex'][0]
+        self.assertTrue(original['runtimeObservation']['known'])
+        self.assertEqual(len(original['values']), 5)
+
+    def test_captured_title_is_not_validated_again_for_each_page(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            titles = SessionLabels(Path(tmp)).initial_titles
+            source = dict(host='example-mini', agent='codex', home='.codex',
+                          id=str(uuid.uuid4()), initialTitle='처음')
+            original = titles.capture([source])
+            self.assertEqual(list(original.values()), ['처음'])
+            self.assertEqual(titles.capture([source]), original)  # warm the newly written file
+            with patch('session_labels._title', side_effect=AssertionError('duplicate validation')):
+                self.assertEqual(titles.capture([{**source, 'initialTitle':'다른 제목'}]), original)
