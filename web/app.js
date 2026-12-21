@@ -3196,6 +3196,30 @@ function setSessionCategory(category, { renderView = true, clearSelection = true
   if (category === "bot" && renderView) loadBotRequests();
   return changed;
 }
+// 분류 탭은 한 줄에 둔다. 넘치면 짧은 이름으로 바꾸고, 그래도 넘치면(큰 글자, 아주 좁은 목록)
+// 긴 이름 그대로 두 줄로 쌓는다. 화면낭독 이름(aria-label)은 늘 긴 이름이다.
+const SESSION_CATEGORY_SHORT = { "session-category-general": "일반", "session-category-agent": "에이전트" };
+function fitSessionCategories() {
+  const tabs = $("session-categories");
+  if (!tabs?.clientWidth || !tabs.querySelectorAll) return;
+  const labels = [...tabs.querySelectorAll('[role="tab"]')].map((tab) => [tab, tab.querySelector("span")]).filter(([, label]) => label);
+  const long = () => { for (const [, label] of labels) if (label.dataset.long) { label.textContent = label.dataset.long; delete label.dataset.long; } };
+  const fits = () => tabs.scrollWidth <= tabs.clientWidth + 1;
+  long(); setClass(tabs, "is-stacked", false);
+  if (fits()) return;
+  for (const [tab, label] of labels) {
+    const short = tab.dataset.short || SESSION_CATEGORY_SHORT[tab.id];
+    if (short && short !== label.textContent) { label.dataset.long = label.textContent; label.textContent = short; }
+  }
+  if (fits()) return;
+  long(); setClass(tabs, "is-stacked", true);
+}
+function watchSessionCategories() {
+  const tabs = $("session-categories");
+  if (!tabs || tabs.fitWatched || typeof ResizeObserver === "undefined") return;
+  tabs.fitWatched = true;
+  new ResizeObserver(() => fitSessionCategories()).observe(tabs);
+}
 function renderSessionCategories(sessions, now) {
   const botSessions = botOwnSessions(sessions, now).length;
   const counts = { general: 0, agent: 0,
@@ -3212,6 +3236,8 @@ function renderSessionCategories(sessions, now) {
     control.setAttribute("aria-label", counts[category] === null ? `${label}, 아직 확인하지 않음` : `${label} ${counts[category]}개`);
     $(`session-category-${category}-count`).textContent = counts[category] === null ? "-" : String(counts[category]);
   }
+  const categoryRevision = JSON.stringify(counts);
+  if ($("session-categories").fitRevision !== categoryRevision) { $("session-categories").fitRevision = categoryRevision; watchSessionCategories(); fitSessionCategories(); }
   const groups = $("groups"), labelledBy = `session-category-${state.sessionCategory}`;
   if (groups.getAttribute?.("aria-labelledby") !== labelledBy) groups.setAttribute("aria-labelledby", labelledBy);
   $("session-category-note").hidden = state.sessionCategory !== "agent" || !!state.filters.initiator || !!botFilter();
@@ -3575,7 +3601,6 @@ function card(s) {
   removed.title = "목록에서 지운 세션입니다. 필터의 '지운 세션 포함'을 켜면 보입니다.";
   const execution = el("span", "card-execution", "일회성 실행");
   const time = el("span", "card-time");
-  const provenance = el("span", "card-provenance");
   const device = el("span", "card-device");
   const deviceIcon = el("span", "card-device-icon");
   deviceIcon.setAttribute("aria-hidden", "true");
@@ -3583,7 +3608,6 @@ function card(s) {
   const host = el("span", "card-device-label");
   device.append(deviceIcon, host);
   const initiator = el("span", "card-initiator");
-  provenance.append(device, initiator);
   const goals = el("span", "card-goals");
   // A live board terminal of this session (renderTerminalMarks keeps it current).
   const terminal = terminalMark("card-terminal");
@@ -3592,10 +3616,13 @@ function card(s) {
   unread.setAttribute("aria-hidden", "true");
   unread.hidden = true;
   const attention = el("span", "card-attention"); attention.hidden = true;
-  meta.append(unread, badge, attention, terminal, agent, execution, project, stale, removed, time);
-  const chevron = el("span", "card-chevron");
-  chevron.setAttribute("aria-hidden", "true");
-  node.append(title, snippet, provenance, goals, meta, chevron);
+  // 상태 묶음과 자리 묶음: 확인할 일이 있는 카드만 자리 묶음이 다음 줄로 내려간다(style.css has-attention).
+  const status = el("span", "card-status");
+  const where = el("span", "card-where");
+  status.append(unread, badge, attention, terminal);
+  where.append(device, agent, execution, project, initiator, stale, removed);
+  meta.append(status, where);
+  node.append(title, time, snippet, goals, meta);
   node.cardParts = { title, snippet, badge, attention, terminal, agent, execution, project, stale, removed, time, initiator, host, goals, unread };
   node.cardRow = row;
   row.append(action, node);
@@ -3628,7 +3655,7 @@ function updateCard(node, s, now, folderHint = "") {
   if (node.cardRevision === revision) { markCardTerminal(node, s); return; }
   node.cardRevision = revision;
   node.draggable = true;
-  node.className = `card${selectedKey === s.key ? " selected" : ""}`;
+  node.className = `card${selectedKey === s.key ? " selected" : ""}${attention ? " has-attention" : ""}`;
   node.setAttribute("aria-pressed", String(selectedKey === s.key));
   node.cardLabel = [unread ? "읽지 않음" : "", "프로젝트: " + project, "작업: " + title,
     preview ? (question ? "답변 대기: " : "대화 미리보기: ") + preview : "", folderHint ? "작업 폴더: " + folderHint : "",
@@ -3645,7 +3672,9 @@ function updateCard(node, s, now, folderHint = "") {
   write(p.project, place); p.project.title = place;
   write(p.time, time);
   write(p.host, host); p.host.title = `기기: ${host}`;
-  write(p.initiator, initiator);
+  // 직접 시작은 기본이라 적지 않는다: 다른 주체가 시작했거나 시작한 사람 이름이 있을 때만 보인다.
+  const shownInitiator = initiator === INITIATOR_LABELS.human ? "" : initiator;
+  write(p.initiator, shownInitiator); p.initiator.hidden = !shownInitiator;
   p.execution.hidden = !oneShot;
   write(p.goals, linkedGoals);
   p.goals.hidden = !linkedGoals;

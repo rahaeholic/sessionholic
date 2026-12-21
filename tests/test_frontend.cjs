@@ -135,7 +135,7 @@ function client(
   vm.runInContext(messageSource, context);
   vm.runInContext(source, context);
   const api = vm.runInContext(
-    "({state,api,sourceOf,accountOf,sendInput,pasteDraft,prepareDraftPaste,startDraftComposition,endDraftComposition,inputDraft,stopTerminalReader,startTerminalReader,closePlan,navigateView,backToList,backFromTerminal,closeTerminal,cancelTerminalClose,confirmTerminalClose,renderPlan,launchPlan,openTerminal,saveDraft,draftKey,refreshTerminals,renderTerminals,renderTerminalReturn,renderFilters,terminalCloseCopy,warnDraftUnload,preparePlan,renderGroups,renderMessages,loadDetail,chatKey,chatEntry,currentChat,chatSupported,chatRecovery,recoverChatSession,openChatTerminal,chatAttachmentsSupported,buildChatComposer,sendChat,recoverChatSend,loadChatState,applyChatReceipt,uploadChatFiles,pasteChat,scheduleChatPoll,stopChatPolling,openNativeChat,allSessions,chatReceiptCopy,returnToBoard,readChatClipboard,accountDisplay,sessionAccountLabel,closeChatToolsOutside,closeChatToolsEscape,drawDetail,refreshDetail,loadCapabilities,matches,recoverConnection,networkOffline,poll,select,focusDetailBack,restoreSelectedCardFocus,showLogin,lock,beginAuthEpoch,resizeChatInput,updateViewport,draftKeydown,configureTerminalKeyboard,queueTerminalScroll,flushTerminalScroll,terminalScrollEnd,resetTerminalScroll,renderAttention,chatPollDelay,pullRefresh,readingScroll,renderJump,pullDistance,listScroll,setReading,renderPrompt,promptAction,renderUsage,loadUsage,applyTheme,setTheme,updateThemeColor,haptic,navTransition,setDetailShown,chatVisible,sheetRelease,BottomSheet,sheet,openSettings,closeSettings,setTyping,pinchFontSize,setTerminalFontSize,loadXterm,assetUrl,syncEvents,closeEvents,eventsHealthy,renderFreshness,schedule,touchDevice,togglePhaseFilter,renderCounts,createLongPress,swipeIntent,swipeRelease,groupMessageRows,setTextSize,applyTextSize,renderConnectivity,terminalForSession,swipeActionFor,openMessageMenu,openCardMenu,messageActions,outboxShape,outboxMatches,outboxOrigin,settleOutbox,markOutbox,retryOutbox,renderAttachmentTiles,attachmentThumb,sendUpload,openActionSheet,closeActionSheet,setListCollapsed,closeSwipe,settleSwipe,prepareSwipe,runSwipeAction,GESTURE,setChromeVisible,toggleChrome,revealChrome,isChromeTap,snapshotAnnounced,updateChatComposer,capabilitiesRevision,toolKindOf,userMessageParts,formatElapsed,tickWorking,renderTerminalMarks,renderDetailTerminal,terminalsAnnounced,goToSessionTerminal,rememberTerminal,terminalMenu,updateTerminalMenu,chooseTerminalMenu,clearTerminalMenu,renderNewSession,openNewSession,startNewSession,startAppServer,rememberConversationView,restoreConversationView,conversationIdentity,initiatorOf,initiatorLabel,documentKeydown,sessionCategoryOf,setSessionCategory,renderSessionCategories,prepareSessionListFor,sessionCategoryKeydown,render,resetFilters,terminalTitle,renameTerminals,requestedSessionFrom,requestSessionOpen,openRequestedSession,answerOnOpen,hardReload,terminalKeyBytes,terminalKeyFromEvent,pressTerminalKey,toggleTerminalMod,clearTerminalMods,renderTerminalMods,draftBeforeInput,terminalDocumentKey,xtermKeyEvent,renderHardware,loadHardware,startDictation,stopDictation,dictationText,toggleDraftDictation,renderDictation,DICTATION_LISTENING,DICTATION_ERRORS,DICTATION_PREPARING,DICTATION_STALLED,DICTATION_ENDED_AT_ONCE,DICTATION_INTERRUPTED,DICTATION_NOT_STARTED,DICTATION_SILENCE_END,DICTATION_CHANGED,DICTATION_ENDING,DICTATION_STUCK,DICTATION_PARKED,dropParkedDictation,bindDraftInput,insertChatText,reloadForUpdate,checkWebVersion,unsavedWork,detailMetaChildren,updateBannerPressed,manualRefresh,listNavigationKeydown,sessionUnread,markSeen,quickReplies,saveQuickReplies,openQuickReplies,terminalEndedCopy,terminalContextCopy,sessionForTerminal,showTerminalEnded,reopenEndedTerminal,csrfRetryable,tidySession,sessionRemoved,removeSession,showSessionAgain,markOpened,groupOf,chatPlaceholder,applyDock,dockWidth,boardCovered,boardKeysBlocked,noteDockSide,toggleDock,redock,finishTerminalClose,renderKeyboardRoom})",
+    "({state,api,sourceOf,accountOf,sendInput,pasteDraft,prepareDraftPaste,startDraftComposition,endDraftComposition,inputDraft,stopTerminalReader,startTerminalReader,closePlan,navigateView,backToList,backFromTerminal,closeTerminal,cancelTerminalClose,confirmTerminalClose,renderPlan,launchPlan,openTerminal,saveDraft,draftKey,refreshTerminals,renderTerminals,renderTerminalReturn,renderFilters,terminalCloseCopy,warnDraftUnload,preparePlan,renderGroups,fitSessionCategories,renderMessages,loadDetail,chatKey,chatEntry,currentChat,chatSupported,chatRecovery,recoverChatSession,openChatTerminal,chatAttachmentsSupported,buildChatComposer,sendChat,recoverChatSend,loadChatState,applyChatReceipt,uploadChatFiles,pasteChat,scheduleChatPoll,stopChatPolling,openNativeChat,allSessions,chatReceiptCopy,returnToBoard,readChatClipboard,accountDisplay,sessionAccountLabel,closeChatToolsOutside,closeChatToolsEscape,drawDetail,refreshDetail,loadCapabilities,matches,recoverConnection,networkOffline,poll,select,focusDetailBack,restoreSelectedCardFocus,showLogin,lock,beginAuthEpoch,resizeChatInput,updateViewport,draftKeydown,configureTerminalKeyboard,queueTerminalScroll,flushTerminalScroll,terminalScrollEnd,resetTerminalScroll,renderAttention,chatPollDelay,pullRefresh,readingScroll,renderJump,pullDistance,listScroll,setReading,renderPrompt,promptAction,renderUsage,loadUsage,applyTheme,setTheme,updateThemeColor,haptic,navTransition,setDetailShown,chatVisible,sheetRelease,BottomSheet,sheet,openSettings,closeSettings,setTyping,pinchFontSize,setTerminalFontSize,loadXterm,assetUrl,syncEvents,closeEvents,eventsHealthy,renderFreshness,schedule,touchDevice,togglePhaseFilter,renderCounts,createLongPress,swipeIntent,swipeRelease,groupMessageRows,setTextSize,applyTextSize,renderConnectivity,terminalForSession,swipeActionFor,openMessageMenu,openCardMenu,messageActions,outboxShape,outboxMatches,outboxOrigin,settleOutbox,markOutbox,retryOutbox,renderAttachmentTiles,attachmentThumb,sendUpload,openActionSheet,closeActionSheet,setListCollapsed,closeSwipe,settleSwipe,prepareSwipe,runSwipeAction,GESTURE,setChromeVisible,toggleChrome,revealChrome,isChromeTap,snapshotAnnounced,updateChatComposer,capabilitiesRevision,toolKindOf,userMessageParts,formatElapsed,tickWorking,renderTerminalMarks,renderDetailTerminal,terminalsAnnounced,goToSessionTerminal,rememberTerminal,terminalMenu,updateTerminalMenu,chooseTerminalMenu,clearTerminalMenu,renderNewSession,openNewSession,startNewSession,startAppServer,rememberConversationView,restoreConversationView,conversationIdentity,initiatorOf,initiatorLabel,documentKeydown,sessionCategoryOf,setSessionCategory,renderSessionCategories,prepareSessionListFor,sessionCategoryKeydown,render,resetFilters,terminalTitle,renameTerminals,requestedSessionFrom,requestSessionOpen,openRequestedSession,answerOnOpen,hardReload,terminalKeyBytes,terminalKeyFromEvent,pressTerminalKey,toggleTerminalMod,clearTerminalMods,renderTerminalMods,draftBeforeInput,terminalDocumentKey,xtermKeyEvent,renderHardware,loadHardware,startDictation,stopDictation,dictationText,toggleDraftDictation,renderDictation,DICTATION_LISTENING,DICTATION_ERRORS,DICTATION_PREPARING,DICTATION_STALLED,DICTATION_ENDED_AT_ONCE,DICTATION_INTERRUPTED,DICTATION_NOT_STARTED,DICTATION_SILENCE_END,DICTATION_CHANGED,DICTATION_ENDING,DICTATION_STUCK,DICTATION_PARKED,dropParkedDictation,bindDraftInput,insertChatText,reloadForUpdate,checkWebVersion,unsavedWork,detailMetaChildren,updateBannerPressed,manualRefresh,listNavigationKeydown,sessionUnread,markSeen,quickReplies,saveQuickReplies,openQuickReplies,terminalEndedCopy,terminalContextCopy,sessionForTerminal,showTerminalEnded,reopenEndedTerminal,csrfRetryable,tidySession,sessionRemoved,removeSession,showSessionAgain,markOpened,groupOf,chatPlaceholder,applyDock,dockWidth,boardCovered,boardKeysBlocked,noteDockSide,toggleDock,redock,finishTerminalClose,renderKeyboardRoom})",
     context,
   );
   api.state.csrf = "csrf-test";
@@ -4270,12 +4270,17 @@ test('recent cards give project and full task separate priority while retaining 
   c.renderGroups([s], 1100);
   const card = byClass(c.get('groups'), 'card')[0];
   assert.equal(card.tagName, 'BUTTON'); assert.equal(card.type, 'button');
-  // Three short lines: title, preview, then status · agent · project · time.
-  assert.deepEqual(card.children.map((child) => child.className), ['card-title', 'card-snippet', 'card-provenance', 'card-goals', 'card-meta', 'card-chevron']);
+  // Three short lines: title with its time, preview, then status · device · agent · project. No chevron.
+  assert.deepEqual(card.children.map((child) => child.className), ['card-title', 'card-time', 'card-snippet', 'card-goals', 'card-meta']);
   assert.equal(byClass(card, 'card-title')[0].textContent, title.trim());
   assert.equal(byClass(card, 'card-snippet')[0].hidden, true);
   const meta = byClass(card, 'card-meta')[0];
-  assert.deepEqual(meta.children.map((child) => child.className.split(' ')[0]), ['card-unread', 'badge', 'card-attention', 'terminal-mark', 'card-agent', 'card-execution', 'card-project', 'stale-tag', 'removed-tag', 'card-time']);
+  // Two groups on the status line: what it is doing, then where it runs.
+  assert.deepEqual(meta.children.map((child) => child.className), ['card-status', 'card-where']);
+  assert.deepEqual(meta.children[0].children.map((child) => child.className.split(' ')[0]), ['card-unread', 'badge', 'card-attention', 'terminal-mark']);
+  assert.deepEqual(meta.children[1].children.map((child) => child.className.split(' ')[0]), ['card-device', 'card-agent', 'card-execution', 'card-project', 'card-initiator', 'stale-tag', 'removed-tag']);
+  // A stale row asks to check its connection: only such cards move the "where" group to its own line.
+  assert.match(card.className, /\bhas-attention\b/);
   assert.equal(byClass(card, 'card-unread')[0].hidden, true, 'no read marks kept yet: nothing is unread');
   assert.equal(byClass(card, 'card-execution')[0].hidden, true, '일반 대화에는 일회성 실행 표식을 표시하지 않는다');
   assert.equal(byClass(card, 'card-terminal')[0].hidden, true, '"터미널 열림" only with a live board terminal');
@@ -4285,11 +4290,12 @@ test('recent cards give project and full task separate priority while retaining 
   assert.equal(card.attributes['aria-pressed'], 'true');
   assert.equal(byClass(card, 'agent').length, 0);
   assert.equal(byClass(card, 'card-agent')[0].textContent, 'Codex');
-  // Device gets an independent readable badge; the initiator stays separate.
+  // The device is an icon and its name on the status line; "직접 시작" is the default and is not written.
   assert.equal(byClass(card, 'card-device-label')[0].textContent, 'Workstation');
   assert.equal(byClass(card, 'card-device-icon')[0].attributes['aria-hidden'], 'true');
-  assert.equal(byClass(card, 'card-initiator')[0].textContent, '직접 시작');
-  assert.match(textOf(card), /Workstation.*직접 시작/);
+  assert.equal(byClass(card, 'card-initiator')[0].textContent, '');
+  assert.equal(byClass(card, 'card-initiator')[0].hidden, true);
+  assert.match(textOf(card), /Workstation.*Codex/);
   assert.doesNotMatch(textOf(card), /Sample profile/);
   assert.equal(calls, 0); assert.equal(c.state.chats.size, 0);
   assert.equal(s.title, title); assert.equal(s.cwd, '/Users/example/work/service');
@@ -10699,6 +10705,55 @@ test('wide touch screens read like the PC: its text size and 820px column, a pho
   assert.equal(phone['--fs-body'], '1rem'); assert.equal(phone['--detail-pad'], '16px');
 });
 
+test('the list top is one system: search above the status chips, 본문 inside the search field, chips that keep their colour to the dot', () => {
+  const html = indexPage(), css = styleSheet();
+  const at = (text) => { const index = html.indexOf(text); assert.ok(index > 0, text); return index; };
+  assert.ok(at('id="session-categories"') < at('class="filters"') && at('class="filters"') < at('class="list-chips"') && at('class="list-chips"') < at('id="list-freshness"'),
+    'tabs, search, chips, then how fresh the list is');
+  assert.match(html, /<div class="search-wrap"\s*><label class="search-field"[\s\S]*?id="search"[\s\S]*?<\/label\s*><button id="search-body" class="search-body-toggle"/,
+    'the body-search switch is a button beside the label, inside the field');
+  assert.match(css, /\.search-wrap \{[^}]*height: var\(--tap\);[^}]*border-radius: var\(--radius\);/);
+  assert.match(css, /\.filter-button \{[^}]*width: var\(--tap\);\s*height: var\(--tap\);[^}]*border-radius: var\(--radius\);/);
+  assert.match(css, /#search-body::after \{[^}]*inset: -5px 0;/, 'a 34px face with the field\'s 44px to press');
+  assert.match(css, /\.list-heading \.new-session-chip \{[^}]*min-height: var\(--tap\);[^}]*border-radius: var\(--radius\);/);
+  assert.doesNotMatch(html + css, /new-session-chip-icon/, 'no tile inside the button');
+  // DESIGN.md: 상태마다 서로 다른 색을 배정하지 않는다. The chip faces are alike; the picked one is inverted.
+  assert.match(css, /\.list-chips \.count\.red,\s*\.list-chips \.count\.amber,\s*\.list-chips \.count\.green \{\s*background: var\(--chip-bg\);\s*color: var\(--label\);/);
+  assert.match(css, /\.list-chips \.count\.is-active \{\s*background: var\(--label\);[^}]*color: var\(--surface\);/);
+  assert.match(css, /\.list-chips \.count::after,\s*\.list-chips \.list-chip::after \{[^}]*inset: -5px 0;/, '34px chips in a 44px row');
+  assert.match(css, /@media \(hover: hover\) and \(pointer: fine\) \{\s*\.list-chips \{\s*flex-wrap: wrap;/, 'a mouse cannot swipe the row: chips wrap there');
+});
+
+test('session tabs stay on one line: short names when the long ones overflow, two rows when even those do', () => {
+  const c = client(async () => { throw new Error('no fetch'); }, noChatTimers);
+  const tabs = c.get('session-categories');
+  // The fake page parses no HTML: three tabs as index.html has them (name, then count).
+  const made = [['session-category-general', '일반 세션'], ['session-category-agent', '에이전트 세션'], ['session-category-bot', '봇 요청']].map(([id, text]) => {
+    const tab = node(), name = node(); tab.id = id; name.textContent = text; tab.querySelector = () => name; return [tab, name];
+  });
+  tabs.querySelectorAll = () => made.map(([tab]) => tab);
+  const names = () => made.map(([, name]) => name.textContent);
+  const long = names();
+  // The fake page has no layout: the test says how wide the row is and what each set of names needs.
+  let need = () => 300;
+  Object.defineProperty(tabs, 'clientWidth', { configurable: true, get: () => 320 });
+  Object.defineProperty(tabs, 'scrollWidth', { configurable: true, get: () => need() });
+  c.fitSessionCategories();
+  assert.deepEqual(names(), long); assert.doesNotMatch(String(tabs.className || ''), /is-stacked/);
+  need = () => (names().join('') === long.join('') ? 360 : 300);
+  c.fitSessionCategories();
+  assert.deepEqual(names(), ['일반', '에이전트', long[2]], 'the short names fit');
+  assert.doesNotMatch(String(tabs.className || ''), /is-stacked/);
+  c.fitSessionCategories();
+  assert.deepEqual(names(), ['일반', '에이전트', long[2]], 'measured again from the long names each time');
+  need = () => 400;
+  c.fitSessionCategories();
+  assert.deepEqual(names(), long, 'two rows keep the long names'); assert.match(tabs.className, /is-stacked/);
+  need = () => 300;
+  c.fitSessionCategories();
+  assert.deepEqual(names(), long); assert.doesNotMatch(String(tabs.className || ''), /is-stacked/);
+});
+
 test('an iPad list as wide as the PC\'s fits more sessions; a narrower one (upright, split) keeps two-line titles', () => {
   const css = styleSheet();
   assert.match(css, /@media \(pointer: coarse\) and \(min-width: 701px\) \{\s*\.list-pane \{\s*container: session-list \/ inline-size;\s*\}\s*\}/,
@@ -10706,15 +10761,13 @@ test('an iPad list as wide as the PC\'s fits more sessions; a narrower one (upri
   // An iPad whose trackpad reports a fine pointer too (theme-init.js data-tablet).
   const block = css.match(/@media \(min-width: 701px\) \{\s*:root\[data-tablet\] \.list-pane \{\s*container: session-list \/ inline-size;\s*\}([\s\S]*?)\n\}/);
   assert.ok(block, 'so does a tablet');
-  // 300px inside the list's 16px margins: the PC's 340px list, not 300px (upright) or 240px (split).
-  const wide = block[1].match(/@container session-list \(min-width: 300px\) \{([\s\S]*?)\n  \}/);
-  assert.ok(wide);
-  assert.match(wide[1], /"snippet provenance chevron"/, 'the device chip ends the preview line');
-  assert.match(wide[1], /"meta meta chevron"/, 'agent, project and time keep the whole status line');
-  assert.match(wide[1], /\.card-provenance \{[^}]*flex-wrap: nowrap;[^}]*max-width: 9rem;/);
-  assert.doesNotMatch(wide[1], /line-clamp/, 'titles stay one line as on the PC');
+  // The card is three lines at every width now (the device sits on the status line), so a wide list
+  // needs no layout of its own; only a narrow one (300px upright, 240px split) gives titles two lines.
+  assert.doesNotMatch(block[1], /@container session-list \(min-width: 300px\)/);
   assert.match(block[1], /@container session-list \(max-width: 299\.98px\) \{\s*\.card-title \{\s*-webkit-line-clamp: 2;/);
-  assert.ok(css.indexOf(block[0]) > css.indexOf('.card-provenance { grid-area: provenance;'), 'after the rules it refines');
+  assert.ok(css.indexOf(block[0]) > css.indexOf('.card-device { display: inline-flex;'), 'after the rules it refines');
+  assert.match(css, /\.card \{[^}]*grid-template-areas:\s*"title time"\s*"snippet snippet"\s*"goals goals"\s*"meta meta";/);
+  assert.doesNotMatch(css, /card-chevron|card-provenance/);
 });
 
 test('a tablet held sideways gives the conversation more height: slimmer bars, model controls on the title line, one-row composer', () => {

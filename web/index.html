@@ -269,7 +269,7 @@
               type="button"
               aria-haspopup="dialog"
               hidden
-            ><span class="new-session-chip-icon" aria-hidden="true">+</span><span>새 세션</span></button>
+            ><svg class="new-session-chip-plus" aria-hidden="true" viewBox="0 0 16 16" width="16" height="16"><path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" /></svg><span>새 세션</span></button>
           </div>
           <div id="session-categories" class="session-categories" role="tablist" aria-label="세션 분류">
             <button id="session-category-general" type="button" role="tab" aria-selected="true" aria-controls="groups"><span>일반 세션</span><span id="session-category-general-count" class="session-category-count">0</span></button>
@@ -277,20 +277,9 @@
             <button id="session-category-bot" type="button" role="tab" aria-selected="false" aria-controls="groups" tabindex="-1"><span>봇 요청</span><span id="session-category-bot-count" class="session-category-count">-</span></button>
           </div>
           <p id="session-category-note" class="session-category-note">프로그램 실행·출처 미확인 세션 포함</p>
-          <p id="list-freshness" class="list-freshness" role="status" hidden></p>
-          <div class="list-chips">
-            <div id="counts" class="counts" role="group" aria-label="상태로 거르기"></div>
-            <button
-              id="running-terminals"
-              class="list-chip terminals-chip"
-              type="button"
-              aria-haspopup="dialog"
-              hidden
-            ><span class="terminals-chip-icon" aria-hidden="true">›_</span><span class="terminals-chip-label">터미널</span
-            ><span id="running-count" class="terminals-chip-count"></span></button>
-          </div>
           <div class="filters">
-            <label class="search-wrap"
+            <div class="search-wrap"
+              ><label class="search-field"
               ><svg
                 aria-hidden="true"
                 viewBox="0 0 16 16"
@@ -317,8 +306,9 @@
                 placeholder="세션·프로젝트 검색"
                 aria-label="세션·프로젝트·기기 검색"
                 autocomplete="off"
-            /></label>
-            <button id="search-body" class="filter-button" type="button" aria-pressed="false" aria-controls="body-search-panel">본문</button>
+            /></label
+              ><button id="search-body" class="search-body-toggle" type="button" aria-pressed="false" aria-controls="body-search-panel">본문</button
+            ></div>
             <button
               id="filter-open"
               class="filter-button"
@@ -347,6 +337,18 @@
             <p id="body-search-status" class="plan-preserve" role="status" aria-live="polite">검색어를 2글자 이상 입력하고 본문 검색을 눌러 주세요.</p>
             <div id="body-search-results"></div>
           </section>
+          <div class="list-chips">
+            <div id="counts" class="counts" role="group" aria-label="상태로 거르기"></div>
+            <button
+              id="running-terminals"
+              class="list-chip terminals-chip"
+              type="button"
+              aria-haspopup="dialog"
+              hidden
+            ><span class="terminals-chip-icon" aria-hidden="true">›_</span><span class="terminals-chip-label">터미널</span
+            ><span id="running-count" class="terminals-chip-count"></span></button>
+          </div>
+          <p id="list-freshness" class="list-freshness" role="status" hidden></p>
           <div id="session-category-search" class="session-category-search" hidden><button id="session-category-search-action" type="button"></button></div>
           <section id="session-recoveries" class="session-recoveries" aria-labelledby="session-recovery-heading" hidden>
             <div class="session-recovery-heading"><h3 id="session-recovery-heading">목록에서 빠진 대화</h3><span id="session-recovery-count"></span></div>
