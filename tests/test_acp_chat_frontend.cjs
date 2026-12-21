@@ -84,16 +84,16 @@ test("기록은 최근 500개만 두고 오래된 것부터 버린다", () => {
   assert.equal(JSON.stringify(result.dropped), JSON.stringify(["n2"]));
 });
 
-test("상태 표: 보내기·중지·설정·넘겨받기와 열린 요청의 '답 필요'", () => {
+test("상태 표: 보내기·중지·설정·넘겨받기와 열린 요청의 '내 입력 대기'", () => {
   const { model: m } = load();
   assert.equal(m.screenOf({ state: "idle" }).send, true);
   assert.equal(m.screenOf({ state: "running" }).stop, true);
   assert.equal(m.screenOf({ state: "running" }).send, false);
   assert.equal(m.screenOf({ state: "stopped" }).send, true, "쉬는 세션도 보내면 이어 붙는다");
   assert.equal(m.screenOf({ state: "terminal" }).handoff, false);
-  assert.equal(m.screenOf({ state: "idle", pending: 1 }).label, "답 필요");
+  assert.equal(m.screenOf({ state: "idle", pending: 1 }).label, "내 입력 대기");
   assert.equal(m.screenOf({ state: "idle", pending: 1 }).tone, "red");
-  assert.notEqual(m.screenOf({ state: "terminal", pending: 1 }).label, "답 필요");
+  assert.notEqual(m.screenOf({ state: "terminal", pending: 1 }).label, "내 입력 대기");
   assert.equal(m.screenOf({ state: "모름" }).send, false);
 });
 

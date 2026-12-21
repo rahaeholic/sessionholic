@@ -37,9 +37,9 @@ const INSTANCE = (() => {
 // The list reads top to bottom as what needs you, what is running, what just
 // stopped (FINISHED_SECONDS) and everything else; each group by title (titleOrder).
 const GROUPS = [
-  { key: "needs_input", label: "답 필요", tone: "red" },
+  { key: "needs_input", label: "내 입력 대기", tone: "red" },
   { key: "working", label: "작업 중", tone: "amber" },
-  { key: "finished", label: "최근 끝남", tone: "green" },
+  { key: "finished", label: "최근 응답·완료", tone: "green" },
   { key: "rest", label: "이전", tone: "gray" },
 ];
 const FINISHED_SECONDS = 3 * 3600;
@@ -71,7 +71,127 @@ function sessionPinned(s) {
   if (local) state.pinnedLocal.delete(s.key);
   return Number.isInteger(s?.pinnedAt);
 }
-async function pinSession(s) {
+// Favorite categories: this browser's own grouping of pinned sessions, as the app keeps one per
+// device. The pin itself is the board's (shared); the category name never leaves the browser.
+const FAVORITE_UNSORTED = "미분류";
+function favoriteKey(s) {
+  const transcript = s.agent === "claude" ? s.sessionId || s.id : s.id;
+  const home = s.agent === "claude" ? s.home || ".claude" : s.home || "";
+  if (!s.host || !transcript || s.agent === "codex" && !home) return s.key;
+  return [s.host, s.agent, home, transcript].join("\u0001");
+}
+function favoriteCategories() {
+  if (state.favoriteCategories) return state.favoriteCategories;
+  const saved = prefs.get("favoriteCategories.v1", null);
+  const rows = saved && typeof saved === "object" && !Array.isArray(saved) ? Object.entries(saved) : [];
+  return state.favoriteCategories = new Map(rows.filter(([, name]) => typeof name === "string" && name.trim()));
+}
+function saveFavoriteCategories(changes) {
+  const labels = favoriteCategories();
+  for (const [key, name] of changes) {
+    if (name) labels.set(key, name); else labels.delete(key);
+  }
+  prefs.set("favoriteCategories.v1", Object.fromEntries(labels));
+  render();
+}
+// The favorites' sections: one "★ 즐겨찾기" until a shown favorite has a category, then one per
+// category by name with 미분류 last.
+function favoriteGroups(shown) {
+  const labels = favoriteCategories(), names = new Set();
+  for (const s of shown) if (sessionPinned(s)) names.add(labels.get(favoriteKey(s)) || "");
+  if (![...names].some(Boolean)) return [{ key: "favorites", label: "★ 즐겨찾기", tone: "gray" }];
+  return [...names].sort((a, b) => !a - !b || a.localeCompare(b, "ko"))
+    .map((name) => ({ key: "favorites:" + name, label: "★ " + (name || FAVORITE_UNSORTED), tone: "gray" }));
+}
+let favoriteEditor = null, favoriteDialog = null;
+function closeFavoriteEditor() {
+  const trigger = favoriteEditor?.trigger;
+  favoriteEditor = null;
+  if (favoriteDialog?.open) favoriteDialog.close();
+  trigger?.focus?.({ preventScroll: true });
+}
+function assignFavoriteCategory(name) {
+  const s = favoriteEditor?.session;
+  if (!s) return;
+  closeFavoriteEditor();
+  if (sessionPinned(s)) saveFavoriteCategories([[favoriteKey(s), name]]);
+  else pinSession(s, name);
+}
+function submitFavoriteEditor() {
+  const editor = favoriteEditor, name = $("favorite-category-input").value.trim();
+  if (!editor || !name || name === FAVORITE_UNSORTED) return;
+  if (!editor.rename) return assignFavoriteCategory(name);
+  const labels = favoriteCategories();
+  if ([...labels.values()].includes(name)) return;
+  const renamed = [...labels].filter(([, value]) => value === editor.current).map(([key]) => [key, name]);
+  closeFavoriteEditor();
+  saveFavoriteCategories(renamed);
+}
+function refreshFavoriteEditor() {
+  const editor = favoriteEditor;
+  if (!editor) return;
+  const labels = favoriteCategories(), names = [...new Set(labels.values())].sort((a, b) => a.localeCompare(b, "ko"));
+  const name = $("favorite-category-input").value.trim(), valid = !!name && name !== FAVORITE_UNSORTED;
+  setText($("favorite-category-heading"), editor.rename ? "카테고리 이름 변경" : "즐겨찾기 카테고리");
+  setText($("favorite-category-help"), editor.rename ? "이 카테고리의 모든 작업에 적용해요."
+    : "이 브라우저에서 즐겨찾기를 묶어 봅니다. 앱과 다른 브라우저에는 따로 저장돼요.");
+  const save = $("favorite-category-save");
+  setText(save, editor.rename ? "변경" : "저장");
+  save.disabled = !valid || editor.rename && names.includes(name);
+  const list = $("favorite-category-list");
+  setHidden(list, editor.rename);
+  if (editor.rename || list.dataset.revision === JSON.stringify([names, editor.current, editor.pinned])) return;
+  list.dataset.revision = JSON.stringify([names, editor.current, editor.pinned]);
+  const rows = [];
+  if (editor.current) rows.push(button(`‘${editor.current}’ 이름 변경`, "favorite-category-rename", () => {
+    editor.rename = true;
+    $("favorite-category-input").value = editor.current;
+    refreshFavoriteEditor();
+    $("favorite-category-input").focus(); $("favorite-category-input").select?.();
+  }));
+  for (const label of [...names, ""]) {
+    const chosen = editor.pinned && label === editor.current;
+    const row = button((chosen ? "✓ " : "") + (label || FAVORITE_UNSORTED), "favorite-category-option", () => assignFavoriteCategory(label));
+    row.setAttribute("aria-pressed", String(chosen));
+    rows.push(row);
+  }
+  list.replaceChildren(...rows);
+}
+function openFavoriteEditor(s, trigger = null) {
+  if (!state.authenticated) return;
+  let dialog = favoriteDialog;
+  if (!dialog) {
+    dialog = favoriteDialog = el("dialog", "plan-dialog favorite-category-dialog");
+    dialog.id = "favorite-category-dialog";
+    dialog.setAttribute("aria-labelledby", "favorite-category-heading");
+    const heading = el("h2"); heading.id = "favorite-category-heading";
+    const body = el("div", "dialog-body session-label-body favorite-category-body");
+    const label = el("label", "", "카테고리 이름"); label.htmlFor = "favorite-category-input";
+    const input = el("input"); input.id = "favorite-category-input"; input.type = "text"; input.maxLength = 24;
+    input.autocomplete = "off"; input.setAttribute("aria-describedby", "favorite-category-help");
+    input.addEventListener("input", refreshFavoriteEditor);
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && !event.isComposing) { event.preventDefault(); submitFavoriteEditor(); }
+    });
+    const help = el("p", "muted"); help.id = "favorite-category-help";
+    const list = el("div", "favorite-category-list"); list.id = "favorite-category-list";
+    const actions = el("div", "dialog-actions");
+    const save = button("저장", "primary", submitFavoriteEditor); save.id = "favorite-category-save";
+    actions.append(button("취소", "quiet", closeFavoriteEditor), save);
+    body.append(label, input, help, list);
+    dialog.addEventListener("cancel", (event) => { event.preventDefault(); closeFavoriteEditor(); });
+    dialog.append(el("div", "dialog-top"), heading, body, actions);
+    document.body.append?.(dialog);
+  }
+  const pinned = sessionPinned(s), current = pinned ? favoriteCategories().get(favoriteKey(s)) || "" : "";
+  favoriteEditor = { session: s, trigger, rename: false, current, pinned };
+  $("favorite-category-input").value = current;
+  $("favorite-category-list").dataset.revision = "";
+  refreshFavoriteEditor();
+  sheet(dialog.id).open();
+  $("favorite-category-input").focus();
+}
+async function pinSession(s, category = null) {
   if (!state.authenticated || state.pinnedLocal?.get(s.key)?.busy) return;
   const mark = { pinned: !sessionPinned(s), busy: true }, epoch = state.authEpoch;
   (state.pinnedLocal ||= new Map()).set(s.key, mark);
@@ -80,6 +200,7 @@ async function pinSession(s) {
     const result = await api("/api/session/pin", { method: "POST", body: { source: seenSource(s), pinned: mark.pinned } });
     if (epoch !== state.authEpoch) return;
     mark.version = result.version; mark.busy = false;
+    if (!mark.pinned || category != null) saveFavoriteCategories([[favoriteKey(s), category || ""]]);
     render(); poll(false);
     toast(mark.pinned ? "즐겨찾기에 고정했습니다." : "상단 고정을 해제했습니다.");
   } catch (error) {
@@ -97,6 +218,23 @@ const BADGES = {
   closed: ["닫힘", "gray"],
   unknown: ["실행 확인 전", "gray"],
 };
+// The list card's badge. 열림 reads 답변 완료 once this page has read the conversation and its
+// last message is the agent's answer; 완료 reads the same. The detail header keeps BADGES.
+function cardBadge(s) {
+  const phase = s.runtimeKnown === false ? "unknown" : s.phase;
+  if (phase === "needs_input") return ["내 입력 대기", "red"];
+  if (phase === "done" || phase === "idle" && cardAnswered(s)) return ["답변 완료", "green"];
+  return BADGES[phase] || ["상태 확인 필요", "gray"];
+}
+function cardAnswered(s) {
+  if (typeof s.waitingFor === "string" && s.waitingFor.trim()) return false;
+  const entry = state.chats.get(chatKey(sourceOf(s))), data = entry?.data;
+  if (!data || data.stale === true || data.phase !== "idle" || entry.pending ||
+      chatKey(data.route || {}) !== chatKey(sourceOf(s))) return false;
+  const last = (data.messages || []).findLast((message) => message?.role === "assistant" || message?.role === "user");
+  const ts = Number(last?.ts);
+  return last?.role === "assistant" && !!String(last.text || "").trim() && Number.isFinite(ts) && ts >= (Number(s.updatedAt) || 0);
+}
 const AGENTS = { claude: "Claude Code", codex: "Codex" };
 const POLL_MS = 60000;
 const RECENT_SECONDS = 3 * 24 * 3600;
@@ -903,6 +1041,7 @@ const SHEETS = {
   "action-sheet": { detents: ["medium"], onDismiss: () => closeActionSheet() },
   "session-control-dialog": { onDismiss: () => closeSessionControl() },
   "session-label-dialog": { onDismiss: () => window.SessionholicLabels?.close?.() },
+  "favorite-category-dialog": { onDismiss: () => closeFavoriteEditor() },
   "questions-dialog": { onDismiss: () => closeQuestions() },
   "shortcuts-dialog": { onDismiss: () => closeShortcuts() },
   "end-session-dialog": { onDismiss: () => closeEndSession() },
@@ -2674,7 +2813,7 @@ const BASE_TITLE = INSTANCE.title;
 function renderAttention(sessions) {
   // The tab title and app icon say when work waits for an answer while this view is elsewhere.
   const waiting = sessions.filter((s) => !botRequestForNative(sourceOf(s)) && groupOf(s) === "needs_input").length;
-  const title = waiting ? `(${waiting}) 답 필요 · ${INSTANCE.shortName}` : BASE_TITLE;
+  const title = waiting ? `(${waiting}) 내 입력 대기 · ${INSTANCE.shortName}` : BASE_TITLE;
   if (document.title !== title) document.title = title;
   try {
     if (waiting) navigator.setAppBadge?.(waiting)?.catch?.(() => {});
@@ -2683,7 +2822,7 @@ function renderAttention(sessions) {
     /* badges are optional */
   }
 }
-// Status chips: one per list group ("답 필요 N", "작업 중 N", "최근 끝남 N",
+// Status chips: one per list group ("내 입력 대기 N", "작업 중 N", "최근 응답·완료 N",
 // "이전 N") filters the list to that group; tapping the active chip again
 // shows everything. The buttons are kept and only relabelled, so keyboard
 // focus stays on a chip while counts change.
@@ -3444,10 +3583,12 @@ function renderGroups(shown, now) {
   const folders = cardFolderHints(shown);
   const desired = [];
   const visible = new Set();
-  const groups = [{ key: "favorites", label: "★ 즐겨찾기", tone: "gray" }, ...GROUPS];
+  const favorites = favoriteGroups(shown), byCategory = favorites[0].key !== "favorites";
+  const groups = [...favorites, ...GROUPS];
   const byGroup = new Map(groups.map(({ key }) => [key, []]));
   for (const session of shown) {
-    const key = sessionPinned(session) ? "favorites" : groupOf(session, now);
+    const key = !sessionPinned(session) ? groupOf(session, now)
+      : byCategory ? "favorites:" + (favoriteCategories().get(favoriteKey(session)) || "") : "favorites";
     byGroup.get(key).push(session);
   }
   for (const group of groups) {
@@ -3643,7 +3784,7 @@ function updateCard(node, s, now, folderHint = "") {
   const agent = (AGENTS[s.agent] || s.agent || "에이전트") + (s.acp ? " · ACP 채팅" : "");
   const host = s.hostLabel || s.host || "기기 확인 필요";
   const account = cardLine(s.account);
-  const [label, tone] = BADGES[s.runtimeKnown === false ? "unknown" : s.phase] || ["상태 확인 필요", "gray"];
+  const [label, tone] = cardBadge(s);
   const time = ago(s.updatedAt, now);
   const unread = sessionUnread(s, now);
   const attention = cardAttention(s);
@@ -4070,6 +4211,7 @@ function cardActions(s) {
     { label: "새 창에서 보기", run: () => openSessionWindow(s) },
     { label: "같은 일에 묶기", run: () => openWorkGroup(s) },
     { label: sessionPinned(s) ? "★ 상단 고정 해제" : "☆ 상단 고정 (즐겨찾기)", run: () => pinSession(s) },
+    { label: "즐겨찾기 카테고리", run: () => openFavoriteEditor(s, document.activeElement) },
     { label: "세션 관리", run: () => manageSession(s) },
   ];
   if (s.cwd) actions.push({ label: "재개 정보 복사", run: () => copyText(resumeDetails(s), "재개 정보를 복사했습니다.") });

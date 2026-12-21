@@ -2105,6 +2105,10 @@ button.host:focus-visible {
   background: var(--orange-tint);
   color: var(--orange);
 }
+.badge.green {
+  background: var(--green-tint);
+  color: var(--green-text);
+}
 .stale-tag {
   flex: none;
   color: var(--orange);
@@ -7978,6 +7982,12 @@ input.switch:focus-visible {
 .session-label-body > button { min-height: 44px; padding: 8px 0; color: var(--accent-strong); text-align: left; }
 .session-label-body > button:disabled { color: var(--label-3); }
 @media (max-width: 700px) { .session-label-dialog { width: 100%; } }
+/* 즐겨찾기 카테고리: 제목 수정 창의 입력 규칙을 쓰고, 아래에 고를 이름을 한 줄씩 둔다. */
+.favorite-category-list { display: grid; margin-top: 4px; }
+.favorite-category-list > button { min-height: 44px; padding: 8px 0; border-top: 1px solid var(--sep); color: var(--label); text-align: left; overflow-wrap: anywhere; }
+.favorite-category-list > .favorite-category-rename, .favorite-category-list > button[aria-pressed="true"] { color: var(--accent-strong); }
+.favorite-category-list > button[aria-pressed="true"] { font-weight: 600; }
+@media (max-width: 700px) { .favorite-category-dialog { width: 100%; } }
 .chat-recovery { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; min-width: 0; }
 .chat-recovery[hidden] { display: none; }
 .chat-recovery .chat-terminal-gate-text { flex: 1 1 170px; }

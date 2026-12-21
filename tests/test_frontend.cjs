@@ -135,7 +135,7 @@ function client(
   vm.runInContext(messageSource, context);
   vm.runInContext(source, context);
   const api = vm.runInContext(
-    "({state,api,sourceOf,accountOf,sendInput,pasteDraft,prepareDraftPaste,startDraftComposition,endDraftComposition,inputDraft,stopTerminalReader,startTerminalReader,closePlan,navigateView,backToList,backFromTerminal,closeTerminal,cancelTerminalClose,confirmTerminalClose,renderPlan,launchPlan,openTerminal,saveDraft,draftKey,refreshTerminals,renderTerminals,renderTerminalReturn,renderFilters,terminalCloseCopy,warnDraftUnload,preparePlan,renderGroups,fitSessionCategories,discardOutbox,chatDraftPayload,renderMessages,loadDetail,chatKey,chatEntry,currentChat,chatSupported,chatRecovery,recoverChatSession,openChatTerminal,chatAttachmentsSupported,buildChatComposer,sendChat,recoverChatSend,loadChatState,applyChatReceipt,uploadChatFiles,pasteChat,scheduleChatPoll,stopChatPolling,openNativeChat,allSessions,chatReceiptCopy,returnToBoard,readChatClipboard,accountDisplay,sessionAccountLabel,closeChatToolsOutside,closeChatToolsEscape,drawDetail,refreshDetail,loadCapabilities,matches,recoverConnection,networkOffline,poll,select,focusDetailBack,restoreSelectedCardFocus,showLogin,lock,beginAuthEpoch,resizeChatInput,updateViewport,draftKeydown,configureTerminalKeyboard,queueTerminalScroll,flushTerminalScroll,terminalScrollEnd,resetTerminalScroll,renderAttention,chatPollDelay,pullRefresh,readingScroll,renderJump,pullDistance,listScroll,setReading,renderPrompt,promptAction,renderUsage,loadUsage,applyTheme,setTheme,updateThemeColor,haptic,navTransition,setDetailShown,chatVisible,sheetRelease,BottomSheet,sheet,openSettings,closeSettings,setTyping,pinchFontSize,setTerminalFontSize,loadXterm,assetUrl,syncEvents,closeEvents,eventsHealthy,renderFreshness,schedule,touchDevice,togglePhaseFilter,renderCounts,createLongPress,swipeIntent,swipeRelease,groupMessageRows,setTextSize,applyTextSize,renderConnectivity,terminalForSession,swipeActionFor,openMessageMenu,openCardMenu,messageActions,outboxShape,outboxMatches,outboxOrigin,settleOutbox,markOutbox,retryOutbox,renderAttachmentTiles,attachmentThumb,sendUpload,openActionSheet,closeActionSheet,setListCollapsed,closeSwipe,settleSwipe,prepareSwipe,runSwipeAction,GESTURE,setChromeVisible,toggleChrome,revealChrome,isChromeTap,snapshotAnnounced,updateChatComposer,capabilitiesRevision,toolKindOf,userMessageParts,formatElapsed,tickWorking,renderTerminalMarks,renderDetailTerminal,terminalsAnnounced,goToSessionTerminal,rememberTerminal,terminalMenu,updateTerminalMenu,chooseTerminalMenu,clearTerminalMenu,renderNewSession,openNewSession,startNewSession,startAppServer,rememberConversationView,restoreConversationView,conversationIdentity,initiatorOf,initiatorLabel,documentKeydown,sessionCategoryOf,setSessionCategory,renderSessionCategories,prepareSessionListFor,sessionCategoryKeydown,render,resetFilters,terminalTitle,renameTerminals,requestedSessionFrom,requestSessionOpen,openRequestedSession,answerOnOpen,hardReload,terminalKeyBytes,terminalKeyFromEvent,pressTerminalKey,toggleTerminalMod,clearTerminalMods,renderTerminalMods,draftBeforeInput,terminalDocumentKey,xtermKeyEvent,renderHardware,loadHardware,startDictation,stopDictation,dictationText,toggleDraftDictation,renderDictation,DICTATION_LISTENING,DICTATION_ERRORS,DICTATION_PREPARING,DICTATION_STALLED,DICTATION_ENDED_AT_ONCE,DICTATION_INTERRUPTED,DICTATION_NOT_STARTED,DICTATION_SILENCE_END,DICTATION_CHANGED,DICTATION_ENDING,DICTATION_STUCK,DICTATION_PARKED,dropParkedDictation,bindDraftInput,insertChatText,reloadForUpdate,checkWebVersion,unsavedWork,detailMetaChildren,updateBannerPressed,manualRefresh,listNavigationKeydown,sessionUnread,markSeen,quickReplies,saveQuickReplies,openQuickReplies,terminalEndedCopy,terminalContextCopy,sessionForTerminal,showTerminalEnded,reopenEndedTerminal,csrfRetryable,tidySession,sessionRemoved,removeSession,showSessionAgain,markOpened,groupOf,chatPlaceholder,applyDock,dockWidth,boardCovered,boardKeysBlocked,noteDockSide,toggleDock,redock,finishTerminalClose,renderKeyboardRoom})",
+    "({state,api,sourceOf,accountOf,sendInput,pasteDraft,prepareDraftPaste,startDraftComposition,endDraftComposition,inputDraft,stopTerminalReader,startTerminalReader,closePlan,navigateView,backToList,backFromTerminal,closeTerminal,cancelTerminalClose,confirmTerminalClose,renderPlan,launchPlan,openTerminal,saveDraft,draftKey,refreshTerminals,renderTerminals,renderTerminalReturn,renderFilters,terminalCloseCopy,warnDraftUnload,preparePlan,renderGroups,fitSessionCategories,discardOutbox,chatDraftPayload,favoriteKey,favoriteCategories,saveFavoriteCategories,favoriteGroups,openFavoriteEditor,assignFavoriteCategory,submitFavoriteEditor,cardBadge,pinSession,seenSource,renderMessages,loadDetail,chatKey,chatEntry,currentChat,chatSupported,chatRecovery,recoverChatSession,openChatTerminal,chatAttachmentsSupported,buildChatComposer,sendChat,recoverChatSend,loadChatState,applyChatReceipt,uploadChatFiles,pasteChat,scheduleChatPoll,stopChatPolling,openNativeChat,allSessions,chatReceiptCopy,returnToBoard,readChatClipboard,accountDisplay,sessionAccountLabel,closeChatToolsOutside,closeChatToolsEscape,drawDetail,refreshDetail,loadCapabilities,matches,recoverConnection,networkOffline,poll,select,focusDetailBack,restoreSelectedCardFocus,showLogin,lock,beginAuthEpoch,resizeChatInput,updateViewport,draftKeydown,configureTerminalKeyboard,queueTerminalScroll,flushTerminalScroll,terminalScrollEnd,resetTerminalScroll,renderAttention,chatPollDelay,pullRefresh,readingScroll,renderJump,pullDistance,listScroll,setReading,renderPrompt,promptAction,renderUsage,loadUsage,applyTheme,setTheme,updateThemeColor,haptic,navTransition,setDetailShown,chatVisible,sheetRelease,BottomSheet,sheet,openSettings,closeSettings,setTyping,pinchFontSize,setTerminalFontSize,loadXterm,assetUrl,syncEvents,closeEvents,eventsHealthy,renderFreshness,schedule,touchDevice,togglePhaseFilter,renderCounts,createLongPress,swipeIntent,swipeRelease,groupMessageRows,setTextSize,applyTextSize,renderConnectivity,terminalForSession,swipeActionFor,openMessageMenu,openCardMenu,messageActions,outboxShape,outboxMatches,outboxOrigin,settleOutbox,markOutbox,retryOutbox,renderAttachmentTiles,attachmentThumb,sendUpload,openActionSheet,closeActionSheet,setListCollapsed,closeSwipe,settleSwipe,prepareSwipe,runSwipeAction,GESTURE,setChromeVisible,toggleChrome,revealChrome,isChromeTap,snapshotAnnounced,updateChatComposer,capabilitiesRevision,toolKindOf,userMessageParts,formatElapsed,tickWorking,renderTerminalMarks,renderDetailTerminal,terminalsAnnounced,goToSessionTerminal,rememberTerminal,terminalMenu,updateTerminalMenu,chooseTerminalMenu,clearTerminalMenu,renderNewSession,openNewSession,startNewSession,startAppServer,rememberConversationView,restoreConversationView,conversationIdentity,initiatorOf,initiatorLabel,documentKeydown,sessionCategoryOf,setSessionCategory,renderSessionCategories,prepareSessionListFor,sessionCategoryKeydown,render,resetFilters,terminalTitle,renameTerminals,requestedSessionFrom,requestSessionOpen,openRequestedSession,answerOnOpen,hardReload,terminalKeyBytes,terminalKeyFromEvent,pressTerminalKey,toggleTerminalMod,clearTerminalMods,renderTerminalMods,draftBeforeInput,terminalDocumentKey,xtermKeyEvent,renderHardware,loadHardware,startDictation,stopDictation,dictationText,toggleDraftDictation,renderDictation,DICTATION_LISTENING,DICTATION_ERRORS,DICTATION_PREPARING,DICTATION_STALLED,DICTATION_ENDED_AT_ONCE,DICTATION_INTERRUPTED,DICTATION_NOT_STARTED,DICTATION_SILENCE_END,DICTATION_CHANGED,DICTATION_ENDING,DICTATION_STUCK,DICTATION_PARKED,dropParkedDictation,bindDraftInput,insertChatText,reloadForUpdate,checkWebVersion,unsavedWork,detailMetaChildren,updateBannerPressed,manualRefresh,listNavigationKeydown,sessionUnread,markSeen,quickReplies,saveQuickReplies,openQuickReplies,terminalEndedCopy,terminalContextCopy,sessionForTerminal,showTerminalEnded,reopenEndedTerminal,csrfRetryable,tidySession,sessionRemoved,removeSession,showSessionAgain,markOpened,groupOf,chatPlaceholder,applyDock,dockWidth,boardCovered,boardKeysBlocked,noteDockSide,toggleDock,redock,finishTerminalClose,renderKeyboardRoom})",
     context,
   );
   api.state.csrf = "csrf-test";
@@ -1477,6 +1477,83 @@ test('즐겨찾기는 오래된 대화도 상단에 한 번만 표시하며 지�
   assert.equal(c.matches(s, 1000000), false);
   c.state.search = ''; s.pinnedAt = null; s.removedAt = null; c.state.showRemoved = false;
   assert.equal(c.matches(s, 1000000), false);
+});
+
+test('즐겨찾기 카테고리는 이 브라우저에 저장되고 이름별 묶음으로 나뉘며 고정 해제하면 지워진다', async () => {
+  const store = new Map(), calls = [];
+  const c = client(async (url, options) => {
+    if (url === '/api/session/pin') calls.push([url, JSON.parse(options.body)]);
+    return { ok: true, status: 200, json: async () => ({ version: 1 }) };
+  }, noChatTimers);
+  c.context.localStorage = { getItem: (key) => store.get(key) ?? null, setItem: (key, value) => store.set(key, value) };
+  const { s } = selectChat(c);
+  Object.assign(s, { phase: 'closed', source: 'cli', title: '가 작업', updatedAt: 1, pinnedAt: 1 });
+  const second = { ...s, id: 'second', key: 'second', title: '나 작업' };
+  const third = { ...s, id: 'third', key: 'third', title: '다 작업', pinnedAt: null, phase: 'working', updatedAt: 999990 };
+  const headings = () => c.get('groups').children.filter((node) => node.dataset?.groupKey).map((node) => node.cardHeading.childNodes?.[0]?.textContent ?? node.cardHeading.textContent);
+  const keys = () => c.get('groups').children.filter((node) => node.dataset?.groupKey).map((node) => node.dataset.groupKey);
+  c.renderGroups([s, second, third], 1000000);
+  assert.deepEqual(keys(), ['favorites', 'working'], '카테고리가 없으면 즐겨찾기 묶음 하나');
+  // 이미 고정된 세션은 서버 요청 없이 이름만 붙는다.
+  c.openFavoriteEditor(s);
+  assert.equal(c.get('favorite-category-dialog').open, true);
+  assert.equal(c.get('favorite-category-save').disabled, true, '빈 이름은 저장할 수 없다');
+  c.get('favorite-category-input').value = '미분류'; c.get('favorite-category-input').events.input();
+  assert.equal(c.get('favorite-category-save').disabled, true, '미분류는 이름으로 쓸 수 없다');
+  c.get('favorite-category-input').value = ' 운영 '; c.get('favorite-category-input').events.input();
+  assert.equal(c.get('favorite-category-save').disabled, false);
+  c.submitFavoriteEditor();
+  assert.equal(c.get('favorite-category-dialog').open, false);
+  assert.equal(calls.length, 0, '이미 고정된 세션은 고정 요청을 보내지 않는다');
+  assert.equal(c.favoriteCategories().get(c.favoriteKey(s)), '운영');
+  assert.equal(JSON.parse([...store.entries()].find(([key]) => key.endsWith('ui:favoriteCategories.v1'))[1])[c.favoriteKey(s)], '운영');
+  c.renderGroups([s, second, third], 1000000);
+  assert.deepEqual(keys(), ['favorites:운영', 'favorites:', 'working'], '이름 있는 묶음이 먼저, 미분류가 마지막');
+  // 고정되지 않은 세션에 카테고리를 주면 고정하면서 이름을 붙인다.
+  c.openFavoriteEditor(third);
+  assert.deepEqual(c.get('favorite-category-list').children.map((row) => row.textContent), ['운영', '미분류']);
+  c.assignFavoriteCategory('운영');
+  for (let i = 0; i < 6; i++) await Promise.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(calls.map(([url, body]) => [url, body.pinned]), [['/api/session/pin', true]]);
+  assert.equal(c.favoriteCategories().get(c.favoriteKey(third)), '운영');
+  // 이름 변경은 그 카테고리의 모든 작업에 적용되고, 이미 있는 이름으로는 바꿀 수 없다.
+  c.saveFavoriteCategories([[c.favoriteKey(second), '개인']]);
+  c.openFavoriteEditor(s);
+  assert.deepEqual(c.get('favorite-category-list').children.map((row) => row.textContent), ['‘운영’ 이름 변경', '개인', '✓ 운영', '미분류']);
+  c.get('favorite-category-list').children[0].events.click();
+  c.get('favorite-category-input').value = '개인'; c.get('favorite-category-input').events.input();
+  assert.equal(c.get('favorite-category-save').disabled, true);
+  c.get('favorite-category-input').value = '회사'; c.get('favorite-category-input').events.input();
+  c.submitFavoriteEditor();
+  assert.equal(c.favoriteCategories().get(c.favoriteKey(s)), '회사');
+  assert.equal(c.favoriteCategories().get(c.favoriteKey(third)), '회사');
+  assert.equal(c.favoriteCategories().get(c.favoriteKey(second)), '개인');
+  // 고정을 풀면 그 세션의 카테고리도 지운다.
+  await c.pinSession(s);
+  assert.equal(calls.length, 2); assert.equal(calls.at(-1)[1].pinned, false);
+  assert.equal(c.favoriteCategories().has(c.favoriteKey(s)), false);
+});
+
+test('목록 배지는 내 입력 대기와 답변 완료를 구분하고, 열림은 읽은 대화의 마지막이 답일 때만 답변 완료가 된다', () => {
+  const c = client(undefined, noChatTimers);
+  const { s, entry } = selectChat(c);
+  Object.assign(s, { phase: 'needs_input', runtimeKnown: true, updatedAt: 100 });
+  assert.deepEqual([...c.cardBadge(s)], ['내 입력 대기', 'red']);
+  s.phase = 'done';
+  assert.deepEqual([...c.cardBadge(s)], ['답변 완료', 'green']);
+  s.phase = 'idle'; entry.data = null;
+  assert.deepEqual([...c.cardBadge(s)], ['열림', 'gray'], '읽지 않은 대화는 열림');
+  entry.data = { phase: 'idle', route: c.sourceOf(s), messages: [{ role: 'user', text: '질문', ts: 90 }, { role: 'assistant', text: '답', ts: 100 }] };
+  assert.deepEqual([...c.cardBadge(s)], ['답변 완료', 'green']);
+  entry.data.messages.push({ role: 'user', text: '다음 질문', ts: 101 });
+  assert.deepEqual([...c.cardBadge(s)], ['열림', 'gray'], '마지막이 내 글이면 답변 완료가 아니다');
+  entry.data.messages.pop(); s.updatedAt = 200;
+  assert.deepEqual([...c.cardBadge(s)], ['열림', 'gray'], '읽은 뒤 세션이 바뀌었으면 답변 완료로 보지 않는다');
+  s.updatedAt = 100; s.waitingFor = '승인';
+  assert.deepEqual([...c.cardBadge(s)], ['열림', 'gray']);
+  s.waitingFor = ''; s.runtimeKnown = false;
+  assert.deepEqual([...c.cardBadge(s)], ['실행 확인 전', 'gray']);
 });
 
 test('슬래시 자동완성은 키보드로 선택하고 IME와 취소를 지키며 명령을 실행하지 않는다', () => {
@@ -4977,7 +5054,7 @@ test('terminal swipes coalesce into tmux history scrolls that never pass below t
 test('waiting answers are counted in the tab title for every visible session', () => {
   const c = client();
   c.renderAttention([{ phase: 'needs_input' }, { phase: 'needs_input' }, { phase: 'working' }]);
-  assert.equal(c.context.document.title, '(2) 답 필요 · 세션홀릭');
+  assert.equal(c.context.document.title, '(2) 내 입력 대기 · 세션홀릭');
   c.renderAttention([{ phase: 'working' }]);
   assert.equal(c.context.document.title, '세션홀릭 - 에이전트 세션 매니저');
 });
@@ -7769,7 +7846,7 @@ test('status chips filter the list to each of its groups, keep every count, and 
   vm.runInContext('render()', c.context);
   const chips = c.get('counts').children;
   assert.deepEqual(chips.map((chip) => chip.tagName), ['BUTTON', 'BUTTON', 'BUTTON', 'BUTTON']);
-  assert.deepEqual(chips.map((chip) => chip.chipLabel.textContent), ['답 필요 2', '작업 중 1', '최근 끝남 1', '이전 0']);
+  assert.deepEqual(chips.map((chip) => chip.chipLabel.textContent), ['내 입력 대기 2', '작업 중 1', '최근 응답·완료 1', '이전 0']);
   assert.deepEqual(chips.map((chip) => chip.attributes['aria-pressed']), ['false', 'false', 'false', 'false']);
   assert.deepEqual(chips.map((chip) => chip.className), ['count red', 'count amber', 'count green', 'count gray zero']);
   assert.equal(byClass(c.get('groups'), 'card').length, 4);
@@ -7782,7 +7859,7 @@ test('status chips filter the list to each of its groups, keep every count, and 
   assert.match(after[0].className, /is-active/);
   assert.equal(after[1].chipLabel.textContent, '작업 중 1', 'the other chip keeps its count');
   assert.equal(c.get('session-count').textContent, '2개');
-  assert.equal(c.context.document.title, '(2) 답 필요 · 세션홀릭', 'the tab title still counts every waiting session');
+  assert.equal(c.context.document.title, '(2) 내 입력 대기 · 세션홀릭', 'the tab title still counts every waiting session');
   after[1].events.click();
   assert.equal(c.state.phaseFilter, 'working');
   assert.deepEqual(byClass(c.get('groups'), 'card').map((card) => card.dataset.sessionKey), [rows[2].key]);
@@ -7796,7 +7873,7 @@ test('status chips filter the list to each of its groups, keep every count, and 
   assert.deepEqual(byClass(c.get('groups'), 'card').map((card) => card.dataset.sessionKey), [rows[3].key]);
   assert.equal(after[2].className, 'count green is-active');
   assert.equal(after[2].attributes['aria-pressed'], 'true');
-  assert.equal(after[2].attributes['aria-label'], '최근 끝남 1개, 이것만 보는 중');
+  assert.equal(after[2].attributes['aria-label'], '최근 응답·완료 1개, 이것만 보는 중');
   assert.deepEqual(after.map((chip) => chip.attributes['aria-pressed']), ['false', 'false', 'true', 'false']);
   assert.equal(c.get('session-count').textContent, '1개');
   after[3].events.click();
@@ -8776,7 +8853,7 @@ test('a swipe offers 터미널 열기, or 연결 닫기 when the session has a b
   c.cancelTerminalClose();
   c.openCardMenu(row);
   assert.deepEqual(c.get('action-list').children.map((item) => item.textContent),
-    ['대화 열기', '새 창에서 보기', '같은 일에 묶기', '☆ 상단 고정 (즐겨찾기)', '세션 관리', '터미널로 돌아가기', '터미널 닫기', '실행 종료하고 정리', '목록에서 지우기']);
+    ['대화 열기', '새 창에서 보기', '같은 일에 묶기', '☆ 상단 고정 (즐겨찾기)', '즐겨찾기 카테고리', '세션 관리', '터미널로 돌아가기', '터미널 닫기', '실행 종료하고 정리', '목록에서 지우기']);
   // A vertical drag is a scroll: no swipe, no menu.
   groups.events.pointerdown({ target, pointerId: 4, pointerType: 'touch', clientX: 300, clientY: 100 });
   groups.events.pointermove({ target, pointerId: 4, clientX: 296, clientY: 130, cancelable: true, preventDefault() {} });
@@ -10278,7 +10355,7 @@ test('the installation meta names preferences, titles, history and attachment fo
   assert.deepEqual(removed, ['db:selected', 'db:filters', 'db:showOld'], 'legacy cleanup follows the prefix');
   assert.deepEqual(writes, [['db:ui:screenReaderMode', 'true']]);
   c.renderAttention([{ phase: 'needs_input' }, { phase: 'working' }]);
-  assert.equal(c.context.document.title, '(1) 답 필요 · 데모');
+  assert.equal(c.context.document.title, '(1) 내 입력 대기 · 데모');
   c.renderAttention([]);
   assert.equal(c.context.document.title, '데모 보드');
   c.navigateView('detail');
@@ -10305,7 +10382,7 @@ test('a missing, broken or invalid installation meta keeps the public names', ()
     vm.runInContext('prefs.set("fontSize", 15)', c.context);
     assert.deepEqual(writes.at(-1), ['sessionholic:ui:fontSize', '15'], String(instanceMeta));
     c.renderAttention([{ phase: 'needs_input' }]);
-    assert.equal(c.context.document.title, '(1) 답 필요 · 세션홀릭');
+    assert.equal(c.context.document.title, '(1) 내 입력 대기 · 세션홀릭');
     c.renderAttention([]);
     assert.equal(c.context.document.title, '세션홀릭 - 에이전트 세션 매니저');
     c.navigateView('detail');
@@ -11259,7 +11336,7 @@ test('the session list groups what needs an answer, what runs, what stopped in t
   const shown = c.allSessions().filter((s) => c.matches(s, now));
   c.renderGroups(shown, now);
   const sections = c.get('groups').children.filter((node) => node.dataset?.groupKey);
-  assert.deepEqual(sections.map((section) => section.cardHeading.textContent), ['답 필요', '작업 중', '최근 끝남', '이전']);
+  assert.deepEqual(sections.map((section) => section.cardHeading.textContent), ['내 입력 대기', '작업 중', '최근 응답·완료', '이전']);
   const ids = (section) => section.children.filter((node) => node.dataset?.sessionKey).map((node) => node.dataset.sessionKey.split('|').pop());
   // One title throughout: within a group the session key decides, never the update time; 이전
   // goes by when it was last opened, then last changed (recentOrder).

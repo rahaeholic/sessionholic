@@ -384,7 +384,7 @@ test("nativeRef의 기기·에이전트·홈·ID가 모두 같은 세션만 제�
   assert.equal(c.get("session-category-general-count").textContent, "1");
   assert.equal(c.get("session-category-bot-count").textContent, "1");
   exact.phase = human.phase = "needs_input"; c.render();
-  assert.match(c.context.document.title, /^\(1\) 답 필요/, "일반 알림 개수에도 봇 원본을 중복 포함하지 않는다");
+  assert.match(c.context.document.title, /^\(1\) 내 입력 대기/, "일반 알림 개수에도 봇 원본을 중복 포함하지 않는다");
 });
 
 test("nativeRef가 없는 세 봇 요청도 표시하고 미확인 권한·범위를 그대로 알리며 상세는 읽기 전용이다", () => {

@@ -43,7 +43,7 @@
   function screenOf(session) {
     const row = STATES[session?.state] || { label: "확인 중", tone: "gray", note: "", send: false, stop: false, config: false, handoff: false, close: false };
     // Codex 질문은 턴 밖에서도 열려 있을 수 있다(설계 11절): 열린 요청이 있으면 상태와 관계없이 답이 먼저다.
-    return Number(session?.pending) > 0 && ["running", "idle", "starting"].includes(session?.state) ? { ...row, label: "답 필요", tone: "red" } : row;
+    return Number(session?.pending) > 0 && ["running", "idle", "starting"].includes(session?.state) ? { ...row, label: "내 입력 대기", tone: "red" } : row;
   }
   const AGENTS = { claude: "Claude Code", codex: "Codex" };
   // 새 세션의 권한 모드(설계 11절 실측). 서버 options가 modes를 주면 그것을 쓴다.
