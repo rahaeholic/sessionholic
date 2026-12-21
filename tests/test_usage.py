@@ -79,6 +79,20 @@ class UsageMeterTest(unittest.TestCase):
         self.assertEqual([(w['label'], w['remaining']) for w in claude['rows'][0]['windows']], [('7일', 84), ('5시간', 70)])
         self.assertIsNotNone(data['fetchedAt'])
 
+    def test_separate_claude_accounts(self):
+        meter, calls, _, _ = self.meter([None, CLAUDE])
+        meter.personal_helper = "personal_usage.py"
+        (meter.resources / meter.personal_helper).touch()
+        meter.token_reader = lambda: None
+        first = meter.snapshot(refresh=True)["providers"][1]
+        self.assertEqual([(r["name"], r["status"]) for r in first["rows"]],
+                         [("개인", "ready"), ("회사", "error")])
+        self.assertEqual(first["remaining"], 84)
+        self.assertEqual(len(calls), 2)
+        other = meter.claude_accounts({"status": "ready", "usage": "bad"}, CLAUDE)
+        self.assertEqual(other["rows"][0]["windows"], [])
+        self.assertEqual(other["rows"][1]["windows"][0]["remaining"], 84)
+
     def test_claude_summary_uses_the_5_hour_window_only_without_a_weekly_value(self):
         five_only = {'schema_version': 1, 'status': 'ready', 'usage': {'windows': {
             'five_hour': {'used_percentage': 30, 'resets_at': None}, 'seven_day': None}}}

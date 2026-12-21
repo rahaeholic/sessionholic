@@ -307,7 +307,7 @@ def _launcher(value, home):
 
 def _usage(value, home):
     usage = _fields(value, ("provider", "resources", "python", "path", "codex", "codexHelper", "codexAccounts",
-                            "claude", "claudeHelper", "intervalSeconds", "manualIntervalSeconds"))
+                            "claude", "claudeHelper", "personalClaudeHelper", "claudeLabels", "intervalSeconds", "manualIntervalSeconds"))
     if usage.get("provider") != "helper":
         _error()
     result = {"provider": "helper", "resources": _location(usage.get("resources"), home),
@@ -337,6 +337,16 @@ def _usage(value, home):
         if claude != {"claude", "claudeHelper"}:
             _error()
         result.update(claude=_location(usage["claude"], home), claudeHelper=_helper(usage["claudeHelper"]))
+    if "personalClaudeHelper" in usage:
+        if not claude or usage["personalClaudeHelper"] == usage["claudeHelper"]:
+            _error()
+        result["personalClaudeHelper"] = _helper(usage["personalClaudeHelper"])
+    if "claudeLabels" in usage:
+        labels = usage["claudeLabels"]
+        if ("personalClaudeHelper" not in usage or not isinstance(labels, list) or len(labels) != 2
+                or not all(_text(label, 60) for label in labels) or labels[0] == labels[1]):
+            _error()
+        result["claudeLabels"] = list(labels)
     if not codex and not claude:
         _error()
     return result

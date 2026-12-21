@@ -71,6 +71,8 @@ class UsageMeter:
         self.path, self.home = config["path"], str(home if home is not None else Path.home())
         self.codex_helper, self.codex = config.get("codexHelper"), config.get("codex")
         self.claude_helper, self.claude = config.get("claudeHelper"), config.get("claude")
+        self.personal_helper = config.get("personalClaudeHelper")
+        self.claude_labels = config.get("claudeLabels", ("개인", "회사"))
         self.accounts = tuple((row["key"], row["label"]) for row in config.get("codexAccounts", ()))
         self.interval, self.manual_interval = config["intervalSeconds"], config["manualIntervalSeconds"]
         self.runner = runner or self.run_helper
@@ -82,7 +84,7 @@ class UsageMeter:
         self.claude_token_value, self.claude_token_at = None, 0.0
 
     def helpers(self):
-        return [self.resources / name for name in (self.codex_helper, self.claude_helper) if name]
+        return [self.resources / name for name in (self.codex_helper, self.personal_helper or self.claude_helper) if name]
 
     def available(self):
         return self.python.is_file() and any(path.is_file() for path in self.helpers())
@@ -176,16 +178,18 @@ class UsageMeter:
                     results.append(self.codex_provider(None))
             elif self.codex_helper:
                 results.append(self.codex_provider(None))
-            if self.claude_helper and (self.resources / self.claude_helper).is_file():
-                claude = self.claude_by_token(force)
-                if claude is None:
-                    claude = self.runner([str(self.python), str(self.resources / self.claude_helper), str(self.claude)])
-                try:
-                    results.append(self.claude_provider(claude))
-                except (ValueError, TypeError, AttributeError, OverflowError):
-                    results.append(self.claude_provider(None))
+            if self.personal_helper:
+                # A failed company lookup must never fall through to a different login.
+                helper = self.resources / self.personal_helper
+                personal = self.runner([str(self.python), str(helper), str(self.claude)]) if helper.is_file() else None
+                results.append(self.claude_accounts(personal, self.claude_by_token(force)))
             elif self.claude_helper:
-                results.append(self.claude_provider(None))
+                claude = None
+                if (self.resources / self.claude_helper).is_file():
+                    claude = self.claude_by_token(force)
+                    if claude is None:
+                        claude = self.runner([str(self.python), str(self.resources / self.claude_helper), str(self.claude)])
+                results.append(self.safe_claude(claude))
             previous = {item["id"]: item for item in self.providers}
             providers = []
             for item in results:
@@ -257,6 +261,26 @@ class UsageMeter:
                 summary = min(values) if values else None
         return {"id": "codex", "short": "CX", "label": "Codex", "remaining": summary, "status": status,
                 "note": None, "rows": rows}
+
+    def safe_claude(self, data):
+        try:
+            return self.claude_provider(data)
+        except (ValueError, TypeError, AttributeError, OverflowError):
+            return self.claude_provider(None)
+
+    def claude_accounts(self, personal, company):
+        rows = []
+        for name, data in zip(self.claude_labels, (personal, company)):
+            item = self.safe_claude(data)
+            if item["remaining"] is None:
+                rows.append({"name": name, "status": "error", "windows": [], "credits": None,
+                             "note": item["note"] or "조회 실패"})
+            else:
+                rows.append({**item["rows"][0], "name": name})
+        remaining = next((w["remaining"] for row in rows for w in row["windows"]
+                          if w["remaining"] is not None), None)
+        return {"id": "claude", "short": "CC", "label": "Claude Code", "rows": rows,
+                "status": "ready" if remaining is not None else "error", "remaining": remaining, "note": None}
 
     def claude_provider(self, data):
         base = {"id": "claude", "short": "CC", "label": "Claude", "rows": []}
