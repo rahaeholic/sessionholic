@@ -7984,7 +7984,8 @@ input.switch:focus-visible {
 @media (max-width: 700px) { .session-label-dialog { width: 100%; } }
 /* 즐겨찾기 카테고리: 제목 수정 창의 입력 규칙을 쓰고, 아래에 고를 이름을 한 줄씩 둔다. */
 .favorite-category-list { display: grid; margin-top: 4px; }
-.favorite-category-list > button { min-height: 44px; padding: 8px 0; border-top: 1px solid var(--sep); color: var(--label); text-align: left; overflow-wrap: anywhere; }
+.favorite-category-list > button { min-height: 44px; padding: 8px 0; border: 0; border-top: 1px solid var(--sep); border-radius: 0; background: transparent; color: var(--label); text-align: left; overflow-wrap: anywhere; }
+.favorite-category-list > button:active { opacity: 0.5; }
 .favorite-category-list > .favorite-category-rename, .favorite-category-list > button[aria-pressed="true"] { color: var(--accent-strong); }
 .favorite-category-list > button[aria-pressed="true"] { font-weight: 600; }
 @media (max-width: 700px) { .favorite-category-dialog { width: 100%; } }
