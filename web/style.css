@@ -7143,6 +7143,10 @@ input.switch:focus-visible {
 .msg-recovery::before {
   content: none;
 }
+/* 지우기: 같은 줄의 다른 조작보다 한 단계 낮게. */
+.msg-discard {
+  color: var(--label-2);
+}
 /* "··· 작업 중" after the newest message while the agent works. */
 .msg-working .working-bubble {
   display: inline-flex;

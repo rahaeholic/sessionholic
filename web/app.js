@@ -10796,6 +10796,34 @@ function retryOutbox(entry, item) {
   // sendChat replaces the failed bubble once the resend starts.
   sendChat(entry, message);
 }
+// 전달을 확인하지 못했거나(uncertain) 보내지 못한(failed) 말풍선을 이 기기에서 지운다. 보낸 요청을 취소하지는
+// 못한다: 이미 도착했다면 대화에 그대로 나타난다. 지운 요청 번호는 더 확인하지 않고, 보내는 중인 것은 지우지 않는다.
+function discardOutbox(entry, item) {
+  if (!entry?.outbox?.includes(item) || !["uncertain", "failed"].includes(item.state)) return false;
+  if (entry.sending && entry.pending?.requestId === item.requestId) return false;
+  entry.outbox = entry.outbox.filter((value) => value !== item);
+  if (entry.pending?.requestId === item.requestId) {
+    // 그 말은 입력창에 가려진 채 남아 있다(draftIsPending): 말풍선과 함께 지워야 초안으로 되살아나지 않는다.
+    if (!entry.composing && !entry.pending.preserveDraft && entry.revision === entry.pending.revision && draftIsPending(entry)) {
+      entry.text = "";
+      entry.attachments = [];
+      entry.revision++;
+      if (currentChat(entry)) { $("chat-input").value = ""; resizeChatInput(entry); }
+    }
+    entry.pending = null;
+  }
+  if (entry.receipt?.requestId === item.requestId) entry.receipt = null;
+  if (entry.error !== entry.inputError) entry.error = "";
+  persistChatDraft(entry);
+  toast(item.state === "failed" ? "보내지 못한 메시지를 지웠습니다." : "화면에서 지웠습니다. 이미 전달된 메시지는 대화에 남습니다.");
+  if (currentChat(entry)) { updateChatComposer(entry); refreshConversationView(entry); }
+  return true;
+}
+function outboxDiscardButton(entry, item) {
+  const discard = button("지우기", "msg-retry msg-recovery msg-discard", () => discardOutbox(entry, item));
+  discard.setAttribute("aria-label", item.state === "failed" ? "보내지 못한 메시지 지우기" : "전송 확인 중인 메시지를 화면에서 지우기");
+  return discard;
+}
 function outboxRows(list, entry) {
   list.outboxNodes ||= new Map();
   const rows = [];
@@ -10811,6 +10839,9 @@ function outboxRows(list, entry) {
         bubble.append(attachmentGroup(item.attachments, `첨부 ${item.attachments.length}개`, { showCaption: false }));
       const status = el("p", "msg-delivery");
       status.setAttribute("role", "status");
+      // 입력창에 포커스가 있을 때 이 줄의 버튼을 누르면 포커스가 빠지며 접혀 있던 위쪽 막대가 펴지고(setTyping),
+      // 목록이 밀려 누름이 버튼을 벗어난다. 포커스를 그대로 두면 첫 누름에 동작한다.
+      status.addEventListener("mousedown", (event) => { if (event.target?.closest?.("button")) event.preventDefault(); });
       row.append(bubble, status);
       row.deliveryStatus = status;
       list.outboxNodes.set(item.requestId, row);
@@ -10829,7 +10860,8 @@ function outboxRows(list, entry) {
       if (item.state === "failed") {
         const retry = button("다시 보내기", "msg-retry", () => retryOutbox(entry, item));
         retry.setAttribute("aria-label", "보내지 못한 메시지 다시 보내기");
-        row.deliveryStatus.replaceChildren(el("span", "msg-delivery-text", OUTBOX_LABELS.failed + (item.reason ? ` · ${item.reason}` : "")), retry);
+        row.deliveryStatus.replaceChildren(el("span", "msg-delivery-text", OUTBOX_LABELS.failed + (item.reason ? ` · ${item.reason}` : "")), retry,
+          outboxDiscardButton(entry, item));
       } else {
         row.deliveryStatus.replaceChildren(el("span", "msg-delivery-text", OUTBOX_LABELS[name] || OUTBOX_LABELS.uncertain));
         if (name === "uncertain") {
@@ -10846,7 +10878,8 @@ function outboxRows(list, entry) {
             row.deliveryStatus.append(recover);
           }
           if (item.text) row.deliveryStatus.append(button("복사", "msg-retry msg-recovery", () => copyText(item.text, "메시지를 복사했습니다.")));
-        }
+          row.deliveryStatus.append(outboxDiscardButton(entry, item));
+        } else if (name === "terminal") row.deliveryStatus.append(outboxDiscardButton(entry, item));
       }
     }
     rows.push(row);

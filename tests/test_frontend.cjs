@@ -135,7 +135,7 @@ function client(
   vm.runInContext(messageSource, context);
   vm.runInContext(source, context);
   const api = vm.runInContext(
-    "({state,api,sourceOf,accountOf,sendInput,pasteDraft,prepareDraftPaste,startDraftComposition,endDraftComposition,inputDraft,stopTerminalReader,startTerminalReader,closePlan,navigateView,backToList,backFromTerminal,closeTerminal,cancelTerminalClose,confirmTerminalClose,renderPlan,launchPlan,openTerminal,saveDraft,draftKey,refreshTerminals,renderTerminals,renderTerminalReturn,renderFilters,terminalCloseCopy,warnDraftUnload,preparePlan,renderGroups,fitSessionCategories,renderMessages,loadDetail,chatKey,chatEntry,currentChat,chatSupported,chatRecovery,recoverChatSession,openChatTerminal,chatAttachmentsSupported,buildChatComposer,sendChat,recoverChatSend,loadChatState,applyChatReceipt,uploadChatFiles,pasteChat,scheduleChatPoll,stopChatPolling,openNativeChat,allSessions,chatReceiptCopy,returnToBoard,readChatClipboard,accountDisplay,sessionAccountLabel,closeChatToolsOutside,closeChatToolsEscape,drawDetail,refreshDetail,loadCapabilities,matches,recoverConnection,networkOffline,poll,select,focusDetailBack,restoreSelectedCardFocus,showLogin,lock,beginAuthEpoch,resizeChatInput,updateViewport,draftKeydown,configureTerminalKeyboard,queueTerminalScroll,flushTerminalScroll,terminalScrollEnd,resetTerminalScroll,renderAttention,chatPollDelay,pullRefresh,readingScroll,renderJump,pullDistance,listScroll,setReading,renderPrompt,promptAction,renderUsage,loadUsage,applyTheme,setTheme,updateThemeColor,haptic,navTransition,setDetailShown,chatVisible,sheetRelease,BottomSheet,sheet,openSettings,closeSettings,setTyping,pinchFontSize,setTerminalFontSize,loadXterm,assetUrl,syncEvents,closeEvents,eventsHealthy,renderFreshness,schedule,touchDevice,togglePhaseFilter,renderCounts,createLongPress,swipeIntent,swipeRelease,groupMessageRows,setTextSize,applyTextSize,renderConnectivity,terminalForSession,swipeActionFor,openMessageMenu,openCardMenu,messageActions,outboxShape,outboxMatches,outboxOrigin,settleOutbox,markOutbox,retryOutbox,renderAttachmentTiles,attachmentThumb,sendUpload,openActionSheet,closeActionSheet,setListCollapsed,closeSwipe,settleSwipe,prepareSwipe,runSwipeAction,GESTURE,setChromeVisible,toggleChrome,revealChrome,isChromeTap,snapshotAnnounced,updateChatComposer,capabilitiesRevision,toolKindOf,userMessageParts,formatElapsed,tickWorking,renderTerminalMarks,renderDetailTerminal,terminalsAnnounced,goToSessionTerminal,rememberTerminal,terminalMenu,updateTerminalMenu,chooseTerminalMenu,clearTerminalMenu,renderNewSession,openNewSession,startNewSession,startAppServer,rememberConversationView,restoreConversationView,conversationIdentity,initiatorOf,initiatorLabel,documentKeydown,sessionCategoryOf,setSessionCategory,renderSessionCategories,prepareSessionListFor,sessionCategoryKeydown,render,resetFilters,terminalTitle,renameTerminals,requestedSessionFrom,requestSessionOpen,openRequestedSession,answerOnOpen,hardReload,terminalKeyBytes,terminalKeyFromEvent,pressTerminalKey,toggleTerminalMod,clearTerminalMods,renderTerminalMods,draftBeforeInput,terminalDocumentKey,xtermKeyEvent,renderHardware,loadHardware,startDictation,stopDictation,dictationText,toggleDraftDictation,renderDictation,DICTATION_LISTENING,DICTATION_ERRORS,DICTATION_PREPARING,DICTATION_STALLED,DICTATION_ENDED_AT_ONCE,DICTATION_INTERRUPTED,DICTATION_NOT_STARTED,DICTATION_SILENCE_END,DICTATION_CHANGED,DICTATION_ENDING,DICTATION_STUCK,DICTATION_PARKED,dropParkedDictation,bindDraftInput,insertChatText,reloadForUpdate,checkWebVersion,unsavedWork,detailMetaChildren,updateBannerPressed,manualRefresh,listNavigationKeydown,sessionUnread,markSeen,quickReplies,saveQuickReplies,openQuickReplies,terminalEndedCopy,terminalContextCopy,sessionForTerminal,showTerminalEnded,reopenEndedTerminal,csrfRetryable,tidySession,sessionRemoved,removeSession,showSessionAgain,markOpened,groupOf,chatPlaceholder,applyDock,dockWidth,boardCovered,boardKeysBlocked,noteDockSide,toggleDock,redock,finishTerminalClose,renderKeyboardRoom})",
+    "({state,api,sourceOf,accountOf,sendInput,pasteDraft,prepareDraftPaste,startDraftComposition,endDraftComposition,inputDraft,stopTerminalReader,startTerminalReader,closePlan,navigateView,backToList,backFromTerminal,closeTerminal,cancelTerminalClose,confirmTerminalClose,renderPlan,launchPlan,openTerminal,saveDraft,draftKey,refreshTerminals,renderTerminals,renderTerminalReturn,renderFilters,terminalCloseCopy,warnDraftUnload,preparePlan,renderGroups,fitSessionCategories,discardOutbox,chatDraftPayload,renderMessages,loadDetail,chatKey,chatEntry,currentChat,chatSupported,chatRecovery,recoverChatSession,openChatTerminal,chatAttachmentsSupported,buildChatComposer,sendChat,recoverChatSend,loadChatState,applyChatReceipt,uploadChatFiles,pasteChat,scheduleChatPoll,stopChatPolling,openNativeChat,allSessions,chatReceiptCopy,returnToBoard,readChatClipboard,accountDisplay,sessionAccountLabel,closeChatToolsOutside,closeChatToolsEscape,drawDetail,refreshDetail,loadCapabilities,matches,recoverConnection,networkOffline,poll,select,focusDetailBack,restoreSelectedCardFocus,showLogin,lock,beginAuthEpoch,resizeChatInput,updateViewport,draftKeydown,configureTerminalKeyboard,queueTerminalScroll,flushTerminalScroll,terminalScrollEnd,resetTerminalScroll,renderAttention,chatPollDelay,pullRefresh,readingScroll,renderJump,pullDistance,listScroll,setReading,renderPrompt,promptAction,renderUsage,loadUsage,applyTheme,setTheme,updateThemeColor,haptic,navTransition,setDetailShown,chatVisible,sheetRelease,BottomSheet,sheet,openSettings,closeSettings,setTyping,pinchFontSize,setTerminalFontSize,loadXterm,assetUrl,syncEvents,closeEvents,eventsHealthy,renderFreshness,schedule,touchDevice,togglePhaseFilter,renderCounts,createLongPress,swipeIntent,swipeRelease,groupMessageRows,setTextSize,applyTextSize,renderConnectivity,terminalForSession,swipeActionFor,openMessageMenu,openCardMenu,messageActions,outboxShape,outboxMatches,outboxOrigin,settleOutbox,markOutbox,retryOutbox,renderAttachmentTiles,attachmentThumb,sendUpload,openActionSheet,closeActionSheet,setListCollapsed,closeSwipe,settleSwipe,prepareSwipe,runSwipeAction,GESTURE,setChromeVisible,toggleChrome,revealChrome,isChromeTap,snapshotAnnounced,updateChatComposer,capabilitiesRevision,toolKindOf,userMessageParts,formatElapsed,tickWorking,renderTerminalMarks,renderDetailTerminal,terminalsAnnounced,goToSessionTerminal,rememberTerminal,terminalMenu,updateTerminalMenu,chooseTerminalMenu,clearTerminalMenu,renderNewSession,openNewSession,startNewSession,startAppServer,rememberConversationView,restoreConversationView,conversationIdentity,initiatorOf,initiatorLabel,documentKeydown,sessionCategoryOf,setSessionCategory,renderSessionCategories,prepareSessionListFor,sessionCategoryKeydown,render,resetFilters,terminalTitle,renameTerminals,requestedSessionFrom,requestSessionOpen,openRequestedSession,answerOnOpen,hardReload,terminalKeyBytes,terminalKeyFromEvent,pressTerminalKey,toggleTerminalMod,clearTerminalMods,renderTerminalMods,draftBeforeInput,terminalDocumentKey,xtermKeyEvent,renderHardware,loadHardware,startDictation,stopDictation,dictationText,toggleDraftDictation,renderDictation,DICTATION_LISTENING,DICTATION_ERRORS,DICTATION_PREPARING,DICTATION_STALLED,DICTATION_ENDED_AT_ONCE,DICTATION_INTERRUPTED,DICTATION_NOT_STARTED,DICTATION_SILENCE_END,DICTATION_CHANGED,DICTATION_ENDING,DICTATION_STUCK,DICTATION_PARKED,dropParkedDictation,bindDraftInput,insertChatText,reloadForUpdate,checkWebVersion,unsavedWork,detailMetaChildren,updateBannerPressed,manualRefresh,listNavigationKeydown,sessionUnread,markSeen,quickReplies,saveQuickReplies,openQuickReplies,terminalEndedCopy,terminalContextCopy,sessionForTerminal,showTerminalEnded,reopenEndedTerminal,csrfRetryable,tidySession,sessionRemoved,removeSession,showSessionAgain,markOpened,groupOf,chatPlaceholder,applyDock,dockWidth,boardCovered,boardKeysBlocked,noteDockSide,toggleDock,redock,finishTerminalClose,renderKeyboardRoom})",
     context,
   );
   api.state.csrf = "csrf-test";
@@ -1661,6 +1661,68 @@ test('explicit Codex recovery uses the original request and preserves a newer dr
   assert.equal(sends[1].text, '첫 요청');
   assert.equal(entry.text, '다음 초안');
   assert.equal(entry.pending, null);
+});
+
+test('a bubble whose delivery is unconfirmed or failed can be removed from this device; one being sent cannot', async () => {
+  const calls = [];
+  const c = client(async (url, options) => {
+    const body = JSON.parse(options.body);
+    calls.push({ url, body });
+    if (url === '/api/chat/send') throw new Error('connection closed before acknowledgement');
+    return { ok: true, status: 200, json: async () => ({ connected: true }) };
+  }, noChatTimers);
+  vm.runInContext('loadChatState = async () => {}; queueQuestionsRefresh = () => {};', c.context);
+  const { s, entry } = selectChat(c);
+  entry.text = '지금 어떻게 되고 있지?';
+  await c.sendChat(entry);
+  assert.equal(entry.outbox[0].state, 'uncertain');
+  const requestId = entry.pending.requestId;
+  assert.equal(entry.receipt.requestId, requestId);
+  c.buildChatComposer(s);
+  c.renderMessages(s, []);
+  const discard = byClass(c.get('messages'), 'msg-discard')[0];
+  assert.equal(discard.textContent, '지우기');
+  assert.match(discard.attributes['aria-label'], /전송 확인 중인 메시지/);
+  // 입력창의 포커스를 뺏지 않는다: 포커스가 빠지면 위쪽 막대가 펴지며 목록이 밀려 누름이 버튼을 벗어난다.
+  const delivery = byClass(c.get('messages'), 'msg-delivery')[0];
+  let kept = 0;
+  delivery.events.mousedown({ target: { closest: (sel) => sel === 'button' ? discard : null }, preventDefault() { kept++; } });
+  delivery.events.mousedown({ target: { closest: () => null }, preventDefault() { kept++; } });
+  assert.equal(kept, 1, 'only a press on one of its buttons keeps the focus where it was');
+  // 보내는 중인 요청은 지우지 않는다: 답이 오면 그 말풍선이 받아야 한다.
+  entry.sending = true;
+  assert.equal(c.discardOutbox(entry, entry.outbox[0]), false);
+  assert.equal(entry.outbox.length, 1);
+  entry.sending = false;
+  calls.length = 0;
+  await discard.events.click();
+  assert.equal(entry.outbox.length, 0);
+  assert.equal(entry.pending, null, 'its request is no longer waited on');
+  assert.equal(entry.text, '', 'the sent words do not come back as a draft');
+  assert.equal(c.get('chat-input').value, '');
+  assert.equal(entry.receipt, null, 'nor does the composer say it is being checked');
+  assert.deepEqual(calls, [], 'removing asks the board nothing: a message that did arrive stays in the conversation');
+  assert.equal(byClass(c.get('messages'), 'is-outbox').length, 0);
+  assert.equal(c.chatDraftPayload(entry).pending, null, 'and it does not come back after a reload');
+  assert.equal(c.chatDraftPayload(entry).unconfirmed.length, 0);
+
+  // An earlier unconfirmed message kept behind a newer one (item.pending) goes the same way.
+  const earlier = { requestId: 'request-earlier-01', text: '이전 말', attachments: [], state: 'uncertain', status: 'unknown', at: Date.now(),
+    pending: { requestId: 'request-earlier-01', revision: 0, text: '이전 말', attachments: [], attachmentDetails: [], preserveDraft: true } };
+  const failed = { requestId: 'request-failed-02', text: '못 보낸 말', attachments: [], attachmentObjects: [], state: 'failed', reason: '거절', at: Date.now() };
+  entry.outbox = [earlier, failed];
+  c.renderMessages(s, []);
+  const buttons = byClass(c.get('messages'), 'msg-discard');
+  assert.equal(buttons.length, 2, 'the failed bubble has one too, beside 다시 보내기');
+  assert.match(buttons[1].attributes['aria-label'], /보내지 못한 메시지 지우기/);
+  assert.equal(c.discardOutbox(entry, earlier), true);
+  assert.equal(c.chatDraftPayload(entry).unconfirmed.length, 0);
+  assert.equal(c.discardOutbox(entry, failed), true);
+  assert.equal(entry.outbox.length, 0);
+  assert.equal(c.discardOutbox(entry, failed), false, 'already gone');
+  const sent = { requestId: 'request-sent-01', text: '보낸 말', attachments: [], state: 'sent', at: Date.now() };
+  entry.outbox = [sent];
+  assert.equal(c.discardOutbox(entry, sent), false, 'an accepted message is the conversation\'s to show');
 });
 
 test('Codex send recovery reconnects a resumable closed session and retries only once', async () => {
