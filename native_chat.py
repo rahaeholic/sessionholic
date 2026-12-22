@@ -775,6 +775,8 @@ def _claude(identity, action, home, deadline, args):
                                "canAnswerApprovals": False, "canAnswerQuestions": False, "fallback": FALLBACK,
                                # The board delivers Claude input through its own attached terminal.
                                "reason": "Claude 입력은 보드가 연결한 터미널로 전달합니다."}}
+    # The CLI's own word: "idle" and "shell" (a background command still runs) are one phase.
+    result['claudeStatus'] = row.get('status') if isinstance(row.get('status'), str) else None
     result['modelSettings'] = model_settings({**row, 'reasoningEffort': row.get('effort') or row.get('effortLevel')})
     if saved:
         # Its process ended (closed by the board's idle sweep, or by itself): not listed now.

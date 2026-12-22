@@ -380,6 +380,10 @@ class RecoverySessions:
             for key in ("botOrigin", "botOriginEvidence"):
                 if key in prior_presentation:
                     display["presentation"].setdefault(key, prior_presentation[key])
+        if prior and terminal_id is not None and prior["provenance"]["kind"] == "listed-native":
+            # Once listed, a terminal's own title and account (its launcher's: "zz") do not replace the conversation's.
+            display = {key: value for key, value in display.items()
+                       if key not in ("title", "account") or not prior.get(key)}
         row = {**(prior or {}), "source": native, **display, **stamps, "provenance": origin}
         if "openedAt" not in row:
             row["openedAt"] = int(time.time())

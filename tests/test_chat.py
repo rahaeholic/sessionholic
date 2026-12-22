@@ -2895,6 +2895,51 @@ class ChatClaudeTest(unittest.TestCase):
         self.assertEqual(self.terms.keys, [(TERMINAL_ID, ['Down', 'Enter'])], 'answered once')
         self.assertEqual(self.terms.pastes, [])
 
+    HOME_GATE = ('─────\n Trust this folder?\n %s\n This is your home folder, so Yes lasts for this session only.\n'
+                 ' Files here can run code without asking. Learn more: https://code.claude.com/docs/en/permissions\n'
+                 ' ❯ No, exit\n   Yes, I trust this folder\n enter to confirm · esc to cancel\n')
+
+    def test_the_newer_home_folder_trust_question_is_known_only_when_it_is_exactly_that(self):
+        home, trust = '/Users/example', chat.claude_home_trust
+        gate = self.HOME_GATE % home
+        on_yes = gate.replace('❯ No', '  No').replace('   Yes', ' ❯ Yes')
+        self.assertEqual((trust(gate, home, home), trust(on_yes, home, home)), ('no', 'yes'))
+        self.assertEqual(trust(gate.replace('so Yes lasts', 'so Yes\n lasts').replace('en/permissions', 'en/\n permissions'), home, home),
+                         'no', 'a narrow terminal wraps it')
+        self.assertEqual(trust('지난 대화 Trust this folder?\n' + gate, home, home), 'no')
+        for name, screen in {
+                'another folder': self.HOME_GATE % (home + '/project'),
+                'repository': gate.replace('Trust this folder?', 'Trust this repository?').replace('this folder', 'this repository'),
+                'not the home wording': gate.replace('This is your home folder, so Yes lasts for this session only.\n', ''),
+                'one more line': gate.replace(' Files here', " An earlier Yes doesn't cover it.\n Files here"),
+                'another choice': gate.replace(' enter to', '   Yes, always\n enter to'),
+                'no cursor': gate.replace('❯', ' '), 'two cursors': gate.replace('   Yes', ' ❯ Yes'),
+                'something after it': gate + '❯ \n', 'half drawn': gate[:-30],
+                'permission': 'Do you want to proceed?\n❯ 1. Yes\n  2. No\n', 'empty': ''}.items():
+            with self.subTest(name):
+                self.assertIsNone(trust(screen, home, home))
+        self.assertIsNone(trust(self.HOME_GATE % (home + '/project'), home + '/project', home), 'only the home folder')
+        self.assertIsNone(trust(None, home, home))
+
+    def test_the_home_question_gets_enter_only_after_the_screen_shows_yes(self):
+        home = str(Path.home())
+        gate = self.HOME_GATE % home
+        on_yes = gate.replace('❯ No', '  No').replace('   Yes', ' ❯ Yes')
+        for name, screens, keys, answered in (
+                ('moves then confirms', [gate, on_yes], [['Down'], ['Enter']], True),
+                ('already on yes', [on_yes], [['Enter']], True),
+                ('did not move', [gate, gate], [['Down']], False),
+                ('became something else', [gate, '❯ 1. 예\n  2. 아니요\n'], [['Down']], False)):
+            with self.subTest(name):
+                self.terms.keys.clear()
+                with patch.object(self.terms, 'capture', side_effect=screens), patch.object(self.chat, 'sleep', lambda seconds: None):
+                    self.assertIs(self.chat._trust_resumed_folder(TERMINAL_ID, home), answered)
+                self.assertEqual([sent for _tid, sent in self.terms.keys], keys)
+        self.terms.keys.clear()
+        with patch.object(self.terms, 'capture', return_value=self.HOME_GATE % '/srv/project'):
+            self.assertFalse(self.chat._trust_resumed_folder(TERMINAL_ID, '/srv/project'))
+        self.assertEqual(self.terms.keys, [])
+
     def test_resumed_claude_that_is_not_listed_as_the_same_conversation_gets_no_message(self):
         self.ended_claude_session()
         launched = []

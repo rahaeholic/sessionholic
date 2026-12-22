@@ -10,7 +10,7 @@ import time
 from types import SimpleNamespace
 import unittest
 from urllib.parse import parse_qs, urlencode, urlsplit
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import collector
 import launch
@@ -578,6 +578,46 @@ class RecoveryHttpTest(unittest.TestCase):
         self.close_server()
         self.start_server()
         self.assertIsNotNone(self.flow.recoveries.get(old_ref))
+
+    def test_initial_page_keeps_conversations_the_idle_sweep_ended_lately_with_their_own_title(self):
+        now, day = int(time.time()), 86400
+        store = self.httpd.session_auto_closed
+
+        def ended(n, days_ago=0, opener=None, **fields):
+            sid = 'cccccccc-0000-4000-8000-%012d' % n
+            ref = {'host': self.native['host'], 'agent': 'claude', 'id': sid, 'sessionId': sid, 'home': None,
+                   'cwd': '/Users/example', 'kind': 'interactive'}
+            listed = {**ref, 'title': '대화 제목 %d' % n, 'account': 'personal', 'entrypoint': 'cli', 'initiator': 'unknown', **fields}
+            self.flow.recoveries.remember_many([(listed, None, None)], listed=True)
+            self.flow.remember_recovery({'id': '%032x' % n, 'title': 'zz', 'account': '기본', 'mode': 'new-session', 'closed': True,
+                                         'closedReason': 'released', 'nativeSource': ref, 'linkConfidence': 'exact'})
+            if opener:
+                self.httpd.session_openers.set(ref, opener)
+            store.mark(ref, now - days_ago * day)
+            return ref
+
+        helper, mine = ended(1, opener='보조 프로그램'), ended(2)
+        self.httpd.session_opened.mark(mine, 100)
+        nobody, removed, old, gideon = ended(3), ended(4, opener='보조 프로그램'), ended(5, 8, opener='보조 프로그램'), ended(6, opener='보조 프로그램')
+        self.httpd.session_removed.mark(removed, now)
+        self.flow.recoveries.remember_many([({**self.native, 'id': '019aaaaa-0000-7000-8000-%012d' % (100 + i)}, None, None)
+                                            for i in range(60)])
+        with patch.object(server.Handler, 'retained_gideon_origins', return_value={'ok': True, 'sessions': [{'source': {**gideon, 'home': '.claude'}}]}):
+            kept = {row['id']: row for row in self.snapshot()['recoverySessions'] if row.get('retainedForUser')}
+            self.assertEqual(set(kept), {helper['id'], mine['id']})
+            row = kept[helper['id']]
+            self.assertEqual((row['title'], row['account'], row['openedBy'], row['closedReason'], row['terminalId']),
+                             ('대화 제목 1', 'personal', '보조 프로그램', 'run_released', '%032x' % 1))
+            many = [ended(100 + i, opener='보조 프로그램')['id'] for i in range(server.Handler.AUTO_CLOSED_LIMIT + 5)]
+            kept = [row['id'] for row in self.snapshot()['recoverySessions'] if row.get('retainedForUser')]
+            self.assertLessEqual(len(set(kept) - {mine['id']}), server.Handler.AUTO_CLOSED_LIMIT)
+            self.assertIn(mine['id'], kept, 'one the user opened never gives way')
+        self.assertEqual(self.calls, [])
+
+    def test_a_start_reads_this_computers_list_once_without_a_page(self):
+        board = Mock(hosts=[{'name': 'here', 'local': True}, {'name': 'there', 'local': False}])
+        server.collect_local_once(board)
+        board.request_refresh.assert_called_once_with('here')
 
     def test_initial_page_includes_two_exact_manually_opened_conversations_from_one_project(self):
         def source(n, **fields):

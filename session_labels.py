@@ -571,6 +571,23 @@ class SessionOpened(SessionSeen):
         return [dict(mark['source']) for mark in marks.values() if mark['at'] > 0]
 
 
+class SessionAutoClosed(SessionSeen):
+    """When the board's idle sweep ended a conversation's run. Not a mark on the listed rows:
+    the first list keeps the recent ones findable (Handler.retained_user_sessions)."""
+    NAME, ROW_FIELD, SNAPSHOT_FIELD, CODE = 'session-auto-closed', 'autoClosedAt', 'sessionAutoClosed', 'session_auto_closed'
+    WHAT = '자동 정리 기록'
+
+    def recent(self, seconds, limit):
+        """{row key: (source, at)} of the newest `limit` marks of the last `seconds`."""
+        if _lstat_key(self.path) is None:
+            return {}  # Nothing was ever ended: no file to open on every list read.
+        with self._storage():
+            marks = (self._read_cached() or {}).get('seen', {})
+        since = self.clock() - seconds
+        newest = sorted(((mark['at'], key) for key, mark in marks.items() if mark['at'] >= since), reverse=True)[:limit]
+        return {key: (dict(marks[key]['source']), at) for at, key in newest}
+
+
 class SessionPinned(SessionSeen):
     """Board favorites, shared by devices without modifying native session metadata."""
     NAME, ROW_FIELD, SNAPSHOT_FIELD, CODE = 'session-pinned', 'pinnedAt', 'sessionPinned', 'session_pinned'

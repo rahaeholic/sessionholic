@@ -347,6 +347,20 @@ def screen_at_rest(styled):
     return prompt is not None and not _typed_after_prompt(prompt)
 
 
+# Claude Code's lines below its input box while something runs in the background: "1 shell",
+# "↓ to manage", the agents it lists ("◯ general-purpose ...").
+CLAUDE_BACKGROUND = re.compile(
+    r'↓ to manage|\b\d+ (?:\w+ )?(?:shells?|tasks?|agents?|monitors?|teammates?|workflows?|commands?)\b|^\s*◯\s', re.I)
+
+
+def claude_background_shown(styled):
+    """Whether a Claude screen names background work below its last prompt line (the transcript
+    above it may mention any of these). True as well when no prompt line is found."""
+    lines = SGR.sub('', str(styled or '')).replace('\r', '').split('\n')
+    prompt = next((i for i in range(len(lines) - 1, -1, -1) if INPUT_PROMPT.match(lines[i])), None)
+    return prompt is None or any(CLAUDE_BACKGROUND.search(line) for line in lines[prompt + 1:])
+
+
 def _indent(line):
     return len(line) - len(line.lstrip())
 
@@ -1457,7 +1471,14 @@ class Chat:
         Ryan chose (2026-11-30) that the board answers Yes, only on the terminal it just opened
         for this exact conversation and only when the gate names the conversation's own folder."""
         try:
-            keys = claude_trust_keys(self.workflow.terminals.capture(terminal_id), cwd)
+            screen = self.workflow.terminals.capture(terminal_id)
+            chosen = claude_home_trust(screen, cwd)
+            if chosen == 'no':
+                # Enter only after the screen itself shows the cursor on Yes.
+                self.workflow.terminals.send_keys(terminal_id, ['Down'])
+                self.sleep(0.3)
+                chosen = claude_home_trust(self.workflow.terminals.capture(terminal_id), cwd)
+            keys = ['Enter'] if chosen == 'yes' else None if chosen else claude_trust_keys(screen, cwd)
             if keys:
                 self.workflow.terminals.send_keys(terminal_id, keys)
                 return True
@@ -2910,6 +2931,27 @@ class Chat:
             return result
         finally:
             lock.release()
+
+
+def claude_home_trust(screen, cwd, home=None):
+    """'yes' or 'no', the choice under the cursor, on Claude Code's newer trust question for this
+    user's home folder ("Trust this folder?", asked on every start there); None for any other
+    screen, folder or wording. The whole question must be the last thing on the screen; blanks
+    are ignored, since a narrow terminal wraps its lines."""
+    if not isinstance(screen, str) or not isinstance(cwd, str) or not cwd or cwd != str(home or Path.home()):
+        return None
+    at = screen.rfind('Trust this folder?')
+    if at < 0:
+        return None
+    found = re.fullmatch(
+        re.escape(re.sub(r'\s', '', 'Trust this folder?' + cwd
+                         + 'This is your home folder, so Yes lasts for this session only.'
+                         + 'Files here can run code without asking.'))
+        + r'(?:Learnmore:https://[!-~]{1,120}?)?(❯?)No,exit(❯?)Yes,Itrustthisfolderentertoconfirm·esctocancel',
+        re.sub(r'\s', '', screen[at:]))
+    if found is None or bool(found[1]) == bool(found[2]):
+        return None
+    return 'yes' if found[2] else 'no'
 
 
 def claude_trust_keys(screen, cwd):

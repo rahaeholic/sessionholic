@@ -10,6 +10,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -403,7 +404,7 @@ class WindowsRoutingTest(unittest.TestCase):
                 self.flow.close_idle_runs()
             self.assertNotIn('a' * 32, self.flow.runs_at_rest)
 
-    def test_board_sweep_keeps_a_pinned_claude_run_and_waits_a_day_for_another(self):
+    def test_board_sweep_keeps_a_pinned_claude_run_and_waits_six_hours_for_another(self):
         self.board.hosts = [{**host, 'platform': 'macos'} for host in self.board.hosts]
         other = '019aaaaa-0000-7000-8000-000000000011'
         def claude(sid):
@@ -434,11 +435,15 @@ class WindowsRoutingTest(unittest.TestCase):
             self.flow.close_idle_runs()
             clock[0] += self.flow.RUN_REST_SECONDS
             return self.flow.close_idle_runs()
+        self.flow.transfers.rpc = lambda *args, **kwargs: {
+            'phase': 'idle', 'claudeStatus': 'idle', 'messages': [{'ts': int(time.time()) - 48 * hours}]}
         with patch.object(self.flow, 'end_hold'), patch.object(server.time, 'monotonic', lambda: clock[0]):
             # Three hours unused closes the Codex run as before; neither Claude run yet.
             self.assertEqual(sweep(), ['c' * 32])
             self.assertEqual(released, [('c' * 32, None)])
-            # A day unused closes the unpinned Claude run (checked again at a day); the pinned one never.
+            rows[1]['idleSeconds'] = terminal.CLAUDE_RUN_IDLE - 1
+            self.assertEqual(sweep(), [])
+            # Six hours unused closes the unpinned Claude run (checked again then); the pinned one never.
             rows[1]['idleSeconds'] = terminal.CLAUDE_RUN_IDLE
             self.assertEqual(sweep(), ['b' * 32])
             self.assertEqual(released[-1], ('b' * 32, terminal.CLAUDE_RUN_IDLE))
@@ -449,7 +454,94 @@ class WindowsRoutingTest(unittest.TestCase):
             rows[1]['nativeSource'] = unpinned
             with patch.object(self.flow.session_pinned, 'sources', side_effect=server.GoalError('x', 'session_pinned')):
                 self.assertEqual(sweep(), [])
-        self.assertTrue(terminal.CLAUDE_RUN_IDLE >= 24 * hours > terminal.RUN_IDLE)
+        self.assertTrue(terminal.CLAUDE_RUN_IDLE == 6 * hours > terminal.RUN_IDLE)
+
+    def test_an_unused_claude_run_closes_only_when_its_host_says_it_is_over(self):
+        self.board.hosts = [{**host, 'platform': 'macos'} for host in self.board.hosts]
+        sid, hour = CLAUDE_REF['id'], 3600
+        native = {'host': HOST['name'], 'agent': 'claude', 'id': sid, 'home': None, 'cwd': CLAUDE_ROW['cwd'],
+                  'kind': 'interactive', 'sessionId': sid}
+        self.board.state[HOST['name']]['data']['claude'] = [{**CLAUDE_ROW, 'phase': 'idle'}]
+        self.board.state[HOST['name']]['fetchedAt'] = int(time.time())
+        rest = '⏺ 2 shells 이야기\n❯\xa0\x1b[2m다음 일\x1b[0m\n────\n'
+        row = {'id': 'a' * 32, 'host': HOST['name'], 'mode': 'new-session', 'program': 'claude',
+               'nativeSource': native, 'idleSeconds': 7 * hour}
+        clock, released = [1000.0], []
+        self.terms.idle_runs = lambda: [row]
+        self.terms.release_run = lambda tid, min_idle=None: released.append(min_idle) or {'id': tid, 'host': HOST['name']}
+        over = {'phase': 'idle', 'claudeStatus': 'idle', 'messages': [{'ts': int(time.time()) - 7 * hour}]}
+        clean = rest + '  ⏵⏵ bypass permissions on (shift+tab to cycle)\n'
+
+        def closes(seen=over, screen=clean):
+            self.flow.runs_at_rest.clear()
+            self.terms.capture = lambda tid, styled=False, touch=True: screen
+            self.flow.transfers.rpc = Mock(side_effect=seen) if isinstance(seen, Exception) else Mock(return_value=seen)
+            first = self.flow.close_idle_runs()
+            clock[0] += self.flow.RUN_REST_SECONDS
+            return first, self.flow.close_idle_runs()
+        with patch.object(self.flow, 'end_hold'), patch.object(server.time, 'monotonic', lambda: clock[0]):
+            for name, seen in {
+                    'background command': {**over, 'claudeStatus': 'shell'}, 'busy': {**over, 'claudeStatus': 'busy', 'phase': 'working'},
+                    'question': {**over, 'claudeStatus': 'waiting', 'phase': 'needs_input'},
+                    'ended': {**over, 'phase': 'closed', 'claudeStatus': None},
+                    'older host': {k: v for k, v in over.items() if k != 'claudeStatus'},
+                    'queued': {**over, 'queuedPrompts': [{'text': 'x', 'ts': int(time.time()) - 6.5 * hour}]},
+                    'queued, no time': {**over, 'queuedPrompts': [{'text': 'x'}]},
+                    'talked lately': {**over, 'messages': [{'ts': int(time.time()) - 5 * hour}]},
+                    'no time': {**over, 'messages': [{'text': 'x'}]}, 'no message': {**over, 'messages': []},
+                    'nothing': None, 'error': {**over, 'error': 'x'}, 'offline': RuntimeError('x')}.items():
+                with self.subTest(name):
+                    self.assertEqual(closes(seen), ([], []))
+            for footer in ('  ⏵⏵ bypass permissions on · 1 shell · ↓ to manage\n', '  ⏺ main\n  ◯ general-purpose  검색 중  1m 50s\n',
+                           '  2 background tasks\n'):
+                with self.subTest(footer):
+                    self.assertEqual(closes(screen=rest + footer), ([], []))
+            for screen in ('❯ 보내지 않은 글\n────\n', 'Do you want to proceed?\n❯ 1. Yes\n  2. No\n', ''):
+                with self.subTest(screen):
+                    self.assertEqual(closes(screen=screen), ([], []))
+            row['nativeSource'] = None
+            self.assertEqual(closes(), ([], []), 'a Claude run whose session is not known')
+            row['nativeSource'] = native
+            self.assertEqual(released, [])
+            self.assertEqual(closes({**over, 'queuedPrompts': [{'text': '지난 글', 'ts': int(time.time()) - 8 * hour}]}),
+                             ([], ['a' * 32]))
+            self.assertEqual(released, [terminal.CLAUDE_RUN_IDLE])
+            # Nobody watching the board: its list is old, but the session itself was asked.
+            self.board.state[HOST['name']]['fetchedAt'] = int(time.time()) - 9 * hour
+            self.assertEqual(closes(), ([], ['a' * 32]))
+            self.assertEqual(closes({**over, 'claudeStatus': 'busy', 'phase': 'working'}), ([], []))
+            # A Gideon window: six hours once its result is recorded, else a day (unknown counts as no).
+            row['key'] = 'gideon:' + 'b' * 64
+            day = {**over, 'messages': [{'ts': int(time.time()) - 25 * hour}]}
+            bridge = types.ModuleType('sessionholic_bridge')
+            with patch.dict(sys.modules, {'sessionholic_bridge': bridge}):
+                for name, answer in {'recorded': Mock(return_value=True), 'not recorded': Mock(return_value=False),
+                                     'not understood': Mock(return_value='yes'), 'failed': Mock(side_effect=OSError('x'))}.items():
+                    with self.subTest(name):
+                        bridge.gideon_result_recorded = answer
+                        row['idleSeconds'] = 7 * hour
+                        self.assertEqual(closes()[1], ['a' * 32] if name == 'recorded' else [])
+                        answer.assert_called_with(row['key'])
+                        row['idleSeconds'] = 25 * hour
+                        self.assertEqual(closes()[1], ['a' * 32] if name == 'recorded' else [], 'its last message is recent')
+                        self.assertEqual(closes(day)[1], ['a' * 32])
+                del bridge.gideon_result_recorded  # An older overlay.
+                row['idleSeconds'] = 7 * hour
+                self.assertEqual(closes(), ([], []))
+            self.assertEqual(released[-1], 24 * hour)
+
+    def test_an_auto_closed_conversation_is_noted_unless_it_was_a_one_line_trial(self):
+        store = self.flow.session_auto_closed = Mock()
+        native = {'host': HOST['name'], 'agent': 'claude', 'id': CLAUDE_REF['id'], 'sessionId': CLAUDE_REF['id']}
+        said = lambda *texts: {'messages': [{'role': 'user', 'text': text} for text in texts] + [{'role': 'assistant', 'text': '네'}]}
+        for seen in (said('시험입니다. 한 줄로 답해.'), said(), {}):
+            self.flow.note_auto_closed(native, seen)
+        store.mark.assert_not_called()
+        for count, seen in enumerate((said('할 일\n1. 하나'), said('가' * 301), said('하나', '둘')), 1):
+            self.flow.note_auto_closed(native, seen)
+            self.assertEqual(store.mark.call_count, count)
+        store.mark.side_effect = OSError('x')
+        self.flow.note_auto_closed(native, said('하나', '둘'))
 
     def test_a_run_the_sweep_ended_is_kept_as_a_run_ended_not_a_closed_view(self):
         native = {'host': HOST['name'], 'agent': 'claude', 'id': CLAUDE_REF['id'], 'home': None,

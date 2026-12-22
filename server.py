@@ -40,7 +40,7 @@ import settings
 from termination_jobs import Jobs as TerminationJobs, terminal_stamp
 from goals import GoalError, Goals
 from work_service import WorkService
-from session_labels import BoardPreferences, FavoriteCategories, SavedPrompts, SessionLabels, SessionOpened, SessionOpeners, SessionPinned, SessionRemoved, SessionSeen, SessionTidied, reference as label_reference
+from session_labels import BoardPreferences, FavoriteCategories, SavedPrompts, SessionAutoClosed, SessionLabels, SessionOpened, SessionOpeners, SessionPinned, SessionRemoved, SessionSeen, SessionTidied, reference as label_reference
 
 HERE = Path(__file__).resolve().parent
 WEB = HERE / "web"
@@ -2483,6 +2483,8 @@ class Workflow:
     CODEX_RELEASE_LIST_AGE = 300
     # An unused run closes once its screen rested at an empty prompt on sweeps this far apart.
     RUN_REST_SECONDS = 300
+    # A Gideon window whose review result is not known to be recorded keeps the longer limit.
+    GIDEON_RUN_IDLE = 24 * 3600
 
     def end_hold(self, terminal, wait=False, timeout=12):
         """The run a closed terminal kept on its host ends too, in the background (a remote
@@ -2663,12 +2665,13 @@ class Workflow:
         screen rests at an empty prompt on two sweeps RUN_REST_SECONDS apart: no turn running, no
         question, nothing typed (chat.screen_at_rest). A session it names must be idle, done or
         no longer listed on a list of its host read lately; one at work or waiting keeps it. A
-        session on another host over SSH names none: its screen decides. The board's sweep
-        looking never counts as a use. Returns their IDs."""
+        session on another host over SSH names none: its screen decides. A Claude session is asked
+        itself instead of the list (claude_run_over). The board's sweep looking never counts as a
+        use. Returns their IDs."""
         idle = getattr(self.terminals, "idle_runs", None)
         if idle is None:
             return []
-        from chat import screen_at_rest
+        from chat import claude_background_shown, screen_at_rest
         from terminal import CLAUDE_RUN_IDLE
         now, closed, resting = time.monotonic(), [], set()
         pins = None
@@ -2685,9 +2688,18 @@ class Workflow:
                     pins = self.pinned_sources()
                 if pins is False or any(self.same_pinned(pin, native) for pin in pins):
                     continue
-            if claude and (not isinstance(row.get("idleSeconds"), int) or row["idleSeconds"] < CLAUDE_RUN_IDLE):
-                continue
-            if isinstance(native, dict):
+            if claude and (not isinstance(row.get("idleSeconds"), int) or row["idleSeconds"] < CLAUDE_RUN_IDLE
+                           or not isinstance(native, dict)):
+                continue  # One whose session is not known cannot be asked what it still runs.
+            gideon = str(row.get("key") or "").startswith("gideon:")
+            claude_idle = CLAUDE_RUN_IDLE
+            if claude and gideon and not self.gideon_result_recorded(row["key"]):
+                claude_idle = self.GIDEON_RUN_IDLE
+                if row["idleSeconds"] < claude_idle:
+                    continue
+            # A Claude session is asked directly below (claude_run_over): the list is read only
+            # while someone watches the board, so overnight it would keep every run.
+            if isinstance(native, dict) and not claude:
                 host = self.board.state.get(native.get("host")) or {}
                 fetched = host.get("fetchedAt")
                 if (not host.get("ok") or not isinstance(fetched, (int, float))
@@ -2708,17 +2720,24 @@ class Workflow:
                 continue
             if not screen_at_rest(screen):
                 continue
+            seen = None
+            if claude:
+                seen = None if claude_background_shown(screen) else self.claude_run_over(native, claude_idle)
+                if seen is None:
+                    continue
             resting.add(row["id"])
             if now - self.runs_at_rest.setdefault(row["id"], now) < self.RUN_REST_SECONDS:
                 continue
             try:
-                ended = (self.terminals.release_run(row["id"], min_idle=CLAUDE_RUN_IDLE) if claude
+                ended = (self.terminals.release_run(row["id"], min_idle=claude_idle) if claude
                          else self.terminals.release_run(row["id"]))
             except (RuntimeError, OSError, ValueError, KeyError):
                 continue
             if ended is None:
                 continue
             resting.discard(row["id"])
+            if claude and not gideon:
+                self.note_auto_closed(native, seen)
             self.remember_recovery(ended)
             self.end_hold(ended)
             sys.stderr.write("쓰지 않고 쉬는 실행 터미널을 정리했습니다: %s %s\n"
@@ -2726,6 +2745,55 @@ class Workflow:
             closed.append(row["id"])
         self.runs_at_rest = {key: value for key, value in self.runs_at_rest.items() if key in resting}
         return closed
+
+    def claude_run_over(self, native, min_idle):
+        """The conversation, when its host says, asked now, that this Claude session is idle with no
+        background command ("shell" is not "idle") and its last message is `min_idle` old. The
+        transcript's file time is not used: Claude Code also writes to it without a message.
+        Anything not told: None."""
+        host = next((h for h in self.board.hosts if h["name"] == native.get("host")), None)
+        if host is None:
+            return None
+        try:
+            seen = self.transfers.rpc(host, "chat", {"action": "read", "source": native}, timeout=20)
+        except (RuntimeError, OSError, ValueError, KeyError):
+            return None
+        if (not isinstance(seen, dict) or seen.get("error") or seen.get("phase") != "idle"
+                or seen.get("claudeStatus") != "idle"):
+            return None
+        messages = seen.get("messages")
+        last = messages[-1].get("ts") if isinstance(messages, list) and messages and isinstance(messages[-1], dict) else None
+        if type(last) not in (int, float) or last <= 0 or time.time() - last < min_idle:
+            return None
+        # Every prompt ever queued is listed, taken or not: one newer than the last message may still wait.
+        queued = seen.get("queuedPrompts") or []
+        over = isinstance(queued, list) and all(
+            isinstance(item, dict) and type(item.get("ts")) in (int, float) and 0 < item["ts"] <= last for item in queued)
+        return seen if over else None
+
+    @staticmethod
+    def gideon_result_recorded(key):
+        """Whether Gideon's own records hold the result of the review this window ran. The
+        private overlay answers; without it, or on any failure, the result is not known."""
+        try:
+            from sessionholic_bridge import gideon_result_recorded
+            return gideon_result_recorded(key) is True
+        except Exception as exc:  # The sweep only waits longer.
+            sys.stderr.write("기디언 결과 기록을 확인하지 못했습니다: %s\n" % type(exc).__name__)
+            return False
+
+    def note_auto_closed(self, native, seen):
+        """Remember a conversation the sweep ended, for the first list (retained_user_sessions).
+        A one-line trial (one short line sent, nothing after) is not worth a place there."""
+        store = getattr(self, "session_auto_closed", None)
+        sent = [m for m in seen.get("messages") or [] if isinstance(m, dict) and m.get("role") == "user"]
+        text = str(sent[0].get("text") or "").strip() if len(sent) == 1 else ""
+        if store is None or not sent or (len(sent) == 1 and "\n" not in text and len(text) <= 300):
+            return
+        try:
+            store.mark(native, int(time.time()))
+        except (GoalError, ValueError, RuntimeError, OSError):
+            pass
 
     def pinned_sources(self):
         """The pinned sessions' sources, or False when the pin store cannot be read (the
@@ -3331,6 +3399,14 @@ class Workflow:
         return {"argv": argv, "holdName": hold, "cwd": str(Path.home()), "env": collector.tool_env()}
 
 
+def collect_local_once(board):
+    """This computer's list is read once at a start: until a page opens nothing else reads it,
+    and a program that only looks (GET /api/snapshot) would be told it was never read."""
+    for host in board.hosts:
+        if host.get("local"):
+            board.request_refresh(host["name"])
+
+
 def collector_path():
     return os.pathsep.join(["/opt/homebrew/bin", str(Path.home() / ".local/bin"), "/usr/local/bin", os.environ.get("PATH", "")])
 
@@ -3782,6 +3858,7 @@ class SnapshotResponses:
             return None
         recovery = getattr(getattr(server, "workflow", None), "recoveries", None)
         recovery_key = (recovery.state_key(), _lstat_key(server.session_labels.directory / "bot-owners.json")) if recovery is not None else None
+        recovery_key = recovery_key, getattr(getattr(server, "session_auto_closed", None), "state_key", tuple)()
         return (server.board.version, getattr(server.board, 'observation_revision', 0), server.boot_id, recovery_key) + tuple(store.state_key() for store in display_stores(server))
 
     def body(self, handler, gzip_ok):
@@ -4836,6 +4913,8 @@ class Handler(BaseHTTPRequestHandler):
             return {"ok": False, "sessions": []}
         return session_origins(self.server, snapshot)
 
+    AUTO_CLOSED_DAYS, AUTO_CLOSED_LIMIT = 7, 20
+
     def retained_user_sessions(self, snapshot, first_page):
         """Fill the initial sidebar from exact, explicitly opened conversations beyond the page."""
         from collector import session_category
@@ -4843,6 +4922,11 @@ class Handler(BaseHTTPRequestHandler):
         from session_recovery import RecoveryError
 
         sources = self.server.session_opened.sources()
+        # Conversations the idle sweep ended lately stay findable too, when the user or a
+        # program acting for them (openedBy) used them: a few days, a bounded number.
+        auto = getattr(self.server, "session_auto_closed", None)
+        ended = auto.recent(self.AUTO_CLOSED_DAYS * 86400, self.AUTO_CLOSED_LIMIT) if auto is not None else {}
+        sources = sources + [source for source, _at in ended.values()]
         if not sources:
             return []
         records = self.server.workflow.recoveries.visible_for_sources(sources)
@@ -4865,8 +4949,12 @@ class Handler(BaseHTTPRequestHandler):
         rows = self.decorate_recoveries(records)
         bots = self.server.bot_requests
         extra, promoted = [], []
-        for row in sorted(rows, key=lambda r: (r.get("userOpenedAt") or 0, _row_key(r) or ""), reverse=True):
-            if (not row.get("userOpenedAt") or row.get("removedAt") is not None or row.get("tidiedAt") is not None
+        def used(row):
+            closed = ended.get(_row_key(row)) if row.get("userOpenedAt") or row.get("openedBy") else None
+            return max(row.get("userOpenedAt") or 0, closed[1] if closed else 0)
+
+        for row in sorted(rows, key=lambda r: (used(r), _row_key(r) or ""), reverse=True):
+            if (not used(row) or row.get("removedAt") is not None or row.get("tidiedAt") is not None
                     or owner_key(row) in gideon or session_category(row) == "bot" or bots.owns(row)
                     or row.get("initiator") == "agent" or row.get("initiatorEvidence") == "subagent"
                     or row.get("parentSessionId") or row.get("agentRole") or row.get("source") == "exec"
@@ -5585,6 +5673,7 @@ def make_server(bind, port, board, token, terminals=None, workflow=None, state_d
     server.session_seen = SessionSeen(state_dir)
     server.session_pinned = SessionPinned(state_dir)
     server.session_openers = SessionOpeners(state_dir)
+    server.session_auto_closed = SessionAutoClosed(state_dir)
     server.session_tidied = SessionTidied(state_dir)
     server.session_removed = SessionRemoved(state_dir)
     server.session_opened = SessionOpened(state_dir)
@@ -5627,6 +5716,7 @@ def make_server(bind, port, board, token, terminals=None, workflow=None, state_d
     server.workflow.capture_recoveries()
     server.workflow.goals = server.goals
     server.workflow.session_pinned = server.session_pinned
+    server.workflow.session_auto_closed = server.session_auto_closed
     from session_history import Histories
     server.session_history = Histories(state_dir, lambda source, args: history_rpc(server, source, args))
     server.work = WorkService(board, server.goals, state_dir)
@@ -5771,6 +5861,7 @@ def main(argv=None):
         threading.Thread(target=rotate_logs_forever, args=(args.state_dir,), daemon=True,
                          name=THREAD_PREFIX + "-logs").start()
     httpd.workflow.start_hold_sweep()
+    collect_local_once(board)
     if not args.no_history_retention:
         httpd.session_history.start(lambda: history_candidates(httpd))
     try:
