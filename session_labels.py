@@ -595,6 +595,65 @@ class BoardPreferences(_KeptRead, Goals):
         return self._set(rows, revision)
 
 
+FAVORITE_CATEGORY_LIMIT, FAVORITE_CATEGORY_NAME, FAVORITE_CATEGORY_KEY = 500, 24, 600
+
+
+class FavoriteCategories(BoardPreferences):
+    """The name each favorite is grouped under, shared by the board's devices: a session's display
+    key (host, agent, home and transcript id joined by U+0001, as the pages build it) to a short
+    name. A page sends only the keys it changes, so two devices naming different favorites do not
+    overwrite each other; the same key changed twice keeps the later one."""
+    NAME, FIELD, MAX_FILE = 'board-favorite-categories', 'categories', 262144
+    INVALID = ('즐겨찾기 카테고리는 이름 24자, 최대 500개까지 저장할 수 있습니다.', 'invalid_favorite_categories')
+
+    def _unavailable(self):
+        return GoalError('즐겨찾기 카테고리를 읽거나 저장하지 못했습니다. 잠시 뒤 다시 시도해 주세요.',
+                         'favorite_categories_unavailable', 503)
+
+    @staticmethod
+    def _empty():
+        return {}
+
+    @staticmethod
+    def _key(key):
+        return (isinstance(key, str) and 0 < len(key) <= FAVORITE_CATEGORY_KEY and key.strip() == key and
+                not any(char in '\x00\r\n' or unicodedata.category(char) == 'Cs' for char in key))
+
+    @staticmethod
+    def _name(name):
+        return (isinstance(name, str) and 0 < len(name) <= FAVORITE_CATEGORY_NAME and name.strip() == name and
+                name != '미분류' and not any(unicodedata.category(char) in ('Cc', 'Cs') for char in name))
+
+    def _valid(self, value):
+        if (not isinstance(value, dict) or len(value) > FAVORITE_CATEGORY_LIMIT or
+                any(not self._key(key) or not self._name(name) for key, name in value.items())):
+            raise GoalError(*self.INVALID)
+        return dict(value)
+
+    def change(self, changes):
+        """Set (a name) or clear (an empty string) each given key; every other key is kept."""
+        if (not isinstance(changes, dict) or not changes or len(changes) > FAVORITE_CATEGORY_LIMIT or
+                any(not self._key(key) or not isinstance(name, str) for key, name in changes.items())):
+            raise GoalError(*self.INVALID)
+        changes = {key: name.strip() for key, name in changes.items()}
+        if any(name and not self._name(name) for name in changes.values()):
+            raise GoalError(*self.INVALID)
+        with self._storage(write=True):
+            data = self._read()
+            rows = dict(data[self.FIELD])
+            for key, name in changes.items():
+                if name:
+                    rows[key] = name
+                else:
+                    rows.pop(key, None)
+            if rows != data[self.FIELD]:
+                data.update({self.FIELD: self._valid(rows), 'revision': data['revision'] + 1})
+                if len(json.dumps(data, ensure_ascii=False, separators=(',', ':')).encode()) + 1 > self.MAX_FILE:
+                    raise GoalError(*self.INVALID)
+                self._write(data)
+            return {'ok': True, 'revision': data['revision'], self.FIELD: data[self.FIELD]}
+
+
 PROMPT_LIMIT, PROMPT_TITLE_LIMIT, PROMPT_BODY_LIMIT = 20, 40, 4000
 # The board takes a message that opens like "/model" for one of its own commands, never sent.
 BOARD_COMMAND = re.compile(r'/[a-z]+(?:\s|$)')

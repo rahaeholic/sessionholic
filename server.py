@@ -40,7 +40,7 @@ import settings
 from termination_jobs import Jobs as TerminationJobs, terminal_stamp
 from goals import GoalError, Goals
 from work_service import WorkService
-from session_labels import BoardPreferences, SavedPrompts, SessionLabels, SessionOpened, SessionPinned, SessionRemoved, SessionSeen, SessionTidied, reference as label_reference
+from session_labels import BoardPreferences, FavoriteCategories, SavedPrompts, SessionLabels, SessionOpened, SessionPinned, SessionRemoved, SessionSeen, SessionTidied, reference as label_reference
 
 HERE = Path(__file__).resolve().parent
 WEB = HERE / "web"
@@ -3383,10 +3383,11 @@ def host_allowed(value):
 
 
 def display_stores(server):
-    """The stores a snapshot is decorated with, in order, then the shared preferences and the
-    saved prompts."""
+    """The stores a snapshot is decorated with, in order, then the shared preferences, the
+    saved prompts and the favorites' category names."""
     return (server.session_labels, server.session_seen, server.session_tidied, server.session_removed,
-            server.session_opened, server.session_pinned, server.preferences, server.prompts)
+            server.session_opened, server.session_pinned, server.preferences, server.prompts,
+            server.favorite_categories)
 
 
 def history_candidates(server, refresh=True):
@@ -3489,7 +3490,7 @@ def history_rpc(server, source, args):
 
 # A snapshot field each display store adds; a body is kept only when every one read.
 STORE_FIELDS = ("sessionLabels", "sessionSeen", "sessionTidied", "sessionRemoved", "sessionOpened", "retainedCatalog", "retainedUserCatalog",
-                "sessionPinned", "quickReplyPreferences", "savedPrompts")
+                "sessionPinned", "quickReplyPreferences", "savedPrompts", "favoriteCategories")
 
 
 CLAUDE_TRANSCRIPT_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -4746,7 +4747,7 @@ class Handler(BaseHTTPRequestHandler):
         fields, this server process's bootId, the shared preferences and the saved prompts'
         revision (a page reads their bodies from /api/prompts when it changes)."""
         snapshot = self.server.acp_chat.decorate(self.server.board.snapshot())
-        for store in display_stores(self.server)[:-2]:
+        for store in display_stores(self.server)[:-3]:
             snapshot = store.decorate(snapshot, in_place=True)
         try:
             preferences = self.server.preferences.snapshot()
@@ -4756,6 +4757,10 @@ class Handler(BaseHTTPRequestHandler):
             prompts = self.server.prompts.summary()
         except GoalError as exc:
             prompts = {"ok": False, **exc.payload}
+        try:
+            categories = self.server.favorite_categories.snapshot()
+        except GoalError as exc:
+            categories = {"ok": False, **exc.payload}
         display_version = self.retained_display_version()
         try:
             recoveries, next_cursor = self.recovery_sessions()
@@ -4771,7 +4776,8 @@ class Handler(BaseHTTPRequestHandler):
         recoveries.extend(kept)
         annotate_board_snapshot(snapshot, recoveries)
         return {**snapshot, "bootId": self.server.boot_id, "quickReplyPreferences": preferences,
-                "savedPrompts": prompts, "recoverySessions": recoveries, "retainedNextCursor": next_cursor,
+                "savedPrompts": prompts, "favoriteCategories": categories,
+                "recoverySessions": recoveries, "retainedNextCursor": next_cursor,
                 "retainedUserCatalog": kept_status,
                 "retainedDisplayVersion": display_version, "retainedCatalog": retained_status}
 
@@ -4799,7 +4805,7 @@ class Handler(BaseHTTPRequestHandler):
                    "retained": True, "phase": "unknown", "runtimeKnown": False}
             hosts[source["host"]]["data"][source["agent"]].append(row)
         decorated = {"hosts": list(hosts.values())}
-        for store in display_stores(self.server)[:-2]:
+        for store in display_stores(self.server)[:-3]:
             decorated = store.decorate(decorated, in_place=True)
         # An unreadable hide store cannot authorize resurfacing a record.
         if any(decorated.get(key, {}).get("ok") is False for key in ("sessionRemoved", "sessionTidied")):
@@ -5136,6 +5142,12 @@ class Handler(BaseHTTPRequestHandler):
                 if set(data) != {"quickReplies", "revision"}:
                     raise ValueError('빠른 답장과 설정 버전을 확인해 주세요.')
                 result = self.server.preferences.set_quick_replies(data['quickReplies'], data['revision'])
+                self.server.board.changed(force=True)
+                return self.send_json(200, result)
+            if path == "/api/favorite-categories":
+                if set(data) != {"changes"}:
+                    raise ValueError('바꿀 즐겨찾기 카테고리를 확인해 주세요.')
+                result = self.server.favorite_categories.change(data['changes'])
                 self.server.board.changed(force=True)
                 return self.send_json(200, result)
             if path == "/api/prompts":
@@ -5558,6 +5570,7 @@ def make_server(bind, port, board, token, terminals=None, workflow=None, state_d
     server.session_labels = SessionLabels(state_dir)
     server.preferences = BoardPreferences(state_dir)
     server.prompts = SavedPrompts(state_dir)
+    server.favorite_categories = FavoriteCategories(state_dir)
     server.session_seen = SessionSeen(state_dir)
     server.session_pinned = SessionPinned(state_dir)
     server.session_tidied = SessionTidied(state_dir)

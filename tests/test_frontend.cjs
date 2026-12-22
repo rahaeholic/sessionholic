@@ -135,7 +135,7 @@ function client(
   vm.runInContext(messageSource, context);
   vm.runInContext(source, context);
   const api = vm.runInContext(
-    "({state,api,sourceOf,accountOf,sendInput,pasteDraft,prepareDraftPaste,startDraftComposition,endDraftComposition,inputDraft,stopTerminalReader,startTerminalReader,closePlan,navigateView,backToList,backFromTerminal,closeTerminal,cancelTerminalClose,confirmTerminalClose,renderPlan,launchPlan,openTerminal,saveDraft,draftKey,refreshTerminals,renderTerminals,renderTerminalReturn,renderFilters,terminalCloseCopy,warnDraftUnload,preparePlan,renderGroups,fitSessionCategories,discardOutbox,chatDraftPayload,favoriteKey,favoriteCategories,saveFavoriteCategories,favoriteGroups,openFavoriteEditor,assignFavoriteCategory,submitFavoriteEditor,cardBadge,pinSession,seenSource,renderMessages,loadDetail,chatKey,chatEntry,currentChat,chatSupported,chatRecovery,recoverChatSession,openChatTerminal,chatAttachmentsSupported,buildChatComposer,sendChat,recoverChatSend,loadChatState,applyChatReceipt,uploadChatFiles,pasteChat,scheduleChatPoll,stopChatPolling,openNativeChat,allSessions,chatReceiptCopy,returnToBoard,readChatClipboard,accountDisplay,sessionAccountLabel,closeChatToolsOutside,closeChatToolsEscape,drawDetail,refreshDetail,loadCapabilities,matches,recoverConnection,networkOffline,poll,select,focusDetailBack,restoreSelectedCardFocus,showLogin,lock,beginAuthEpoch,resizeChatInput,updateViewport,draftKeydown,configureTerminalKeyboard,queueTerminalScroll,flushTerminalScroll,terminalScrollEnd,resetTerminalScroll,renderAttention,chatPollDelay,pullRefresh,readingScroll,renderJump,pullDistance,listScroll,setReading,renderPrompt,promptAction,renderUsage,loadUsage,applyTheme,setTheme,updateThemeColor,haptic,navTransition,setDetailShown,chatVisible,sheetRelease,BottomSheet,sheet,openSettings,closeSettings,setTyping,pinchFontSize,setTerminalFontSize,loadXterm,assetUrl,syncEvents,closeEvents,eventsHealthy,renderFreshness,schedule,touchDevice,togglePhaseFilter,renderCounts,createLongPress,swipeIntent,swipeRelease,groupMessageRows,setTextSize,applyTextSize,renderConnectivity,terminalForSession,swipeActionFor,openMessageMenu,openCardMenu,messageActions,outboxShape,outboxMatches,outboxOrigin,settleOutbox,markOutbox,retryOutbox,renderAttachmentTiles,attachmentThumb,sendUpload,openActionSheet,closeActionSheet,setListCollapsed,closeSwipe,settleSwipe,prepareSwipe,runSwipeAction,GESTURE,setChromeVisible,toggleChrome,revealChrome,isChromeTap,snapshotAnnounced,updateChatComposer,capabilitiesRevision,toolKindOf,userMessageParts,formatElapsed,tickWorking,renderTerminalMarks,renderDetailTerminal,terminalsAnnounced,goToSessionTerminal,rememberTerminal,terminalMenu,updateTerminalMenu,chooseTerminalMenu,clearTerminalMenu,renderNewSession,openNewSession,startNewSession,startAppServer,rememberConversationView,restoreConversationView,conversationIdentity,initiatorOf,initiatorLabel,documentKeydown,sessionCategoryOf,setSessionCategory,renderSessionCategories,prepareSessionListFor,sessionCategoryKeydown,render,resetFilters,terminalTitle,renameTerminals,requestedSessionFrom,requestSessionOpen,openRequestedSession,answerOnOpen,hardReload,terminalKeyBytes,terminalKeyFromEvent,pressTerminalKey,toggleTerminalMod,clearTerminalMods,renderTerminalMods,draftBeforeInput,terminalDocumentKey,xtermKeyEvent,renderHardware,loadHardware,startDictation,stopDictation,dictationText,toggleDraftDictation,renderDictation,DICTATION_LISTENING,DICTATION_ERRORS,DICTATION_PREPARING,DICTATION_STALLED,DICTATION_ENDED_AT_ONCE,DICTATION_INTERRUPTED,DICTATION_NOT_STARTED,DICTATION_SILENCE_END,DICTATION_CHANGED,DICTATION_ENDING,DICTATION_STUCK,DICTATION_PARKED,dropParkedDictation,bindDraftInput,insertChatText,reloadForUpdate,checkWebVersion,unsavedWork,detailMetaChildren,updateBannerPressed,manualRefresh,listNavigationKeydown,sessionUnread,markSeen,quickReplies,saveQuickReplies,openQuickReplies,terminalEndedCopy,terminalContextCopy,sessionForTerminal,showTerminalEnded,reopenEndedTerminal,csrfRetryable,tidySession,sessionRemoved,removeSession,showSessionAgain,markOpened,groupOf,chatPlaceholder,applyDock,dockWidth,boardCovered,boardKeysBlocked,noteDockSide,toggleDock,redock,finishTerminalClose,renderKeyboardRoom})",
+    "({state,api,sourceOf,accountOf,sendInput,pasteDraft,prepareDraftPaste,startDraftComposition,endDraftComposition,inputDraft,stopTerminalReader,startTerminalReader,closePlan,navigateView,backToList,backFromTerminal,closeTerminal,cancelTerminalClose,confirmTerminalClose,renderPlan,launchPlan,openTerminal,saveDraft,draftKey,refreshTerminals,renderTerminals,renderTerminalReturn,renderFilters,terminalCloseCopy,warnDraftUnload,preparePlan,renderGroups,fitSessionCategories,discardOutbox,chatDraftPayload,favoriteKey,favoriteCategories,saveFavoriteCategories,favoriteGroups,openFavoriteEditor,assignFavoriteCategory,submitFavoriteEditor,cardBadge,prefs,pinSession,seenSource,renderMessages,loadDetail,chatKey,chatEntry,currentChat,chatSupported,chatRecovery,recoverChatSession,openChatTerminal,chatAttachmentsSupported,buildChatComposer,sendChat,recoverChatSend,loadChatState,applyChatReceipt,uploadChatFiles,pasteChat,scheduleChatPoll,stopChatPolling,openNativeChat,allSessions,chatReceiptCopy,returnToBoard,readChatClipboard,accountDisplay,sessionAccountLabel,closeChatToolsOutside,closeChatToolsEscape,drawDetail,refreshDetail,loadCapabilities,matches,recoverConnection,networkOffline,poll,select,focusDetailBack,restoreSelectedCardFocus,showLogin,lock,beginAuthEpoch,resizeChatInput,updateViewport,draftKeydown,configureTerminalKeyboard,queueTerminalScroll,flushTerminalScroll,terminalScrollEnd,resetTerminalScroll,renderAttention,chatPollDelay,pullRefresh,readingScroll,renderJump,pullDistance,listScroll,setReading,renderPrompt,promptAction,renderUsage,loadUsage,applyTheme,setTheme,updateThemeColor,haptic,navTransition,setDetailShown,chatVisible,sheetRelease,BottomSheet,sheet,openSettings,closeSettings,setTyping,pinchFontSize,setTerminalFontSize,loadXterm,assetUrl,syncEvents,closeEvents,eventsHealthy,renderFreshness,schedule,touchDevice,togglePhaseFilter,renderCounts,createLongPress,swipeIntent,swipeRelease,groupMessageRows,setTextSize,applyTextSize,renderConnectivity,terminalForSession,swipeActionFor,openMessageMenu,openCardMenu,messageActions,outboxShape,outboxMatches,outboxOrigin,settleOutbox,markOutbox,retryOutbox,renderAttachmentTiles,attachmentThumb,sendUpload,openActionSheet,closeActionSheet,setListCollapsed,closeSwipe,settleSwipe,prepareSwipe,runSwipeAction,GESTURE,setChromeVisible,toggleChrome,revealChrome,isChromeTap,snapshotAnnounced,updateChatComposer,capabilitiesRevision,toolKindOf,userMessageParts,formatElapsed,tickWorking,renderTerminalMarks,renderDetailTerminal,terminalsAnnounced,goToSessionTerminal,rememberTerminal,terminalMenu,updateTerminalMenu,chooseTerminalMenu,clearTerminalMenu,renderNewSession,openNewSession,startNewSession,startAppServer,rememberConversationView,restoreConversationView,conversationIdentity,initiatorOf,initiatorLabel,documentKeydown,sessionCategoryOf,setSessionCategory,renderSessionCategories,prepareSessionListFor,sessionCategoryKeydown,render,resetFilters,terminalTitle,renameTerminals,requestedSessionFrom,requestSessionOpen,openRequestedSession,answerOnOpen,hardReload,terminalKeyBytes,terminalKeyFromEvent,pressTerminalKey,toggleTerminalMod,clearTerminalMods,renderTerminalMods,draftBeforeInput,terminalDocumentKey,xtermKeyEvent,renderHardware,loadHardware,startDictation,stopDictation,dictationText,toggleDraftDictation,renderDictation,DICTATION_LISTENING,DICTATION_ERRORS,DICTATION_PREPARING,DICTATION_STALLED,DICTATION_ENDED_AT_ONCE,DICTATION_INTERRUPTED,DICTATION_NOT_STARTED,DICTATION_SILENCE_END,DICTATION_CHANGED,DICTATION_ENDING,DICTATION_STUCK,DICTATION_PARKED,dropParkedDictation,bindDraftInput,insertChatText,reloadForUpdate,checkWebVersion,unsavedWork,detailMetaChildren,updateBannerPressed,manualRefresh,listNavigationKeydown,sessionUnread,markSeen,quickReplies,saveQuickReplies,openQuickReplies,terminalEndedCopy,terminalContextCopy,sessionForTerminal,showTerminalEnded,reopenEndedTerminal,csrfRetryable,tidySession,sessionRemoved,removeSession,showSessionAgain,markOpened,groupOf,chatPlaceholder,applyDock,dockWidth,boardCovered,boardKeysBlocked,noteDockSide,toggleDock,redock,finishTerminalClose,renderKeyboardRoom})",
     context,
   );
   api.state.csrf = "csrf-test";
@@ -1479,7 +1479,7 @@ test('즐겨찾기는 오래된 대화도 상단에 한 번만 표시하며 지�
   assert.equal(c.matches(s, 1000000), false);
 });
 
-test('즐겨찾기 카테고리는 이 브라우저에 저장되고 이름별 묶음으로 나뉘며 고정 해제하면 지워진다', async () => {
+test('즐겨찾기 카테고리는 저장소 없는 보드에서 이 브라우저에 저장되고 이름별 묶음으로 나뉘며 고정 해제하면 지워진다', async () => {
   const store = new Map(), calls = [];
   const c = client(async (url, options) => {
     if (url === '/api/session/pin') calls.push([url, JSON.parse(options.body)]);
@@ -1533,6 +1533,54 @@ test('즐겨찾기 카테고리는 이 브라우저에 저장되고 이름별 �
   await c.pinSession(s);
   assert.equal(calls.length, 2); assert.equal(calls.at(-1)[1].pinned, false);
   assert.equal(c.favoriteCategories().has(c.favoriteKey(s)), false);
+});
+
+test('즐겨찾기 카테고리는 보드와 함께 쓴다: 이 브라우저에만 있던 이름은 한 번 올리고, 바꾼 키만 보내며, 실패하면 보드 값으로 돌아간다', async () => {
+  const store = new Map(), posts = [];
+  let fail = false, revision = 1, served = { 'board-only': '보드' };
+  const c = client(async (url, options) => {
+    if (url !== '/api/favorite-categories') return { ok: true, status: 200, json: async () => ({}) };
+    const changes = JSON.parse(options.body).changes;
+    posts.push(changes);
+    if (fail) return { ok: false, status: 503, json: async () => ({ error: '저장하지 못했습니다.' }) };
+    served = { ...served };
+    for (const [key, name] of Object.entries(changes)) { if (name) served[key] = name; else delete served[key]; }
+    return { ok: true, status: 200, json: async () => ({ ok: true, revision: ++revision, categories: served }) };
+  }, noChatTimers);
+  c.context.localStorage = { getItem: (key) => store.get(key) ?? null, setItem: (key, value) => store.set(key, value) };
+  const settle = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); await new Promise((resolve) => setImmediate(resolve)); };
+  const names = () => JSON.stringify([...c.favoriteCategories()].sort());
+  const prefix = [...store.keys()][0]?.split('ui:')[0] ?? '';
+  c.state.authenticated = true;
+  c.prefs.set('favoriteCategories.v1', { 'board-only': '옛 이름', 'mine': '내 것' });
+  c.state.snapshot = { serverTime: 1, hosts: [], favoriteCategories: { ok: true, revision: 1, categories: served } };
+  // 처음: 보드에 없는 이 브라우저의 이름만 한 번 올린다. 끝나기 전에는 덮어쓰지 않는다.
+  assert.equal(names(), JSON.stringify([['board-only', '옛 이름'], ['mine', '내 것']]));
+  await settle();
+  assert.equal(JSON.stringify(posts), JSON.stringify([{ mine: '내 것' }]));
+  assert.equal(names(), JSON.stringify([['board-only', '보드'], ['mine', '내 것']]), '같은 키는 보드 값이 이긴다');
+  assert.equal(c.prefs.get('favoriteCategoriesShared.v1', false), true);
+  // 다른 기기가 바꾼 스냅샷을 받아들이고, 다시 올리지 않는다.
+  c.state.snapshot = { ...c.state.snapshot, favoriteCategories: { ok: true, revision: 5, categories: { mine: '다른 기기' } } };
+  revision = 5; served = { mine: '다른 기기' };
+  assert.equal(names(), JSON.stringify([['mine', '다른 기기']]));
+  await settle();
+  assert.equal(posts.length, 1);
+  // 바꾼 키만 보내고, 응답보다 오래된 스냅샷은 무시한다.
+  c.saveFavoriteCategories([['second', '새 이름']]);
+  assert.equal(c.favoriteCategories().get('second'), '새 이름', '화면에는 먼저 반영');
+  await settle();
+  assert.equal(JSON.stringify(posts.at(-1)), JSON.stringify({ second: '새 이름' }));
+  c.state.snapshot = { ...c.state.snapshot, favoriteCategories: { ok: true, revision: 5, categories: { mine: '다른 기기' } } };
+  assert.equal(c.favoriteCategories().get('second'), '새 이름');
+  // 저장 실패: 보드가 마지막으로 알려 준 값으로 돌아간다.
+  fail = true;
+  c.saveFavoriteCategories([['second', ''], ['third', '실패']]);
+  await settle();
+  assert.equal(names(), JSON.stringify([['mine', '다른 기기'], ['second', '새 이름']]));
+  // 저장소를 읽지 못한 스냅샷은 건드리지 않는다.
+  c.state.snapshot = { ...c.state.snapshot, favoriteCategories: { ok: false, error: 'x' } };
+  assert.equal(names(), JSON.stringify([['mine', '다른 기기'], ['second', '새 이름']]));
 });
 
 test('목록 배지는 내 입력 대기와 답변 완료를 구분하고, 열림은 읽은 대화의 마지막이 답일 때만 답변 완료가 된다', () => {

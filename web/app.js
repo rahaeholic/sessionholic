@@ -71,9 +71,11 @@ function sessionPinned(s) {
   if (local) state.pinnedLocal.delete(s.key);
   return Number.isInteger(s?.pinnedAt);
 }
-// Favorite categories: this browser's own grouping of pinned sessions, as the app keeps one per
-// device. The pin itself is the board's (shared); the category name never leaves the browser.
+// Favorite categories: the name each pinned session is grouped under. The board keeps them for
+// every device (snapshot.favoriteCategories, the app reads the same); this browser's copy is what
+// the list draws at once and, on a board without the store, all there is.
 const FAVORITE_UNSORTED = "미분류";
+const FAVORITE_UPLOAD_RETRY_MS = 30000;
 function favoriteKey(s) {
   const transcript = s.agent === "claude" ? s.sessionId || s.id : s.id;
   const home = s.agent === "claude" ? s.home || ".claude" : s.home || "";
@@ -81,10 +83,60 @@ function favoriteKey(s) {
   return [s.host, s.agent, home, transcript].join("\u0001");
 }
 function favoriteCategories() {
-  if (state.favoriteCategories) return state.favoriteCategories;
-  const saved = prefs.get("favoriteCategories.v1", null);
-  const rows = saved && typeof saved === "object" && !Array.isArray(saved) ? Object.entries(saved) : [];
-  return state.favoriteCategories = new Map(rows.filter(([, name]) => typeof name === "string" && name.trim()));
+  if (!state.favoriteCategories) {
+    const saved = prefs.get("favoriteCategories.v1", null);
+    const rows = saved && typeof saved === "object" && !Array.isArray(saved) ? Object.entries(saved) : [];
+    state.favoriteCategories = new Map(rows.filter(([, name]) => typeof name === "string" && name.trim()));
+  }
+  adoptFavoriteCategories();
+  return state.favoriteCategories;
+}
+function favoriteCategoryResult(value) {
+  return value?.ok === true && Number.isSafeInteger(value.revision) && !!value.categories &&
+    typeof value.categories === "object" && !Array.isArray(value.categories);
+}
+function acceptFavoriteCategories(result) {
+  state.favoriteRevision = result.revision;
+  state.favoriteServer = result.categories;
+  state.favoriteCategories = new Map(Object.entries(result.categories).filter(([, name]) => typeof name === "string" && name));
+  prefs.set("favoriteCategories.v1", Object.fromEntries(state.favoriteCategories));
+}
+// Each snapshot's copy is looked at once. One no older than the last answer replaces this
+// browser's names, unless a change is on its way. The names this browser kept before the board
+// had the store go up once, those the board has no name for; until that is done nothing is replaced.
+function adoptFavoriteCategories() {
+  const shared = state.snapshot?.favoriteCategories;
+  if (state.favoriteShared === shared || !favoriteCategoryResult(shared) || state.favoriteSending ||
+      shared.revision < (state.favoriteRevision || 0) || Date.now() < (state.favoriteRetryAt || 0)) return;
+  state.favoriteShared = shared;
+  if (!prefs.get("favoriteCategoriesShared.v1", false)) {
+    const own = [...state.favoriteCategories].filter(([key]) => !Object.hasOwn(shared.categories, key));
+    if (own.length) { sendFavoriteCategories(own, true); return; }
+    prefs.set("favoriteCategoriesShared.v1", true);
+  }
+  acceptFavoriteCategories(shared);
+}
+async function sendFavoriteCategories(changes, upload = false) {
+  const epoch = state.authEpoch;
+  state.favoriteSending = (state.favoriteSending || 0) + 1;
+  try {
+    const result = await api("/api/favorite-categories", { method: "POST", body: { changes: Object.fromEntries(changes) } });
+    if (epoch !== state.authEpoch) return;
+    if (!favoriteCategoryResult(result)) throw new Error("즐겨찾기 카테고리 저장 결과를 확인하지 못했습니다.");
+    if (upload) prefs.set("favoriteCategoriesShared.v1", true);
+    // An answer to an earlier change does not have a later one still on its way.
+    if (state.favoriteSending === 1) acceptFavoriteCategories(result);
+    else state.favoriteRevision = Math.max(state.favoriteRevision || 0, result.revision);
+  } catch (error) {
+    if (epoch !== state.authEpoch) return;
+    if (upload) { state.favoriteShared = null; state.favoriteRetryAt = Date.now() + FAVORITE_UPLOAD_RETRY_MS; return; }
+    // Back to what the board last said, so the list does not show a name no other device has.
+    if (state.favoriteServer) acceptFavoriteCategories({ revision: state.favoriteRevision || 0, categories: state.favoriteServer });
+    if (!error.unauthorized && !error.staleAuth) toast(error.message || "즐겨찾기 카테고리를 저장하지 못했습니다.");
+  } finally {
+    state.favoriteSending--;
+    if (epoch === state.authEpoch) render();
+  }
 }
 function saveFavoriteCategories(changes) {
   const labels = favoriteCategories();
@@ -93,6 +145,7 @@ function saveFavoriteCategories(changes) {
   }
   prefs.set("favoriteCategories.v1", Object.fromEntries(labels));
   render();
+  if (state.snapshot?.favoriteCategories) sendFavoriteCategories(changes);
 }
 // The favorites' sections: one "★ 즐겨찾기" until a shown favorite has a category, then one per
 // category by name with 미분류 last.
@@ -134,7 +187,7 @@ function refreshFavoriteEditor() {
   const name = $("favorite-category-input").value.trim(), valid = !!name && name !== FAVORITE_UNSORTED;
   setText($("favorite-category-heading"), editor.rename ? "카테고리 이름 변경" : "즐겨찾기 카테고리");
   setText($("favorite-category-help"), editor.rename ? "이 카테고리의 모든 작업에 적용해요."
-    : "이 브라우저에서 즐겨찾기를 묶어 봅니다. 앱과 다른 브라우저에는 따로 저장돼요.");
+    : "즐겨찾기를 이름별로 묶어 봅니다. 앱과 웹에서 함께 보여요.");
   const save = $("favorite-category-save");
   setText(save, editor.rename ? "변경" : "저장");
   save.disabled = !valid || editor.rename && names.includes(name);
@@ -200,7 +253,8 @@ async function pinSession(s, category = null) {
     const result = await api("/api/session/pin", { method: "POST", body: { source: seenSource(s), pinned: mark.pinned } });
     if (epoch !== state.authEpoch) return;
     mark.version = result.version; mark.busy = false;
-    if (!mark.pinned || category != null) saveFavoriteCategories([[favoriteKey(s), category || ""]]);
+    if (category != null || !mark.pinned && favoriteCategories().has(favoriteKey(s)))
+      saveFavoriteCategories([[favoriteKey(s), category || ""]]);
     render(); poll(false);
     toast(mark.pinned ? "즐겨찾기에 고정했습니다." : "상단 고정을 해제했습니다.");
   } catch (error) {

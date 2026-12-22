@@ -663,6 +663,28 @@ class BoardPreferencesHTTPTest(unittest.TestCase):
         response, result = self.request('POST', '/api/preferences/quick-replies', {**body, 'quickReplies': ['conflict']})
         self.assertEqual((response.status, result['code']), (409, 'preferences_conflict'))
 
+    def test_favorite_categories_are_shared_by_key_and_follow_the_snapshot(self):
+        key, other = '\x01'.join(('example-mini', 'claude', '.claude', 'a' * 8)), '\x01'.join(('example-mini', 'codex', '.codex', 'b'))
+        self.assertEqual(self.request('GET', '/api/snapshot')[1]['favoriteCategories'], {'ok': True, 'revision': 0, 'categories': {}})
+        for changes in ({'auth': False}, {'csrf': False}, {'extra': {'Origin': 'https://other.invalid'}}):
+            self.assertIn(self.request('POST', '/api/favorite-categories', {'changes': {key: '운영'}}, **changes)[0].status, (401, 403))
+        response, result = self.request('POST', '/api/favorite-categories', {'changes': {key: ' 운영 '}})
+        self.assertEqual((response.status, result), (200, {'ok': True, 'revision': 1, 'categories': {key: '운영'}}))
+        # Another device names another favorite: the first one's name is kept.
+        response, result = self.request('POST', '/api/favorite-categories', {'changes': {other: '개인'}})
+        self.assertEqual(result, {'ok': True, 'revision': 2, 'categories': {key: '운영', other: '개인'}})
+        self.assertEqual(self.request('GET', '/api/snapshot')[1]['favoriteCategories'], result)
+        # The same value again changes nothing; an empty name clears only its key.
+        self.assertEqual(self.request('POST', '/api/favorite-categories', {'changes': {other: '개인'}})[1]['revision'], 2)
+        response, result = self.request('POST', '/api/favorite-categories', {'changes': {key: '', other: '회사'}})
+        self.assertEqual(result, {'ok': True, 'revision': 3, 'categories': {other: '회사'}})
+        for bad in ({}, {key: 'x' * 25}, {key: '미분류'}, {key: '줄\n바꿈'}, {'': '이름'}, {key: 1}, {'k' * 601: '이름'}):
+            response, result = self.request('POST', '/api/favorite-categories', {'changes': bad})
+            self.assertEqual((response.status, result['code']), (400, 'invalid_favorite_categories'), bad)
+        self.assertEqual(self.request('POST', '/api/favorite-categories', {'changes': {key: '운영'}, 'revision': 3})[0].status, 400)
+        self.assertEqual(self.request('GET', '/api/snapshot')[1]['favoriteCategories'], {'ok': True, 'revision': 3, 'categories': {other: '회사'}})
+        self.assertEqual(os.stat(os.path.join(self.httpd.favorite_categories.directory, 'board-favorite-categories.json')).st_mode & 0o777, 0o600)
+
 
 # A follow-up prompt of several paragraphs, as a person keeps one (fixture text).
 PROMPT_BODY = ('이 작업을 더 깊이 있는 버전으로 만들어 주세요. 먼저 알려 주세요:\n\n'
@@ -1043,7 +1065,8 @@ class SnapshotResponseTest(unittest.TestCase):
         retained.extend(handler.retained_user_sessions(snapshot, retained))
         server.annotate_board_snapshot(snapshot, retained)
         snapshot = {**snapshot, 'bootId': self.httpd.boot_id, 'quickReplyPreferences': self.httpd.preferences.snapshot(),
-                    'savedPrompts': self.httpd.prompts.summary(), 'recoverySessions': retained,
+                    'savedPrompts': self.httpd.prompts.summary(),
+                    'favoriteCategories': self.httpd.favorite_categories.snapshot(), 'recoverySessions': retained,
                     'retainedNextCursor': cursor, 'retainedUserCatalog': {'ok': True},
                     'retainedDisplayVersion': handler.retained_display_version(),
                     'retainedCatalog': {'ok': True}}
@@ -1178,7 +1201,7 @@ class SnapshotResponseTest(unittest.TestCase):
         finally:
             os.chmod(self.temp.name, 0o700)
         self.assertFalse(any(snapshot[field]['ok'] for field in self.FIELDS))
-        self.assertTrue(all(self.snapshot()[field]['ok'] for field in self.FIELDS + ('quickReplyPreferences', 'savedPrompts')))
+        self.assertTrue(all(self.snapshot()[field]['ok'] for field in self.FIELDS + ('quickReplyPreferences', 'savedPrompts', 'favoriteCategories')))
 
     def test_a_row_key_is_the_same_with_or_without_the_memo(self):
         import session_labels
