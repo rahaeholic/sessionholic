@@ -2481,6 +2481,7 @@ class Workflow:
     HOLD_KEEP_SECONDS = 24 * 3600
     # An unused Codex connection is closed only on a list of its host read this recently.
     CODEX_RELEASE_LIST_AGE = 300
+    CODEX_LIST_WAIT = 20  # for the one read the sweep asks for when that list is older
     # An unused run closes once its screen rested at an empty prompt on sweeps this far apart.
     RUN_REST_SECONDS = 300
     # A Gideon window whose review result is not known to be recorded keeps the longer limit.
@@ -2599,6 +2600,33 @@ class Workflow:
             closed.append(terminal_id)
         return closed
 
+    def codex_list_current(self, name, asked=None):
+        """Whether this host's list was read lately enough to end a Codex run by its phase.
+
+        The list is read only while someone watches the board, so with `asked` (this sweep's
+        answers by host) an old one of this Mac is read once more: the board's ordinary
+        collection, shared with one already running, waited for CODEX_LIST_WAIT without any
+        lock. One that fails or is late is not current: the run waits for the next sweep."""
+        def current():
+            row = self.board.state.get(name) or {}
+            fetched = row.get("fetchedAt")
+            return bool(row.get("ok") and isinstance(fetched, (int, float))
+                        and time.time() - fetched <= self.CODEX_RELEASE_LIST_AGE)
+        if current() or asked is None:
+            return current()
+        if name not in asked:
+            asked[name] = False
+            if any(h["name"] == name and h.get("local") and h.get("platform") != "windows" for h in self.board.hosts):
+                try:
+                    self.board.request_refresh(name)
+                except (RuntimeError, OSError, ValueError):
+                    return False
+                until = time.monotonic() + self.CODEX_LIST_WAIT
+                while (self.board.state.get(name) or {}).get("refreshing") and time.monotonic() < until:
+                    time.sleep(0.1)
+                asked[name] = not (self.board.state.get(name) or {}).get("refreshing") and current()
+        return asked[name]
+
     def close_idle_codex_attaches(self):
         """Release unused Mac connections only with a fresh listed resting phase.
 
@@ -2607,14 +2635,11 @@ class Workflow:
         idle = getattr(self.terminals, "idle_codex_attaches", None)
         if idle is None:
             return []
-        closed = []
+        closed, asked = [], {}
         for row in idle():
             native = row.get("nativeSource")
-            host = self.board.state.get(native.get("host")) if isinstance(native, dict) else None
             # A list the board stopped reading (nobody watching) is not current, though it read ok.
-            fetched = (host or {}).get("fetchedAt")
-            if (not isinstance(native, dict) or not (host or {}).get("ok") or not isinstance(fetched, (int, float))
-                    or time.time() - fetched > self.CODEX_RELEASE_LIST_AGE):
+            if not isinstance(native, dict) or not self.codex_list_current(native.get("host"), asked):
                 continue
             try:
                 phase = self.board.source(native).get("phase")
@@ -2664,17 +2689,17 @@ class Workflow:
         """End terminals running their own CLI left unused for hours (terminals.idle_runs) whose
         screen rests at an empty prompt on two sweeps RUN_REST_SECONDS apart: no turn running, no
         question, nothing typed (chat.screen_at_rest). A session it names must be idle, done or
-        no longer listed on a list of its host read lately; one at work or waiting keeps it. A
+        no longer listed on a list of its host read lately (codex_list_current); one at work or waiting keeps it. A
         session on another host over SSH names none: its screen decides. A Claude session is asked
         itself instead of the list (claude_run_over). The board's sweep looking never counts as a
         use. Returns their IDs."""
         idle = getattr(self.terminals, "idle_runs", None)
         if idle is None:
             return []
-        from chat import claude_background_shown, claude_draft_absent, screen_at_rest
+        from chat import claude_background_shown, claude_draft_absent, codex_background_shown, screen_at_rest
         from terminal import CLAUDE_RUN_IDLE
         now, closed, resting = time.monotonic(), [], set()
-        pins = None
+        pins, asked = None, {}
         for row in idle():
             native = row.get("nativeSource")
             name = row.get('host') or (native or {}).get('host')
@@ -2700,11 +2725,15 @@ class Workflow:
             # A Claude session is asked directly below (claude_run_over): the list is read only
             # while someone watches the board, so overnight it would keep every run.
             if isinstance(native, dict) and not claude:
-                host = self.board.state.get(native.get("host")) or {}
-                fetched = host.get("fetchedAt")
-                if (not host.get("ok") or not isinstance(fetched, (int, float))
-                        or time.time() - fetched > self.CODEX_RELEASE_LIST_AGE):
-                    continue
+                if not self.codex_list_current(native.get("host")):
+                    # Read again only for a run its screen would let go (looked at again below).
+                    try:
+                        screen = self.terminals.capture(row["id"], styled=True, touch=False)
+                    except (RuntimeError, OSError, ValueError, KeyError):
+                        continue
+                    if (not screen_at_rest(screen) or codex_background_shown(screen)
+                            or not self.codex_list_current(native.get("host"), asked)):
+                        continue
                 try:
                     phase = self.board.source(native).get("phase")
                 except ValueError:
@@ -2718,7 +2747,7 @@ class Workflow:
                 screen = self.terminals.capture(row["id"], styled=True, touch=False)
             except (RuntimeError, OSError, ValueError, KeyError):
                 continue
-            if not screen_at_rest(screen):
+            if not screen_at_rest(screen) or not claude and codex_background_shown(screen):
                 continue
             seen = None
             if claude:

@@ -361,6 +361,17 @@ def claude_background_shown(styled):
     return prompt is None or any(CLAUDE_BACKGROUND.search(line) for line in lines[prompt + 1:])
 
 
+# Codex's line above its input box while commands it started still run.
+CODEX_BACKGROUND = re.compile(r'\b\d+ background terminals?\b|/ps to view', re.I)
+
+
+def codex_background_shown(styled):
+    """Whether a Codex screen names background commands near its prompt. Words of an answer
+    that say the same only keep the run longer."""
+    rows = [line for line in SGR.sub('', str(styled or '')).replace('\r', '').split('\n') if line.strip()]
+    return any(CODEX_BACKGROUND.search(line) for line in rows[-INPUT_TAIL:])
+
+
 def claude_draft_absent(styled):
     """Whether a never used Claude window holds no words of its user: its whole input box is empty
     (screen_at_rest reads the prompt line only; a draft may begin on the next) and none is stashed."""

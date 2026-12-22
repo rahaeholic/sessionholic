@@ -404,6 +404,95 @@ class WindowsRoutingTest(unittest.TestCase):
                 self.flow.close_idle_runs()
             self.assertNotIn('a' * 32, self.flow.runs_at_rest)
 
+    def codex_sweep(self, collected=None, screen=None, host=None, running=False):
+        """A board nobody watches: its list is an hour old and only a sweep may have it read.
+        Returns (what two sweeps closed, how often the host was collected)."""
+        host = {**HOST, 'platform': 'macos', 'local': True, **(host or {})}
+        self.board.hosts = [host]
+        native = {'host': HOST['name'], 'agent': 'codex', 'id': SID, 'home': '.codex', 'cwd': ROW['cwd']}
+        rest = '\x1b[0m› \x1b[2mImplement {feature}\x1b[0m\n'
+        released, reads, clock = [], [], [1000.0]
+        self.terms.idle_runs = lambda: [] if released else [
+            {'id': 'a' * 32, 'host': HOST['name'], 'mode': 'new-session', 'program': 'codex', 'nativeSource': native}]
+        self.terms.release_run = lambda tid: released.append(tid) or {'id': tid, 'host': HOST['name']}
+        self.terms.capture = lambda tid, styled=False, touch=True: rest if screen is None else screen
+        state = self.board.state[HOST['name']]
+        state.update(ok=True, fetchedAt=int(time.time()) - 3600, refreshing=running)
+
+        def refresh(name=None, force=False):
+            self.assertFalse(force, 'an ordinary collection, never a full one')
+            self.assertFalse(self.board.lock._is_owned(), 'a list read at the same time is never held up')
+            reads.append(name)
+            state.update({'ok': True, 'fetchedAt': int(time.time()), 'refreshing': False, **(collected or {})})
+            return True
+        closed = []
+        with patch.object(self.flow, 'end_hold'), patch.object(self.board, 'request_refresh', refresh), \
+                patch.object(self.flow, 'CODEX_LIST_WAIT', 0.2), \
+                patch.object(server.time, 'monotonic', lambda: clock.__setitem__(0, clock[0] + .01) or clock[0]):
+            for _sweep in range(2):
+                closed.append(self.flow.close_idle_runs())
+                clock[0] += self.flow.RUN_REST_SECONDS
+                if len(closed) == 1 and state['ok'] and not state['refreshing']:
+                    state['fetchedAt'] = int(time.time()) - 3600  # nobody watched meanwhile either
+        return closed, len(reads)
+
+    def test_a_codex_run_nobody_watches_closes_on_a_list_the_sweep_has_read_once(self):
+        self.assertEqual(self.codex_sweep(), ([[], ['a' * 32]], 2))
+
+    def test_the_sweep_reads_an_old_list_only_for_a_codex_run_its_screen_would_let_go(self):
+        dim = '\x1b[0m› \x1b[2mImplement {feature}\x1b[0m\n'
+        for name, screen in (('draft', '\x1b[0m› 아직 안 보낸 글\x1b[0m\n'), ('turn', '• Working (12s • esc to interrupt)\n' + dim),
+                             ('menu', '실행할까요?\n› 1. Yes\n  2. No\n'), ('unknown', '알 수 없는 화면\n'),
+                             ('background', '  1 background terminal running · /ps to view\n' + dim)):
+            with self.subTest(name):
+                self.assertEqual(self.codex_sweep(screen=screen), ([[], []], 0))
+        with self.subTest('pinned'), patch.object(self.flow, 'pinned_sources', return_value=[REF]):
+            self.assertEqual(self.codex_sweep(), ([[], []], 0))
+        with self.subTest('another machine'):
+            self.assertEqual(self.codex_sweep(host={'local': False}), ([[], []], 0))
+        self.terms.idle_runs = lambda: []
+        with patch.object(self.board, 'request_refresh') as refresh:
+            self.assertEqual(self.flow.close_idle_runs(), [])
+        refresh.assert_not_called()
+
+    def test_a_failed_late_or_busy_list_leaves_the_codex_run_to_the_next_sweep(self):
+        old = int(time.time()) - 3600
+        for name, collected in (('failed', {'ok': False, 'fetchedAt': old}), ('late', {'fetchedAt': old, 'refreshing': True}),
+                                ('refused', {'fetchedAt': old})):
+            with self.subTest(name):
+                closed, _reads = self.codex_sweep(collected)
+                self.assertEqual(closed, [[], []])
+                self.assertEqual(self.flow.runs_at_rest, {})
+        for phase in ('working', 'needs_input', 'unknown', None):
+            with self.subTest(phase=phase):
+                self.board.state[HOST['name']]['data']['codex'][0]['phase'] = phase
+                self.assertEqual(self.codex_sweep()[0], [[], []])
+
+    def test_the_sweep_shares_a_real_collection_and_never_holds_up_a_reader(self):
+        native = {'host': HOST['name'], 'agent': 'codex', 'id': SID, 'home': '.codex', 'cwd': ROW['cwd']}
+        entered, let_go, runs = threading.Event(), threading.Event(), []
+        host = {**HOST, 'platform': 'macos', 'local': True}
+
+        def runner(_host, args, _timeout):
+            runs.append(args)
+            entered.set()
+            let_go.wait(5)
+            return {'claude': [], 'codex': [dict(ROW)], 'tmux': []}
+        board = server.Board([host], 120, runner=runner)
+        self.flow.board = board
+        answers = []
+        sweep = threading.Thread(target=lambda: answers.append(self.flow.codex_list_current(HOST['name'], {})))
+        sweep.start()
+        self.assertTrue(entered.wait(5))
+        began = time.monotonic()
+        self.assertTrue(board.snapshot()['hosts'][0]['refreshing'])
+        board.request_refresh(HOST['name'])
+        self.assertLess(time.monotonic() - began, 1)
+        let_go.set()
+        sweep.join(5)
+        self.assertEqual((answers, runs), ([True], [['snapshot']]))
+        self.assertEqual(board.source(native)['id'], SID)
+
     def test_board_sweep_keeps_a_pinned_claude_run_and_waits_six_hours_for_another(self):
         self.board.hosts = [{**host, 'platform': 'macos'} for host in self.board.hosts]
         other = '019aaaaa-0000-7000-8000-000000000011'
