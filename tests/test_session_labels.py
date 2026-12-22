@@ -271,6 +271,31 @@ class SessionTidiedTest(unittest.TestCase):
             self.assertIsNone(tidied.decorate(snapshot)['hosts'][0]['data']['codex'][0]['tidiedAt'])
 
 
+class SessionOpenersTest(unittest.TestCase):
+    def test_a_carried_on_claude_conversation_keeps_its_opener_and_a_full_store_forgets_the_oldest(self):
+        from session_labels import SessionOpeners
+        with tempfile.TemporaryDirectory() as temp:
+            store = SessionOpeners(Path(temp))
+            first, second, third, other = (str(uuid.uuid4()) for _ in range(4))
+            row = lambda sid, earlier=None: {'id': sid, 'sessionId': sid, 'home': '.claude', 'kind': 'interactive',
+                                             **({'continuedFrom': earlier} if earlier else {})}
+            snapshot = lambda: {'hosts': [{'name': 'example-mini', 'data': {'codex': [], 'claude': [
+                row(first), row(second, first), row(third, second), row(other)]}}]}
+            self.assertEqual(store.decorate(snapshot())['sessionOpeners'], {'ok': True, 'revision': 0})
+            store.set({**row(first), 'host': 'example-mini', 'agent': 'claude'}, '듀엣')
+            done = store.decorate(snapshot())
+            self.assertEqual([r.get('openedBy') for r in done['hosts'][0]['data']['claude']], ['듀엣', '듀엣', '듀엣', None])
+            self.assertEqual(stat.S_IMODE((Path(temp) / 'session-openers.json').stat().st_mode), 0o600)
+            with patch.object(SessionOpeners, 'LABEL_LIMIT', 2):
+                for sid in (second, other):
+                    store.set({**row(sid), 'host': 'example-mini', 'agent': 'claude'}, '다른 프로그램')
+            rows = store.decorate({'hosts': [{'name': 'example-mini', 'data': {'codex': [], 'claude': [row(first), row(second), row(other)]}}]})
+            self.assertEqual([r.get('openedBy') for r in rows['hosts'][0]['data']['claude']], [None, '다른 프로그램', '다른 프로그램'])
+            (Path(temp) / 'session-openers.json').write_text('{')
+            failed = store.decorate(snapshot())
+            self.assertEqual((failed['sessionOpeners']['ok'], failed['sessionOpeners']['code']), (False, 'session_openers_unavailable'))
+
+
 class SessionLabelsHTTPTest(unittest.TestCase):
     def test_pins_are_shared_exact_identity_and_removal_is_independent(self):
         response, result = self.request('POST', '/api/session/pin', {'source': self.source, 'pinned': True})
@@ -287,6 +312,24 @@ class SessionLabelsHTTPTest(unittest.TestCase):
         self.assertEqual(self.request('POST', '/api/session/pin', {'source': self.source, 'pinned': False})[0].status, 200)
         row = self.request('GET', '/api/snapshot')[1]['hosts'][0]['data']['codex'][0]
         self.assertIsNone(row['pinnedAt']); self.assertIsNotNone(row['removedAt'])
+
+    def test_a_program_names_itself_as_the_opener_of_a_listed_session(self):
+        payload = {'source': self.source, 'name': ' 듀엣 '}
+        self.assertEqual(self.request('GET', '/api/snapshot')[1]['sessionOpeners'], {'ok': True, 'revision': 0})
+        self.assertNotIn('openedBy', self.request('GET', '/api/snapshot')[1]['hosts'][0]['data']['codex'][0])
+        self.assertEqual(self.request('POST', '/api/session-opener', payload, auth=False)[0].status, 401)
+        self.assertEqual(self.request('POST', '/api/session-opener', payload, csrf=False)[0].status, 403)
+        for changed in ({'name': 'x' * 25}, {'name': 1}, {'name': '줄\n바꿈'}, {'source': {**self.source, 'id': str(uuid.uuid4())}}, {'at': 1}):
+            self.assertEqual(self.request('POST', '/api/session-opener', {**payload, **changed})[0].status, 400, changed)
+        response, result = self.request('POST', '/api/session-opener', payload)
+        self.assertEqual((response.status, result['openedBy'], result['revision']), (200, '듀엣', 1))
+        snapshot = self.request('GET', '/api/snapshot')[1]
+        self.assertEqual((snapshot['hosts'][0]['data']['codex'][0]['openedBy'], snapshot['sessionOpeners']), ('듀엣', {'ok': True, 'revision': 1}))
+        # The same name again writes nothing; None forgets it.
+        self.assertEqual(self.request('POST', '/api/session-opener', {**payload, 'name': '듀엣'})[1]['revision'], 1)
+        self.assertEqual(self.request('POST', '/api/session-opener', {**payload, 'name': None})[1], {**result, 'openedBy': None, 'revision': 2})
+        self.assertNotIn('openedBy', self.request('GET', '/api/snapshot')[1]['hosts'][0]['data']['codex'][0])
+        self.assertEqual(os.stat(os.path.join(self.httpd.session_openers.directory, 'session-openers.json')).st_mode & 0o777, 0o600)
 
     def test_pin_route_requires_auth_csrf_and_an_exact_listed_source(self):
         payload = {'source': self.source, 'pinned': True}
@@ -1015,8 +1058,8 @@ class SnapshotResponseTest(unittest.TestCase):
     setUp = SessionLabelsHTTPTest.setUp
     tearDown = SessionLabelsHTTPTest.tearDown
     request = SessionLabelsHTTPTest.request
-    STORES = ('session_labels', 'session_seen', 'session_tidied', 'session_removed', 'session_opened', 'session_pinned')
-    FIELDS = ('sessionLabels', 'sessionSeen', 'sessionTidied', 'sessionRemoved', 'sessionOpened', 'sessionPinned')
+    STORES = ('session_labels', 'session_seen', 'session_tidied', 'session_removed', 'session_opened', 'session_pinned', 'session_openers')
+    FIELDS = ('sessionLabels', 'sessionSeen', 'sessionTidied', 'sessionRemoved', 'sessionOpened', 'sessionPinned', 'sessionOpeners')
 
     def counted(self):
         """Patches counting deep copies and store file reads (both still done)."""

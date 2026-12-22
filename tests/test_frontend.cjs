@@ -12403,6 +12403,40 @@ test('일반 세션은 직접 시작한 세션만, 에이전트 세션은 하위
   assert.equal(c.get('session-category-note').hidden, false);
 });
 
+test('사용자를 대신해 프로그램이 연 세션은 그 이름의 탭에 따로 모이고, 없으면 탭도 없다', () => {
+  const c = client(undefined, noChatTimers);
+  const rows = [recentSession('mine', { initiator: 'human' }), recentSession('duet-1', { initiator: 'human', openedBy: '듀엣' }),
+    recentSession('duet-2', { initiator: 'human', openedBy: '듀엣', title: '시안 반영' }), recentSession('agent', { initiator: 'agent' })];
+  setRecentSnapshot(c, rows); c.render();
+  const tab = c.get('session-category-opener');
+  assert.equal(tab.hidden, false);
+  assert.equal(tab.attributes['aria-label'], '듀엣 2개');
+  assert.equal(c.get('session-category-opener-count').textContent, '2');
+  assert.equal(c.get('session-category-general-count').textContent, '1', '연 프로그램의 세션은 일반 세션에서 빠진다');
+  assert.equal(c.sessionCategoryOf(rows[1]), 'opener'); assert.equal(c.initiatorLabel(rows[1]), '듀엣 시작');
+  assert.deepEqual(rows.filter(s => c.matches(s, 1100)).map(s => s.id), ['mine']);
+  assert.equal(c.setSessionCategory('opener'), true);
+  assert.deepEqual(rows.filter(s => c.matches(s, 1100)).map(s => s.id), ['duet-1', 'duet-2']);
+  assert.equal(byClass(c.get('groups'), 'card').length, 2);
+  assert.equal(tab.attributes['aria-selected'], 'true'); assert.equal(c.get('groups').attributes['aria-labelledby'], 'session-category-opener');
+  // 방향키는 보이는 탭만 순서대로: 일반 → 연 프로그램 → 에이전트.
+  c.sessionCategoryKeydown({ key: 'ArrowLeft', preventDefault() {} }); assert.equal(c.state.sessionCategory, 'general');
+  c.sessionCategoryKeydown({ key: 'ArrowRight', preventDefault() {} }); assert.equal(c.state.sessionCategory, 'opener');
+  c.sessionCategoryKeydown({ key: 'ArrowRight', preventDefault() {} }); assert.equal(c.state.sessionCategory, 'agent');
+  // 다른 탭의 검색 결과로 건너갈 때 그 탭의 이름을 쓴다.
+  c.state.search = '시안 반영'; c.render();
+  assert.match(c.get('session-category-search-action').textContent, /^듀엣에 검색 결과 1개/);
+  c.state.search = ''; c.setSessionCategory('opener');
+  // 이름이 둘 이상이면 한 탭에 모으고 이름은 풀어 쓴다.
+  setRecentSnapshot(c, [rows[0], rows[1], recentSession('other', { initiator: 'human', openedBy: '다른 프로그램' })]); c.render();
+  assert.equal(tab.attributes['aria-label'], '대신 연 세션 2개');
+  // 그런 세션이 사라지면 탭이 없어지고, 그 탭을 보던 목록은 일반 세션으로 돌아간다.
+  setRecentSnapshot(c, [rows[0], rows[3]]); c.render();
+  assert.equal(tab.hidden, true); assert.equal(c.state.sessionCategory, 'general');
+  assert.equal(c.setSessionCategory('opener'), false, '없는 탭은 고를 수 없다');
+  c.sessionCategoryKeydown({ key: 'ArrowRight', preventDefault() {} }); assert.equal(c.state.sessionCategory, 'agent');
+});
+
 test('검색은 선택 분류에서 동작하고 다른 분류의 일치 결과로 조건을 유지해 이동한다', () => {
   const c = client(undefined, noChatTimers);
   const rows = [recentSession('human', { initiator: 'human', title: '일반 문서 검토' }),

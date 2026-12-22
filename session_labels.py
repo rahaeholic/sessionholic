@@ -285,6 +285,83 @@ class InitialTitles(SessionLabels):
         return {key: data['labels'][key]['title'] for key in wanted if key in data['labels']}
 
 
+OPENER_LIMIT = 24
+
+
+class SessionOpeners(SessionLabels):
+    """Who opened a session for the user: the name a program gives itself when it starts
+    one through the board on the user's behalf. Rows carry it as `openedBy`, and the list
+    gathers those sessions under that name instead of among the user's own."""
+
+    def __init__(self, state_dir):
+        Goals.__init__(self, state_dir)
+        self.path = self.directory / 'session-openers.json'
+        self.lock_path = self.directory / 'session-openers.lock'
+
+    def state_key(self):
+        return _KeptRead.state_key(self)
+
+    @staticmethod
+    def _unavailable():
+        return GoalError('세션을 연 프로그램 기록을 안전하게 읽거나 저장하지 못했습니다.', 'session_openers_unavailable', 503)
+
+    @staticmethod
+    def _name(value):
+        if value is None or value == '':
+            return None
+        try:
+            name = _title(value)
+        except GoalError:
+            name = None
+        if not name or len(name) > OPENER_LIMIT:
+            raise GoalError('세션을 연 프로그램 이름은 %d자 이내로 적어 주세요.' % OPENER_LIMIT, 'invalid_session_opener')
+        return name
+
+    def set(self, source, name):
+        """Name the program that opened this session (None forgets it)."""
+        identity, name = _identity(source), self._name(name)
+        key = _key(identity)
+        with self._storage(write=True):
+            data = self._read()
+            if (data['labels'].get(key) or {}).get('title') != name:
+                data['labels'].pop(key, None)
+                if name is not None:
+                    # The newest record is the last one; a full store forgets its oldest.
+                    while len(data['labels']) >= self.LABEL_LIMIT:
+                        del data['labels'][next(iter(data['labels']))]
+                    data['labels'][key] = {'source': identity, 'title': name}
+                data['revision'] += 1
+                self._write(data)
+            return {'source': identity, 'openedBy': name, 'revision': data['revision']}
+
+    def decorate(self, snapshot, in_place=False):
+        if not in_place:
+            snapshot = copy.deepcopy(snapshot)
+        try:
+            with self._storage():
+                # Nothing recorded yet (most boards): no file to open on every list read.
+                data = self._read_cached() if _lstat_key(self.path) is not None else {'revision': 0, 'labels': {}}
+        except GoalError as exc:
+            return {**snapshot, 'sessionOpeners': {'ok': False, **exc.payload}}
+        names = data['labels']
+        for host in snapshot.get('hosts', []) if names else []:
+            claude = {row.get('sessionId') or row.get('id'): row for row in (host.get('data') or {}).get('claude', [])}
+            for agent in ('codex', 'claude'):
+                for row in (host.get('data') or {}).get(agent, []):
+                    key = _row_key({**row, 'host': host['name'], 'agent': agent})
+                    found = names.get(key) if key else None
+                    earlier, hops = row.get('continuedFrom') if agent == 'claude' else None, 0
+                    while not found and earlier and hops < 8:
+                        # A conversation Claude Code carried on as a new session keeps its opener.
+                        earlier_key = _row_key({'host': host['name'], 'agent': 'claude', 'id': earlier,
+                                                'sessionId': earlier, 'home': row.get('home')})
+                        found = names.get(earlier_key) if earlier_key else None
+                        earlier, hops = (claude.get(earlier) or {}).get('continuedFrom'), hops + 1
+                    if found:
+                        row['openedBy'] = found['title']
+        return {**snapshot, 'sessionOpeners': {'ok': True, 'revision': data['revision']}}
+
+
 # ---------- read marks ----------
 MAX_SEEN = 2000
 

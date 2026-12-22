@@ -2267,6 +2267,8 @@ function previousRetainedPage() {
 
 function renderSessionList(sessions, now) {
   cardRelationIndex = window.SessionholicRelations?.buildRelationIndex(sessions) || null;
+  // 연 프로그램의 탭을 보던 중 그런 세션이 다 사라지면 탭도 사라진다: 일반 세션으로 돌아간다.
+  if (state.sessionCategory === OPENER_CATEGORY && !openerLabel()) state.sessionCategory = "general";
   setClass($("task-list-pane"), "is-bot-category", state.sessionCategory === "bot");
   renderRecoveries(sessions);
   renderRetainedPager();
@@ -2961,6 +2963,7 @@ function initiatorOf(s) {
 function initiatorLabel(s) {
   const bot = botNameOf(s);
   if (bot) return `${bot} 시작`;
+  if (s?.openedBy) return `${s.openedBy} 시작`;
   return INITIATOR_LABELS[initiatorOf(s)] + (s?.initiatorName ? ` · ${s.initiatorName}` : "");
 }
 // The bot that opened a session: a bot request's source by its name ("Name · Slack" is Name)
@@ -3353,9 +3356,32 @@ function botMessageRow(message, request, { first = false } = {}) {
   return row;
 }
 const SESSION_CATEGORIES = { general: "일반 세션", agent: "에이전트 세션", bot: "봇 요청" };
+// 사용자를 대신해 세션을 연 프로그램은 제 이름을 남긴다(행의 openedBy, POST /api/session-opener).
+// 그런 세션은 일반 세션에서 빠져 그 이름의 탭에 따로 모인다. 그런 세션이 없으면 탭도 없다.
+const OPENER_CATEGORY = "opener", OPENER_MIXED = "대신 연 세션";
+const openerLabels = new WeakMap();
+function openerLabel(snapshot = state.snapshot) {
+  if (!snapshot || typeof snapshot !== "object") return "";
+  if (!openerLabels.has(snapshot)) {
+    const names = new Set();
+    for (const host of snapshot.hosts || [])
+      for (const agent of ["codex", "claude"])
+        for (const row of host.data?.[agent] || []) if (row.openedBy) names.add(row.openedBy);
+    for (const row of snapshot.recoverySessions || []) if (row.openedBy) names.add(row.openedBy);
+    openerLabels.set(snapshot, names.size === 1 ? [...names][0] : names.size ? OPENER_MIXED : "");
+  }
+  return openerLabels.get(snapshot);
+}
+// 지금 보이는 탭을 순서대로: [분류, 이름]. 연 프로그램의 탭은 일반 세션 바로 다음이다.
+function sessionCategories() {
+  const list = Object.entries(SESSION_CATEGORIES), label = openerLabel();
+  if (label) list.splice(1, 0, [OPENER_CATEGORY, label]);
+  return list;
+}
 function sessionCategoryOf(session) {
   const origin = originOf(session);
   if (origin === "bot") return "bot";
+  if (session?.openedBy) return OPENER_CATEGORY;
   const kept = session?.retained === true && session.retainedForUser === true &&
     Number.isInteger(session.userOpenedAt) && session.userOpenedAt > 0 && state.snapshot?.retainedUserCatalog?.ok === true;
   if (origin === "human" || (origin === "unknown" && kept)) return "general";
@@ -3373,7 +3399,7 @@ function sharedSessionSidebar() {
   return !workspace?.embedded && !!workspace?.managed?.();
 }
 function setSessionCategory(category, { renderView = true, clearSelection = true } = {}) {
-  if (!Object.hasOwn(SESSION_CATEGORIES, category) || state.launchBusy) return false;
+  if (!sessionCategories().some(([id]) => id === category) || state.launchBusy) return false;
   const changed = state.sessionCategory !== category;
   const selected = selectedSession();
   // With a bot picked, every tab but 봇 요청 lists its sessions: the open one stays open.
@@ -3419,33 +3445,41 @@ function renderSessionCategories(sessions, now) {
   const botSessions = botOwnSessions(sessions, now).length;
   const counts = { general: 0, agent: 0,
     bot: state.botRequests.loaded ? shownBotGroups().length + botSessions : botSessions || null };
+  const categories = sessionCategories(), opener = categories.find(([id]) => id === OPENER_CATEGORY);
+  counts[OPENER_CATEGORY] = 0;
   for (const session of sessions) {
     const category = sessionCategoryOf(session);
     if (category !== "bot" && matches(session, now, { category: false, initiator: category === state.sessionCategory })) counts[category] += 1;
   }
   // A bot picked: its sessions are listed in either session tab whatever their own tab.
   if (botFilter()) counts.general = counts.agent = sessions.filter((session) => matches(session, now, { category: false })).length;
-  for (const [category, label] of Object.entries(SESSION_CATEGORIES)) {
+  const openerTab = $(`session-category-${OPENER_CATEGORY}`);
+  if (openerTab) {
+    openerTab.hidden = !opener;
+    const name = openerTab.querySelector?.("span");
+    if (name && opener && (name.dataset.long || name.textContent) !== opener[1]) { name.textContent = opener[1]; delete name.dataset.long; }
+  }
+  for (const [category, label] of categories) {
     const control = $(`session-category-${category}`); const selected = state.sessionCategory === category;
     control.setAttribute("aria-selected", String(selected)); control.tabIndex = selected ? 0 : -1;
     control.setAttribute("aria-label", counts[category] === null ? `${label}, 아직 확인하지 않음` : `${label} ${counts[category]}개`);
     $(`session-category-${category}-count`).textContent = counts[category] === null ? "-" : String(counts[category]);
   }
-  const categoryRevision = JSON.stringify(counts);
+  const categoryRevision = JSON.stringify([counts, opener?.[1]]);
   if ($("session-categories").fitRevision !== categoryRevision) { $("session-categories").fitRevision = categoryRevision; watchSessionCategories(); fitSessionCategories(); }
   const groups = $("groups"), labelledBy = `session-category-${state.sessionCategory}`;
   if (groups.getAttribute?.("aria-labelledby") !== labelledBy) groups.setAttribute("aria-labelledby", labelledBy);
   $("session-category-note").hidden = state.sessionCategory !== "agent" || !!state.filters.initiator || !!botFilter();
-  const others = Object.keys(SESSION_CATEGORIES).filter((category) => category !== state.sessionCategory && counts[category] > 0);
-  const other = others[0];
+  const others = categories.filter(([category]) => category !== state.sessionCategory && counts[category] > 0);
+  const other = others[0]?.[0];
   $("session-category-search").hidden = !state.search.trim() || !other;
-  $("session-category-search-action").textContent = other ? `${SESSION_CATEGORIES[other]}에 검색 결과 ${counts[other]}개 · 보기` : "";
+  $("session-category-search-action").textContent = other ? `${others[0][1]}에 검색 결과 ${counts[other]}개 · 보기` : "";
   $("session-category-search-action").dataset.category = other || "general";
 }
 function sessionCategoryKeydown(event) {
   if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
   event.preventDefault();
-  const categories = Object.keys(SESSION_CATEGORIES), index = categories.indexOf(state.sessionCategory);
+  const categories = sessionCategories().map(([id]) => id), index = categories.indexOf(state.sessionCategory);
   const category = event.key === "Home" ? categories[0] : event.key === "End" ? categories.at(-1) : categories[(index + (event.key === "ArrowRight" ? 1 : -1) + categories.length) % categories.length];
   setSessionCategory(category); $(`session-category-${category}`).focus();
 }
@@ -8810,7 +8844,7 @@ function scrollConversation(key) {
 }
 // [ ] step through the tabs; the new tab's first card takes the focus (↑↓ go on from there).
 function stepSessionCategory(step) {
-  const categories = Object.keys(SESSION_CATEGORIES);
+  const categories = sessionCategories().map(([id]) => id);
   const index = Math.max(0, categories.indexOf(state.sessionCategory));
   const category = categories[(index + step + categories.length) % categories.length];
   setSessionCategory(category);
@@ -18394,8 +18428,8 @@ window.addEventListener("DOMContentLoaded", () => {
     const s = selectedSession();
     if (s) loadQuestions(s, { more: true });
   });
-  for (const category of Object.keys(SESSION_CATEGORIES))
-    $(`session-category-${category}`).addEventListener("click", () => setSessionCategory(category));
+  for (const category of [...Object.keys(SESSION_CATEGORIES), OPENER_CATEGORY])
+    $(`session-category-${category}`)?.addEventListener("click", () => setSessionCategory(category));
   $("session-categories").addEventListener("keydown", sessionCategoryKeydown);
   $("session-category-search-action").addEventListener("click", (event) => setSessionCategory(event.currentTarget.dataset.category));
   $("running-terminals").addEventListener("click", () => {

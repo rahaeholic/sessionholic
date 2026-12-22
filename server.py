@@ -40,7 +40,7 @@ import settings
 from termination_jobs import Jobs as TerminationJobs, terminal_stamp
 from goals import GoalError, Goals
 from work_service import WorkService
-from session_labels import BoardPreferences, FavoriteCategories, SavedPrompts, SessionLabels, SessionOpened, SessionPinned, SessionRemoved, SessionSeen, SessionTidied, reference as label_reference
+from session_labels import BoardPreferences, FavoriteCategories, SavedPrompts, SessionLabels, SessionOpened, SessionOpeners, SessionPinned, SessionRemoved, SessionSeen, SessionTidied, reference as label_reference
 
 HERE = Path(__file__).resolve().parent
 WEB = HERE / "web"
@@ -3386,7 +3386,7 @@ def display_stores(server):
     """The stores a snapshot is decorated with, in order, then the shared preferences, the
     saved prompts and the favorites' category names."""
     return (server.session_labels, server.session_seen, server.session_tidied, server.session_removed,
-            server.session_opened, server.session_pinned, server.preferences, server.prompts,
+            server.session_opened, server.session_pinned, server.session_openers, server.preferences, server.prompts,
             server.favorite_categories)
 
 
@@ -3490,7 +3490,7 @@ def history_rpc(server, source, args):
 
 # A snapshot field each display store adds; a body is kept only when every one read.
 STORE_FIELDS = ("sessionLabels", "sessionSeen", "sessionTidied", "sessionRemoved", "sessionOpened", "retainedCatalog", "retainedUserCatalog",
-                "favoriteCategories",
+                "favoriteCategories", "sessionOpeners",
                 "sessionPinned", "quickReplyPreferences", "savedPrompts")
 
 
@@ -4317,6 +4317,14 @@ class Handler(BaseHTTPRequestHandler):
         source = self.listed_source(data['source'])
         self.server.workflow.ensure_direct_session(source)
         result = self.server.session_labels.set(source, data['title'])
+        self.server.board.changed(force=True)
+        return result
+
+    def session_opener(self, data):
+        """A program that opened this session for the user names itself (None forgets it)."""
+        if set(data) != {'source', 'name'}:
+            raise ValueError('세션과 연 프로그램 이름을 확인해 주세요.')
+        result = self.server.session_openers.set(self.listed_source(data['source']), data['name'])
         self.server.board.changed(force=True)
         return result
 
@@ -5159,6 +5167,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, result)
             if path == "/api/session/label":
                 return self.send_json(200, self.session_label(data))
+            if path == "/api/session-opener":
+                return self.send_json(200, self.session_opener(data))
             if path == "/api/session/seen":
                 return self.send_json(200, self.session_seen(data))
             if path == "/api/session/tidy":
@@ -5574,6 +5584,7 @@ def make_server(bind, port, board, token, terminals=None, workflow=None, state_d
     server.favorite_categories = FavoriteCategories(state_dir)
     server.session_seen = SessionSeen(state_dir)
     server.session_pinned = SessionPinned(state_dir)
+    server.session_openers = SessionOpeners(state_dir)
     server.session_tidied = SessionTidied(state_dir)
     server.session_removed = SessionRemoved(state_dir)
     server.session_opened = SessionOpened(state_dir)

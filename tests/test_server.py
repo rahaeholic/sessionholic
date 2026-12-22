@@ -427,7 +427,8 @@ class ServerTest(unittest.TestCase):
             self.assertEqual((body["sessionTidied"]["ok"], type(body["sessionTidied"]["since"])), (True, int))
             served = {**large, "sessionLabels": {"ok": True, "revision": 0}, "sessionSeen": body["sessionSeen"],
                       "sessionTidied": body["sessionTidied"], "sessionRemoved": body["sessionRemoved"],
-                      "sessionOpened": body["sessionOpened"], "sessionPinned": body["sessionPinned"], "bootId": self.httpd.boot_id,
+                      "sessionOpened": body["sessionOpened"], "sessionPinned": body["sessionPinned"],
+                      "sessionOpeners": {"ok": True, "revision": 0}, "bootId": self.httpd.boot_id,
                       "quickReplyPreferences": {"ok": True, "revision": 0, "quickReplies": None},
                       "savedPrompts": {"ok": True, "revision": 0},
                       "favoriteCategories": {"ok": True, "revision": 0, "categories": {}}, "recoverySessions": [],
