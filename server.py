@@ -2671,7 +2671,7 @@ class Workflow:
         idle = getattr(self.terminals, "idle_runs", None)
         if idle is None:
             return []
-        from chat import claude_background_shown, screen_at_rest
+        from chat import claude_background_shown, claude_draft_absent, screen_at_rest
         from terminal import CLAUDE_RUN_IDLE
         now, closed, resting = time.monotonic(), [], set()
         pins = None
@@ -2722,8 +2722,9 @@ class Workflow:
                 continue
             seen = None
             if claude:
-                seen = None if claude_background_shown(screen) else self.claude_run_over(native, claude_idle)
-                if seen is None:
+                seen = None if claude_background_shown(screen) else self.claude_run_over(
+                    native, claude_idle, None if gideon else row.get("createdAt"))
+                if seen is None or seen.get("neverPrompted") and not claude_draft_absent(screen):
                     continue
             resting.add(row["id"])
             if now - self.runs_at_rest.setdefault(row["id"], now) < self.RUN_REST_SECONDS:
@@ -2746,22 +2747,28 @@ class Workflow:
         self.runs_at_rest = {key: value for key, value in self.runs_at_rest.items() if key in resting}
         return closed
 
-    def claude_run_over(self, native, min_idle):
+    def claude_run_over(self, native, min_idle, opened=None):
         """The conversation, when its host says, asked now, that this Claude session is idle with no
         background command ("shell" is not "idle") and its last message is `min_idle` old. The
         transcript's file time is not used: Claude Code also writes to it without a message.
-        Anything not told: None."""
+        A session its host knows was never prompted (neverPrompted) has no message to date: its
+        window (`opened`) and its process must both be `min_idle` old. Anything not told: None."""
         host = next((h for h in self.board.hosts if h["name"] == native.get("host")), None)
         if host is None:
             return None
         try:
-            seen = self.transfers.rpc(host, "chat", {"action": "read", "source": native}, timeout=20)
+            seen = self.transfers.rpc(host, "chat", {"action": "read", "source": native, "allowMissingTranscript": True}, timeout=20)
         except (RuntimeError, OSError, ValueError, KeyError):
             return None
         if (not isinstance(seen, dict) or seen.get("error") or seen.get("phase") != "idle"
                 or seen.get("claudeStatus") != "idle"):
             return None
         messages = seen.get("messages")
+        if seen.get("conversationUnavailable"):
+            since = (opened, seen.get("startedAt"))
+            new = seen.get("neverPrompted") is True and not messages and not seen.get("queuedPrompts") and all(
+                type(at) in (int, float) and at > 0 and time.time() - at >= min_idle for at in since)
+            return seen if new else None
         last = messages[-1].get("ts") if isinstance(messages, list) and messages and isinstance(messages[-1], dict) else None
         if type(last) not in (int, float) or last <= 0 or time.time() - last < min_idle:
             return None

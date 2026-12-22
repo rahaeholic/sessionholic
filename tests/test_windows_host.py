@@ -470,6 +470,7 @@ class WindowsRoutingTest(unittest.TestCase):
         self.terms.idle_runs = lambda: [row]
         self.terms.release_run = lambda tid, min_idle=None: released.append(min_idle) or {'id': tid, 'host': HOST['name']}
         over = {'phase': 'idle', 'claudeStatus': 'idle', 'messages': [{'ts': int(time.time()) - 7 * hour}]}
+        self_trust = ' Trust this folder?\n /srv/project\n ❯ No, exit\n   Yes, I trust this folder\n enter to confirm · esc to cancel\n'
         clean = rest + '  ⏵⏵ bypass permissions on (shift+tab to cycle)\n'
 
         def closes(seen=over, screen=clean):
@@ -510,6 +511,37 @@ class WindowsRoutingTest(unittest.TestCase):
             self.board.state[HOST['name']]['fetchedAt'] = int(time.time()) - 9 * hour
             self.assertEqual(closes(), ([], ['a' * 32]))
             self.assertEqual(closes({**over, 'claudeStatus': 'busy', 'phase': 'working'}), ([], []))
+            # A window opened and never used has no message: its window and process count instead.
+            new = {'phase': 'idle', 'claudeStatus': 'idle', 'messages': [], 'conversationUnavailable': True,
+                   'neverPrompted': True, 'startedAt': time.time() - 7 * hour}
+            hint = '────\n❯\xa0\x1b[2mTry "fix typecheck errors"\x1b[0m\n────\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n'
+            row['createdAt'] = int(time.time()) - 7 * hour
+            self.assertEqual(closes(new, hint), ([], ['a' * 32]))
+            for name, seen in {'transcript not found': {k: v for k, v in new.items() if k != 'neverPrompted'},
+                               'process is newer': {**new, 'startedAt': time.time() - 5 * hour},
+                               'no process time': {**new, 'startedAt': None}, 'queued': {**new, 'queuedPrompts': [{'text': 'x', 'ts': 1}]},
+                               'background command': {**new, 'claudeStatus': 'shell'}, 'question': {**new, 'phase': 'needs_input'},
+                               'has a message': {**new, 'messages': [{'ts': 1}]}, 'error': {**new, 'error': 'x'}}.items():
+                with self.subTest(name):
+                    self.assertEqual(closes(seen, hint), ([], []))
+            for name, screen in {'draft': hint.replace('\x1b[2mTry "fix typecheck errors"\x1b[0m', '쓰다 만 글'),
+                                 'draft from its second line': '────\n❯\xa0\n  쓰다 만 글\n────\n  ⏵⏵ bypass permissions on\n',
+                                 'stashed draft': '  › Stashed (auto-restores after submit)\n' + hint,
+                                 'trust question': self_trust, 'agents': hint + '  1 shell\n'}.items():
+                with self.subTest(name):
+                    self.assertEqual(closes(new, screen), ([], []))
+            for opened in (int(time.time()) - 5 * hour, None):
+                row['createdAt'] = opened
+                self.assertEqual(closes(new, hint), ([], []), opened)
+            row['createdAt'], row['idleSeconds'] = int(time.time()) - 7 * hour, 5 * hour
+            self.assertEqual(closes(new, hint), ([], []), 'its screen was used lately')
+            row['idleSeconds'], row['key'] = 25 * hour, 'gideon:' + 'c' * 64
+            self.assertEqual(closes(new, hint), ([], []), 'a review window that never began')
+            del row['key'], row['createdAt']
+            row['idleSeconds'] = 7 * hour
+            with patch.object(self.flow, 'pinned_sources', return_value=[native]):
+                row['createdAt'] = int(time.time()) - 7 * hour
+                self.assertEqual(closes(new, hint), ([], []), 'pinned')
             # A Gideon window: six hours once its result is recorded, else a day (unknown counts as no).
             row['key'] = 'gideon:' + 'b' * 64
             day = {**over, 'messages': [{'ts': int(time.time()) - 25 * hour}]}

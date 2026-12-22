@@ -936,6 +936,46 @@ class NativeChatTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 chat.handle({'action': 'read', 'source': source}, home=self.home)
 
+    def test_a_claude_session_is_never_prompted_only_when_its_status_and_every_folder_say_so(self):
+        sid = str(uuid.uuid4())
+        source = {'agent': 'claude', 'home': '.claude', 'id': sid, 'sessionId': sid, 'kind': 'interactive', 'cwd': str(self.cwd)}
+        root = self.home / '.claude/projects'
+        (root / 'p').mkdir(parents=True)
+        (root / 'q').mkdir()
+        new = {'sessionId': sid, 'kind': 'interactive', 'state': 'idle', 'status': 'idle', 'cwd': str(self.cwd),
+               'startedAt': 1_797_000_000_050, 'statusUpdatedAt': 1_797_000_000_000}
+
+        def read(row=new):
+            with patch.object(chat.native, '_claude_binary', return_value='/fixture/claude'), \
+                    patch.object(chat.native, '_claude_run', return_value=json.dumps([row]).encode()):
+                return chat.handle({'action': 'read', 'source': source, 'allowMissingTranscript': True}, home=self.home)
+        seen = read()
+        self.assertEqual((seen['neverPrompted'], seen['startedAt'], seen['claudeStatus']), (True, 1_797_000_000.05, 'idle'))
+        for name, row in {'had a turn': {**new, 'statusUpdatedAt': new['startedAt'] + 60_000},
+                          'no start': {k: v for k, v in new.items() if k != 'startedAt'},
+                          'no change time': {k: v for k, v in new.items() if k != 'statusUpdatedAt'},
+                          'not a time': {**new, 'statusUpdatedAt': True}}.items():
+            with self.subTest(name):
+                self.assertNotIn('neverPrompted', read(row))
+        with self.subTest('two files of one conversation'):
+            for folder in 'pq':
+                (root / folder / (sid + '.jsonl')).write_text('{}\n')
+            self.assertNotIn('neverPrompted', read())
+            (root / 'q' / (sid + '.jsonl')).unlink()
+        with self.subTest('a file that is not followed'):
+            (root / 'p' / (sid + '.jsonl')).unlink()
+            (root / 'p' / (sid + '.jsonl')).symlink_to(root / 'gone')
+            self.assertNotIn('neverPrompted', read())
+            (root / 'p' / (sid + '.jsonl')).unlink()
+        self.assertTrue(read()['neverPrompted'])
+        listdir = os.listdir
+        with self.subTest('a folder that cannot be read'), patch.object(
+                chat.os, 'listdir', side_effect=lambda path: (_ for _ in ()).throw(PermissionError()) if str(path).endswith('/q') else listdir(path)):
+            self.assertNotIn('neverPrompted', read())
+        with self.subTest('no folder at all'):
+            (root / 'p').rmdir(), (root / 'q').rmdir(), root.rmdir()
+            self.assertNotIn('neverPrompted', read())
+
     def test_unlisted_claude_session_reads_its_own_saved_transcript_only(self):
         sid = str(uuid.uuid4())
         source = {'host': 'local', 'agent': 'claude', 'home': None, 'id': sid, 'sessionId': sid,

@@ -699,13 +699,38 @@ def _send(client, identity, args, thread, home, deadline):
         return receipt
 
 
-def _transcript(home, sid):
-    """The one transcript file of Claude session `sid` on this host, or None."""
+def _transcript(home, sid, absent=False):
+    """The one transcript file of Claude session `sid` on this host, or None. With `absent`: True
+    when every project folder was read and none holds anything of that name, else False."""
     if not isinstance(sid, str) or not collector.SESSION_ID.fullmatch(sid):
         return None
     root = launch._home(home) / ".claude/projects"
+    if absent:
+        return _nothing_saved(root, sid)
     paths = [p for p in root.glob("*/" + sid + ".jsonl") if p.is_file() and not p.is_symlink()]
     return paths[0] if len(paths) == 1 else None
+
+
+def _nothing_saved(root, sid):
+    """glob passes over a folder it cannot read; here one unread folder means not known (False)."""
+    try:
+        with os.scandir(root) as folders:
+            for folder in folders:
+                if folder.is_dir() and any(name.startswith(sid) for name in os.listdir(folder.path)):
+                    return False
+    except OSError:
+        return False
+    return True
+
+
+def _never_prompted(row, home, sid):
+    """Whether this listed session never had a turn, known from two sides: its status has not
+    changed since the process started, and nothing of its conversation is saved. A session
+    continued or cleared, or a row without those times, is not known to be new: False."""
+    started, changed = row.get("startedAt"), row.get("statusUpdatedAt")
+    if type(started) not in (int, float) or type(changed) not in (int, float) or not 0 < changed <= started + 1000:
+        return False
+    return _transcript(home, sid, absent=True) is True
 
 
 def _listed_row(action, args, home):
@@ -790,6 +815,8 @@ def _claude(identity, action, home, deadline, args):
             if row.get("kind") == "interactive" and args.get("allowMissingTranscript") is True:
                 # A new interactive process can accept its first prompt before it has a transcript.
                 # This option is for chat state. Delivery verification still requires a transcript.
+                if _never_prompted(row, home, sid):
+                    result.update(neverPrompted=True, startedAt=row["startedAt"] / 1000)
                 return {**result, "messages": [], "conversationUnavailable": True}
             raise ValueError("정확한 원본 Claude 대화 기록을 확인하지 못했습니다.")
         entries, result["messages"], result["olderOmitted"] = collector.claude_conversation(transcript)

@@ -361,6 +361,12 @@ def claude_background_shown(styled):
     return prompt is None or any(CLAUDE_BACKGROUND.search(line) for line in lines[prompt + 1:])
 
 
+def claude_draft_absent(styled):
+    """Whether a never used Claude window holds no words of its user: its whole input box is empty
+    (screen_at_rest reads the prompt line only; a draft may begin on the next) and none is stashed."""
+    return empty_claude_input(styled) and 'stash' not in SGR.sub('', str(styled or '')).lower()
+
+
 def _indent(line):
     return len(line) - len(line.lstrip())
 
