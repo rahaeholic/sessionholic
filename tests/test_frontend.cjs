@@ -12430,6 +12430,10 @@ test('사용자를 대신해 프로그램이 연 세션은 그 이름의 탭에 
   // 이름이 둘 이상이면 한 탭에 모으고 이름은 풀어 쓴다.
   setRecentSnapshot(c, [rows[0], rows[1], recentSession('other', { initiator: 'human', openedBy: '다른 프로그램' })]); c.render();
   assert.equal(tab.attributes['aria-label'], '대신 연 세션 2개');
+  // 목록에서 지운 세션만 남으면 탭을 두지 않는다.
+  setRecentSnapshot(c, [rows[0], { ...rows[1], removedAt: 1000 }]); c.render();
+  assert.equal(tab.hidden, true); assert.equal(c.state.sessionCategory, 'general');
+  setRecentSnapshot(c, rows); c.render(); c.setSessionCategory('opener');
   // 그런 세션이 사라지면 탭이 없어지고, 그 탭을 보던 목록은 일반 세션으로 돌아간다.
   setRecentSnapshot(c, [rows[0], rows[3]]); c.render();
   assert.equal(tab.hidden, true); assert.equal(c.state.sessionCategory, 'general');

@@ -7961,6 +7961,8 @@ input.switch:focus-visible {
 .session-categories > button { position: relative; display: flex; flex: 1 1 auto; align-items: center; justify-content: center; gap: 5px; min-height: 38px; padding: 4px 10px; border: 0; border-radius: 9px; background: transparent; color: var(--label-2); font-size: var(--fs-sub); line-height: 1.2; white-space: nowrap; text-align: center; }
 .session-categories > button::after { content: ""; position: absolute; inset: -3px 0; }
 .session-categories.is-stacked > button { min-width: 0; white-space: normal; word-break: keep-all; }
+.session-categories.is-tight { gap: 1px; }
+.session-categories.is-tight > button { gap: 3px; padding-inline: 3px; }
 /* The selected segment uses the segment token: --surface would vanish into the dark track. */
 .session-categories > button[aria-selected="true"] { background: var(--segment-on); color: var(--label); font-weight: 600; box-shadow: var(--shadow-segment); }
 .session-category-count { font-variant-numeric: tabular-nums; font-size: var(--fs-cap); }

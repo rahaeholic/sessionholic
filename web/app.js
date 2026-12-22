@@ -3366,8 +3366,9 @@ function openerLabel(snapshot = state.snapshot) {
     const names = new Set();
     for (const host of snapshot.hosts || [])
       for (const agent of ["codex", "claude"])
-        for (const row of host.data?.[agent] || []) if (row.openedBy) names.add(row.openedBy);
-    for (const row of snapshot.recoverySessions || []) if (row.openedBy) names.add(row.openedBy);
+        for (const row of host.data?.[agent] || []) if (row.openedBy && row.removedAt == null) names.add(row.openedBy);
+    // 목록에서 지운 세션만 남았으면 탭도 없다.
+    for (const row of snapshot.recoverySessions || []) if (row.openedBy && row.removedAt == null) names.add(row.openedBy);
     openerLabels.set(snapshot, names.size === 1 ? [...names][0] : names.size ? OPENER_MIXED : "");
   }
   return openerLabels.get(snapshot);
@@ -3417,7 +3418,7 @@ function setSessionCategory(category, { renderView = true, clearSelection = true
   if (category === "bot" && renderView) loadBotRequests();
   return changed;
 }
-// 분류 탭은 한 줄에 둔다. 넘치면 짧은 이름으로 바꾸고, 그래도 넘치면(큰 글자, 아주 좁은 목록)
+// 분류 탭은 한 줄에 둔다. 넘치면 짧은 이름으로 바꾸고, 다음엔 칸 여백을 줄이고, 그래도 넘치면(큰 글자, 아주 좁은 목록)
 // 긴 이름 그대로 두 줄로 쌓는다. 화면낭독 이름(aria-label)은 늘 긴 이름이다.
 const SESSION_CATEGORY_SHORT = { "session-category-general": "일반", "session-category-agent": "에이전트" };
 function fitSessionCategories() {
@@ -3426,13 +3427,17 @@ function fitSessionCategories() {
   const labels = [...tabs.querySelectorAll('[role="tab"]')].map((tab) => [tab, tab.querySelector("span")]).filter(([, label]) => label);
   const long = () => { for (const [, label] of labels) if (label.dataset.long) { label.textContent = label.dataset.long; delete label.dataset.long; } };
   const fits = () => tabs.scrollWidth <= tabs.clientWidth + 1;
-  long(); setClass(tabs, "is-stacked", false);
+  long(); setClass(tabs, "is-stacked", false); setClass(tabs, "is-tight", false);
   if (fits()) return;
   for (const [tab, label] of labels) {
     const short = tab.dataset.short || SESSION_CATEGORY_SHORT[tab.id];
     if (short && short !== label.textContent) { label.dataset.long = label.textContent; label.textContent = short; }
   }
   if (fits()) return;
+  // 탭이 다섯이면 좁은 목록에서 짧은 이름으로도 넘친다: 칸 안쪽 여백을 줄여 한 줄을 지킨다.
+  setClass(tabs, "is-tight", true);
+  if (fits()) return;
+  setClass(tabs, "is-tight", false);
   long(); setClass(tabs, "is-stacked", true);
 }
 function watchSessionCategories() {
@@ -3452,7 +3457,7 @@ function renderSessionCategories(sessions, now) {
     if (category !== "bot" && matches(session, now, { category: false, initiator: category === state.sessionCategory })) counts[category] += 1;
   }
   // A bot picked: its sessions are listed in either session tab whatever their own tab.
-  if (botFilter()) counts.general = counts.agent = sessions.filter((session) => matches(session, now, { category: false })).length;
+  if (botFilter()) counts.general = counts.agent = counts[OPENER_CATEGORY] = sessions.filter((session) => matches(session, now, { category: false })).length;
   const openerTab = $(`session-category-${OPENER_CATEGORY}`);
   if (openerTab) {
     openerTab.hidden = !opener;
@@ -3904,7 +3909,8 @@ function updateCard(node, s, now, folderHint = "") {
   write(p.time, time);
   write(p.host, host); p.host.title = `기기: ${host}`;
   // 직접 시작은 기본이라 적지 않는다: 다른 주체가 시작했거나 시작한 사람 이름이 있을 때만 보인다.
-  const shownInitiator = initiator === INITIATOR_LABELS.human ? "" : initiator;
+  // 연 프로그램의 이름은 그 탭이 이미 말한다: 카드에서는 되풀이하지 않는다.
+  const shownInitiator = initiator === INITIATOR_LABELS.human || s.openedBy ? "" : initiator;
   write(p.initiator, shownInitiator); p.initiator.hidden = !shownInitiator;
   p.execution.hidden = !oneShot;
   write(p.goals, linkedGoals);
