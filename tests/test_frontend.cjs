@@ -1583,6 +1583,39 @@ test('즐겨찾기 카테고리는 보드와 함께 쓴다: 이 브라우저에�
   assert.equal(names(), JSON.stringify([['mine', '다른 기기'], ['second', '새 이름']]));
 });
 
+test('즐겨찾기 카테고리: 처음 올리기가 실패한 동안 다른 이름을 저장해도 이 브라우저에만 있던 이름을 지우지 않고, 다음 스냅샷에서 다시 올린다', async () => {
+  const store = new Map(), posts = [];
+  let failures = 1, revision = 0, served = {};
+  const c = client(async (url, options) => {
+    if (url !== '/api/favorite-categories') return { ok: true, status: 200, json: async () => ({}) };
+    const changes = JSON.parse(options.body).changes;
+    posts.push(changes);
+    if (failures-- > 0) return { ok: false, status: 503, json: async () => ({ error: '저장하지 못했습니다.' }) };
+    served = { ...served, ...changes };
+    return { ok: true, status: 200, json: async () => ({ ok: true, revision: ++revision, categories: served }) };
+  }, noChatTimers);
+  c.context.localStorage = { getItem: (key) => store.get(key) ?? null, setItem: (key, value) => store.set(key, value) };
+  const settle = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); await new Promise((resolve) => setImmediate(resolve)); };
+  c.state.authenticated = true;
+  c.prefs.set('favoriteCategories.v1', { mine: '내 것' });
+  c.state.snapshot = { serverTime: 1, hosts: [], favoriteCategories: { ok: true, revision: 0, categories: {} } };
+  c.favoriteCategories();
+  await settle();
+  assert.equal(c.prefs.get('favoriteCategoriesShared.v1', false), false, '올리기 실패');
+  c.saveFavoriteCategories([['second', '새 이름']]);
+  await settle();
+  assert.equal(c.favoriteCategories().get('mine'), '내 것', '아직 올리지 못한 이름이 남아 있다');
+  assert.equal(c.favoriteCategories().get('second'), '새 이름');
+  // 재시도 간격이 지난 뒤의 새 스냅샷에서 다시 올리고, 그 뒤에야 보드 값을 받아들인다.
+  c.state.favoriteRetryAt = 0;
+  c.state.snapshot = { ...c.state.snapshot, favoriteCategories: { ok: true, revision: 1, categories: { second: '새 이름' } } };
+  c.favoriteCategories();
+  await settle();
+  assert.equal(JSON.stringify(posts), JSON.stringify([{ mine: '내 것' }, { second: '새 이름' }, { mine: '내 것' }]));
+  assert.equal(c.prefs.get('favoriteCategoriesShared.v1', false), true);
+  assert.equal(JSON.stringify([...c.favoriteCategories()].sort()), JSON.stringify([['mine', '내 것'], ['second', '새 이름']]));
+});
+
 test('목록 배지는 내 입력 대기와 답변 완료를 구분하고, 열림은 읽은 대화의 마지막이 답일 때만 답변 완료가 된다', () => {
   const c = client(undefined, noChatTimers);
   const { s, entry } = selectChat(c);

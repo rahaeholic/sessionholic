@@ -124,8 +124,9 @@ async function sendFavoriteCategories(changes, upload = false) {
     if (epoch !== state.authEpoch) return;
     if (!favoriteCategoryResult(result)) throw new Error("즐겨찾기 카테고리 저장 결과를 확인하지 못했습니다.");
     if (upload) prefs.set("favoriteCategoriesShared.v1", true);
-    // An answer to an earlier change does not have a later one still on its way.
-    if (state.favoriteSending === 1) acceptFavoriteCategories(result);
+    // An answer to an earlier change does not have a later one still on its way, and one that
+    // came before this browser's own names went up does not have those: neither replaces them.
+    if (state.favoriteSending === 1 && prefs.get("favoriteCategoriesShared.v1", false)) acceptFavoriteCategories(result);
     else state.favoriteRevision = Math.max(state.favoriteRevision || 0, result.revision);
   } catch (error) {
     if (epoch !== state.authEpoch) return;
@@ -1492,6 +1493,7 @@ const CSRF_RETRY = new Set(["/api/chat/state", "/api/chat/prompt", "/api/chat/co
   "/api/hardware/agent-policy",
   "/api/push/subscribe", "/api/push/unsubscribe", "/api/session/seen", "/api/session/tidy", "/api/session/remove",
   "/api/session/opened", "/api/chat/warm", "/api/diagnostics/dictation", "/api/dictation/chunk",
+  "/api/favorite-categories", // 준 키만 바꾸므로 같은 요청을 다시 보내도 결과가 같다.
   // 홀릭이·뷰링이 앱 진입점: 접수·블록 조작은 request_id로, 중지·읽음은 그 자체로 멱등이다.
   "/api/holicii", "/api/holicii/stop", "/api/holicii/read", "/api/holicii/action",
   "/api/beuring", "/api/beuring/stop", "/api/beuring/read", "/api/beuring/action",
