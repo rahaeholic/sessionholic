@@ -2443,7 +2443,7 @@ class Workflow:
                     argv, hold = self.transfers.terminal(host, ["-I", self.transfers.runtime_paths[host["name"]], "new-session"]
                                                          + (["--preset", preset] if preset else []))
                     spec = {"argv": argv, "holdName": hold, "cwd": str(Path.home()), "env": collector.tool_env()}
-                metadata = {"title": label + (" · " + LAUNCH_PRESETS[preset]["label"] if preset else ""),
+                metadata = {"title": label + (" · " + LAUNCH_PRESETS[preset]["label"] if preset and LAUNCH_PRESETS[preset]["label"] else ""),
                             "host": host["name"], "mode": "new-session", "createdAt": int(time.time()),
                             **({"preset": preset} if preset else {})}
                 if host.get("platform") == "windows":
