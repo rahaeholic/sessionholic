@@ -3490,7 +3490,8 @@ def history_rpc(server, source, args):
 
 # A snapshot field each display store adds; a body is kept only when every one read.
 STORE_FIELDS = ("sessionLabels", "sessionSeen", "sessionTidied", "sessionRemoved", "sessionOpened", "retainedCatalog", "retainedUserCatalog",
-                "sessionPinned", "quickReplyPreferences", "savedPrompts", "favoriteCategories")
+                "favoriteCategories",
+                "sessionPinned", "quickReplyPreferences", "savedPrompts")
 
 
 CLAUDE_TRANSCRIPT_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -4754,13 +4755,13 @@ class Handler(BaseHTTPRequestHandler):
         except GoalError as exc:
             preferences = {"ok": False, **exc.payload}
         try:
-            prompts = self.server.prompts.summary()
-        except GoalError as exc:
-            prompts = {"ok": False, **exc.payload}
-        try:
             categories = self.server.favorite_categories.snapshot()
         except GoalError as exc:
             categories = {"ok": False, **exc.payload}
+        try:
+            prompts = self.server.prompts.summary()
+        except GoalError as exc:
+            prompts = {"ok": False, **exc.payload}
         display_version = self.retained_display_version()
         try:
             recoveries, next_cursor = self.recovery_sessions()
