@@ -5601,6 +5601,9 @@ body.dock-solo .settings-lock { display: flex; }
 .usage-note {
   margin: 0;
 }
+/* Time left and its date: on a narrow line the date in brackets moves down whole. */
+.usage-until > span { display: inline-block; }
+.usage-account-facts dd > .usage-note { display: inline-block; font-weight: 400; }
 /* Label and value take what their text needs (a device's "5.2 GB / 8 GB", a larger text
    size's "100%"); the bar takes the rest. */
 .usage-window {

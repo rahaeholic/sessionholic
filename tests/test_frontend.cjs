@@ -135,7 +135,7 @@ function client(
   vm.runInContext(messageSource, context);
   vm.runInContext(source, context);
   const api = vm.runInContext(
-    "({state,usageCreditFacts,usageCreditNotes,openCreditLogin,api,sourceOf,accountOf,sendInput,pasteDraft,prepareDraftPaste,startDraftComposition,endDraftComposition,inputDraft,stopTerminalReader,startTerminalReader,closePlan,navigateView,backToList,backFromTerminal,closeTerminal,cancelTerminalClose,confirmTerminalClose,renderPlan,launchPlan,openTerminal,saveDraft,draftKey,refreshTerminals,renderTerminals,renderTerminalReturn,renderFilters,terminalCloseCopy,warnDraftUnload,preparePlan,renderGroups,fitSessionCategories,discardOutbox,chatDraftPayload,favoriteKey,favoriteCategories,saveFavoriteCategories,favoriteGroups,openFavoriteEditor,assignFavoriteCategory,submitFavoriteEditor,cardBadge,prefs,pinSession,seenSource,renderMessages,loadDetail,chatKey,chatEntry,currentChat,chatSupported,chatRecovery,recoverChatSession,openChatTerminal,chatAttachmentsSupported,buildChatComposer,sendChat,recoverChatSend,loadChatState,applyChatReceipt,uploadChatFiles,pasteChat,scheduleChatPoll,stopChatPolling,openNativeChat,allSessions,chatReceiptCopy,returnToBoard,readChatClipboard,accountDisplay,sessionAccountLabel,closeChatToolsOutside,closeChatToolsEscape,drawDetail,refreshDetail,loadCapabilities,matches,recoverConnection,networkOffline,poll,select,focusDetailBack,restoreSelectedCardFocus,showLogin,lock,beginAuthEpoch,resizeChatInput,updateViewport,draftKeydown,configureTerminalKeyboard,queueTerminalScroll,flushTerminalScroll,terminalScrollEnd,resetTerminalScroll,renderAttention,chatPollDelay,pullRefresh,readingScroll,renderJump,pullDistance,listScroll,setReading,renderPrompt,promptAction,renderUsage,loadUsage,applyTheme,setTheme,updateThemeColor,haptic,navTransition,setDetailShown,chatVisible,sheetRelease,BottomSheet,sheet,openSettings,closeSettings,setTyping,pinchFontSize,setTerminalFontSize,loadXterm,assetUrl,syncEvents,closeEvents,eventsHealthy,renderFreshness,schedule,touchDevice,togglePhaseFilter,renderCounts,createLongPress,swipeIntent,swipeRelease,groupMessageRows,setTextSize,applyTextSize,renderConnectivity,terminalForSession,swipeActionFor,openMessageMenu,openCardMenu,messageActions,outboxShape,outboxMatches,outboxOrigin,settleOutbox,markOutbox,retryOutbox,renderAttachmentTiles,attachmentThumb,sendUpload,openActionSheet,closeActionSheet,setListCollapsed,closeSwipe,settleSwipe,prepareSwipe,runSwipeAction,GESTURE,setChromeVisible,toggleChrome,revealChrome,isChromeTap,snapshotAnnounced,updateChatComposer,capabilitiesRevision,toolKindOf,userMessageParts,formatElapsed,tickWorking,renderTerminalMarks,renderDetailTerminal,terminalsAnnounced,goToSessionTerminal,rememberTerminal,terminalMenu,updateTerminalMenu,chooseTerminalMenu,clearTerminalMenu,renderNewSession,openNewSession,startNewSession,newSessionPreset,renderAutoSession,startAutoSession,startAppServer,rememberConversationView,restoreConversationView,conversationIdentity,initiatorOf,initiatorLabel,documentKeydown,sessionCategoryOf,setSessionCategory,renderSessionCategories,prepareSessionListFor,sessionCategoryKeydown,render,resetFilters,terminalTitle,renameTerminals,requestedSessionFrom,requestSessionOpen,openRequestedSession,answerOnOpen,hardReload,terminalKeyBytes,terminalKeyFromEvent,pressTerminalKey,toggleTerminalMod,clearTerminalMods,renderTerminalMods,draftBeforeInput,terminalDocumentKey,xtermKeyEvent,renderHardware,loadHardware,startDictation,stopDictation,dictationText,toggleDraftDictation,renderDictation,DICTATION_LISTENING,DICTATION_ERRORS,DICTATION_PREPARING,DICTATION_STALLED,DICTATION_ENDED_AT_ONCE,DICTATION_INTERRUPTED,DICTATION_NOT_STARTED,DICTATION_SILENCE_END,DICTATION_CHANGED,DICTATION_ENDING,DICTATION_STUCK,DICTATION_PARKED,dropParkedDictation,bindDraftInput,insertChatText,reloadForUpdate,checkWebVersion,unsavedWork,detailMetaChildren,updateBannerPressed,manualRefresh,listNavigationKeydown,sessionUnread,markSeen,quickReplies,saveQuickReplies,openQuickReplies,terminalEndedCopy,terminalContextCopy,sessionForTerminal,showTerminalEnded,reopenEndedTerminal,csrfRetryable,tidySession,sessionRemoved,removeSession,showSessionAgain,markOpened,groupOf,chatPlaceholder,applyDock,dockWidth,boardCovered,boardKeysBlocked,noteDockSide,toggleDock,redock,finishTerminalClose,renderKeyboardRoom})",
+    "({state,usageUntilText,usageUntil,tickUsageUntil,usageCreditFacts,usageCreditNotes,openCreditLogin,api,sourceOf,accountOf,sendInput,pasteDraft,prepareDraftPaste,startDraftComposition,endDraftComposition,inputDraft,stopTerminalReader,startTerminalReader,closePlan,navigateView,backToList,backFromTerminal,closeTerminal,cancelTerminalClose,confirmTerminalClose,renderPlan,launchPlan,openTerminal,saveDraft,draftKey,refreshTerminals,renderTerminals,renderTerminalReturn,renderFilters,terminalCloseCopy,warnDraftUnload,preparePlan,renderGroups,fitSessionCategories,discardOutbox,chatDraftPayload,favoriteKey,favoriteCategories,saveFavoriteCategories,favoriteGroups,openFavoriteEditor,assignFavoriteCategory,submitFavoriteEditor,cardBadge,prefs,pinSession,seenSource,renderMessages,loadDetail,chatKey,chatEntry,currentChat,chatSupported,chatRecovery,recoverChatSession,openChatTerminal,chatAttachmentsSupported,buildChatComposer,sendChat,recoverChatSend,loadChatState,applyChatReceipt,uploadChatFiles,pasteChat,scheduleChatPoll,stopChatPolling,openNativeChat,allSessions,chatReceiptCopy,returnToBoard,readChatClipboard,accountDisplay,sessionAccountLabel,closeChatToolsOutside,closeChatToolsEscape,drawDetail,refreshDetail,loadCapabilities,matches,recoverConnection,networkOffline,poll,select,focusDetailBack,restoreSelectedCardFocus,showLogin,lock,beginAuthEpoch,resizeChatInput,updateViewport,draftKeydown,configureTerminalKeyboard,queueTerminalScroll,flushTerminalScroll,terminalScrollEnd,resetTerminalScroll,renderAttention,chatPollDelay,pullRefresh,readingScroll,renderJump,pullDistance,listScroll,setReading,renderPrompt,promptAction,renderUsage,loadUsage,applyTheme,setTheme,updateThemeColor,haptic,navTransition,setDetailShown,chatVisible,sheetRelease,BottomSheet,sheet,openSettings,closeSettings,setTyping,pinchFontSize,setTerminalFontSize,loadXterm,assetUrl,syncEvents,closeEvents,eventsHealthy,renderFreshness,schedule,touchDevice,togglePhaseFilter,renderCounts,createLongPress,swipeIntent,swipeRelease,groupMessageRows,setTextSize,applyTextSize,renderConnectivity,terminalForSession,swipeActionFor,openMessageMenu,openCardMenu,messageActions,outboxShape,outboxMatches,outboxOrigin,settleOutbox,markOutbox,retryOutbox,renderAttachmentTiles,attachmentThumb,sendUpload,openActionSheet,closeActionSheet,setListCollapsed,closeSwipe,settleSwipe,prepareSwipe,runSwipeAction,GESTURE,setChromeVisible,toggleChrome,revealChrome,isChromeTap,snapshotAnnounced,updateChatComposer,capabilitiesRevision,toolKindOf,userMessageParts,formatElapsed,tickWorking,renderTerminalMarks,renderDetailTerminal,terminalsAnnounced,goToSessionTerminal,rememberTerminal,terminalMenu,updateTerminalMenu,chooseTerminalMenu,clearTerminalMenu,renderNewSession,openNewSession,startNewSession,newSessionPreset,renderAutoSession,startAutoSession,startAppServer,rememberConversationView,restoreConversationView,conversationIdentity,initiatorOf,initiatorLabel,documentKeydown,sessionCategoryOf,setSessionCategory,renderSessionCategories,prepareSessionListFor,sessionCategoryKeydown,render,resetFilters,terminalTitle,renameTerminals,requestedSessionFrom,requestSessionOpen,openRequestedSession,answerOnOpen,hardReload,terminalKeyBytes,terminalKeyFromEvent,pressTerminalKey,toggleTerminalMod,clearTerminalMods,renderTerminalMods,draftBeforeInput,terminalDocumentKey,xtermKeyEvent,renderHardware,loadHardware,startDictation,stopDictation,dictationText,toggleDraftDictation,renderDictation,DICTATION_LISTENING,DICTATION_ERRORS,DICTATION_PREPARING,DICTATION_STALLED,DICTATION_ENDED_AT_ONCE,DICTATION_INTERRUPTED,DICTATION_NOT_STARTED,DICTATION_SILENCE_END,DICTATION_CHANGED,DICTATION_ENDING,DICTATION_STUCK,DICTATION_PARKED,dropParkedDictation,bindDraftInput,insertChatText,reloadForUpdate,checkWebVersion,unsavedWork,detailMetaChildren,updateBannerPressed,manualRefresh,listNavigationKeydown,sessionUnread,markSeen,quickReplies,saveQuickReplies,openQuickReplies,terminalEndedCopy,terminalContextCopy,sessionForTerminal,showTerminalEnded,reopenEndedTerminal,csrfRetryable,tidySession,sessionRemoved,removeSession,showSessionAgain,markOpened,groupOf,chatPlaceholder,applyDock,dockWidth,boardCovered,boardKeysBlocked,noteDockSide,toggleDock,redock,finishTerminalClose,renderKeyboardRoom})",
     context,
   );
   api.state.csrf = "csrf-test";
@@ -157,6 +157,7 @@ function findId(root, id) {
 }
 
 function textOf(node) {
+  if (typeof node === "string") return node;
   return [node.textContent || "", ...(node.children || []).map(textOf)].join(" ");
 }
 
@@ -6942,7 +6943,7 @@ test('the usage strip shows remaining limits per provider and hides on boards wi
   const summary = textOf(c.get('usage-summary'));
   assert.match(summary, /CX\s*45%/); assert.match(summary, /CC\s*10%/);
   const body = textOf(c.get('usage-body'));
-  assert.match(body, /크레딧 1,250/); assert.match(body, /68%/); assert.match(body, /10\/14 22:00 초기화/);
+  assert.match(body, /크레딧 1,250/); assert.match(body, /68%/); assert.match(body, /초기화 시각이 지나 다시 읽을게요/);
   assert.match(body, /—/);
   c.renderUsage({ available: false });
   assert.equal(box.hidden, true);
@@ -6968,10 +6969,10 @@ test('usage by account shows a card each, what was not read, at most two alerts 
       { ...empty, id: 'e', kind: 'api', name: 'API', status: 'unsupported', note: '못 읽어요', weekly: null }],
     alerts: [{ id: 'a', kind: 'runout' }, { id: 'b', kind: 'gain' }], routes: [{ at: now / 1000, target: '둘', model: '소넷', reason: '여유가 더 많아요.' }] };
   c.renderUsage(data);
-  const body = textOf(c.get('usage-body'));
-  assert.match(body, /하나: 이 속도면 내일 (오전|오후)에 바닥나요\./);
-  assert.match(body, /둘: 28% 남았고 .*에 초기화돼요\./);
-  assert.match(body, /내일 소진 예상/); assert.match(body, /페이블 몫\s*11% 남음/); assert.match(body, /듀엣 16%/); assert.match(body, /3일 23시간 남음/);
+  const body = textOf(c.get('usage-body')).replace(/ +/g, ' ');
+  assert.match(body, /하나: 이 속도면 (1일|23시간) 뒤\((\d+년 )?\d+월 \d+일 (오전|오후)\)에 바닥나요\./);
+  assert.match(body, /둘: 28% 남음 · 초기화까지 22시간 남음 \(.*시.*\)/);
+  assert.match(body, /내일 소진 예상/); assert.match(body, /페이블 몫\s*11% 남음/); assert.match(body, /듀엣 16%/); assert.match(body, /초기화까지 3일 남음 \((\d+년 )?\d+월 \d+일 (오전|오후) \d+시/);
   assert.match(body, /쓴 곳은 못 읽음 72%/); assert.match(body, /못 읽음 · 로그인 필요/);
   assert.match(body, /크레딧 잔액\s*3,614/); assert.match(body, /없는 요금제/);
   assert.match(body, /먼 곳.*로그인 필요/); assert.match(body, /못 읽어요/); assert.match(body, /둘 · 소넷.*여유가 더 많아요/);
@@ -6979,16 +6980,57 @@ test('usage by account shows a card each, what was not read, at most two alerts 
   assert.match(textOf(c.get('usage-summary')), /CC\s*33%/, 'the chip stays as it was');
 });
 
+test('a reset or expiry reads as the time left and its date in Korea, never a weekday, 오늘 or 내일', () => {
+  const c = client(undefined, noChatTimers);
+  const read = (now, until, word = '초기화', lead = false) => c.usageUntilText(Date.parse(until), word, lead, Date.parse(now)).filter(Boolean).join(' ');
+  for (const [now, until, text] of [
+    ['2026-12-24T09:00:00+09:00', '2026-12-27T09:00:00+09:00', '3일 남음 (12월 27일 오전 9시)'],
+    ['2026-12-24T09:00:01+09:00', '2026-12-27T09:00:00+09:00', '2일 남음 (12월 27일 오전 9시)'],
+    ['2026-12-23T14:40:00+09:00', '2026-12-24T14:40:00+09:00', '1일 남음 (12월 24일 오후 2시 40분)'],
+    ['2026-12-23T14:40:01+09:00', '2026-12-24T14:40:00+09:00', '23시간 남음 (12월 24일 오후 2시 40분)'],
+    ['2026-12-24T13:40:00+09:00', '2026-12-24T14:40:00+09:00', '1시간 남음 (12월 24일 오후 2시 40분)'],
+    ['2026-12-24T13:40:01+09:00', '2026-12-24T14:40:00+09:00', '59분 남음 (12월 24일 오후 2시 40분)'],
+    ['2026-12-24T14:39:00+09:00', '2026-12-24T14:40:00+09:00', '1분 남음 (12월 24일 오후 2시 40분)'],
+    ['2026-12-24T14:39:01+09:00', '2026-12-24T14:40:00+09:00', '곧 초기화'],
+    ['2026-12-24T14:40:00+09:00', '2026-12-24T14:40:00+09:00', '초기화 시각이 지나 다시 읽을게요'],
+    ['2026-12-24T23:30:00+09:00', '2026-12-25T00:00:00+09:00', '30분 남음 (12월 25일 오전 0시)'],
+    ['2026-12-24T23:30:00+09:00', '2026-12-25T12:00:00+09:00', '12시간 남음 (12월 25일 오후 12시)'],
+    ['2026-12-31T23:00:00+09:00', '2027-01-01T00:30:00+09:00', '1시간 남음 (2027년 1월 1일 오전 0시 30분)'],
+    ['2026-12-31T15:30:00Z', '2027-01-02T00:00:00Z', '1일 남음 (1월 2일 오전 9시)'], // Already 2027 in Korea.
+  ]) assert.equal(read(now, until), text);
+  const now = '2026-12-24T07:00:00+09:00';
+  assert.equal(read(now, '2027-03-09T16:59:00+09:00', '만료', true), '만료까지 75일 남음 (2027년 3월 9일 오후 4시 59분)');
+  assert.equal(read(now, '2026-12-24T07:00:30+09:00', '만료', true), '곧 만료');
+  // The last minute of a day stands for the day alone: its hour is not known.
+  assert.equal(read(now, '2026-12-31T23:59:59+09:00', '만료', true), '만료까지 7일 남음 (12월 31일)');
+  assert.equal(read(now, '2026-12-24T23:59:59+09:00', '만료', true), '12월 24일 만료');
+  assert.equal(read(now, '2026-12-24T23:59:00+09:00'), '16시간 남음 (12월 24일 오후 11시 59분)', 'a reset has a real time');
+});
+
+test('the time left runs down on an open screen, and a passed one is drawn again once', () => {
+  const c = client(undefined, noChatTimers), now = Date.parse('2026-12-24T07:00:00+09:00');
+  const text = () => textOf(nodes[0]).replace(/ +/g, ' ');
+  const nodes = [c.usageUntil(now + 2 * 60000, '초기화', now)];
+  c.context.document.querySelectorAll = () => nodes;
+  let drawn = 0;
+  c.state.usage = { available: false }; c.context.window.SessionholicHome = { drawUsage: () => drawn++ };
+  assert.match(text(), /초기화까지 2분 남음/);
+  c.tickUsageUntil(now + 60000); assert.match(text(), /초기화까지 1분 남음/);
+  c.tickUsageUntil(now + 90000); assert.match(text(), /곧 초기화/); assert.equal(drawn, 0);
+  c.tickUsageUntil(now + 120000); assert.equal(drawn, 1);
+  c.tickUsageUntil(now + 180000); assert.equal(drawn, 1);
+});
+
 test('things with an end date: urgent ones first, all on their own card, gone when over', () => {
   const c = client(undefined, noChatTimers), now = Date.now();
   const card = (id, name) => ({ id, kind: 'codex', name, plan: null, use: null, note: null, at: now / 1000, status: 'ready', weekly: { remaining: 3, resetsAt: new Date(now + 9e8).toISOString() }, fiveHour: null, credits: '3,492', pace: null, state: 'ok' });
-  const item = (account, name, extra) => ({ account, kind: 'reset', name, left: '1개', until: new Date(now + 1e8).toISOString(), untilText: '12/25(금) 16:59', note: null, alert: null, soon: true, text: `${name} 문장: ${name} 할 일.`, ...extra });
+  const item = (account, name, extra) => ({ account, accountName: account === 'a' ? '하나' : '둘', kind: 'reset', name, left: '1개', until: new Date(now + 1e8).toISOString(), untilText: '12/25(금) 16:59', note: null, alert: null, soon: true, text: `${name} 문장: ${name} 할 일.`, ...extra });
   c.renderUsage({ available: true, fetchedAt: now / 1000, providers: [{ id: 'claude', short: 'CC', label: 'Claude', remaining: 33, status: 'ready', rows: [] }], accounts: [card('a', '하나'), card('b', '둘')], alerts: [], routes: [],
     deadlines: [item('a', '급한쿠폰', { alert: 'now' }), item('b', '크레딧몫', { kind: 'credits', left: '3,492', note: '확인 전' }), item('b', '먼것', { soon: false }), item('a', '지난것', { until: new Date(now - 1000).toISOString() })] });
-  const body = textOf(c.get('usage-body'));
-  assert.match(body, /^\s*급한쿠폰 문장.*크레딧몫 문장/);
-  assert.match(body, /급한쿠폰\s*1개 · 12\/25\(금\) 16:59까지/); assert.match(body, /크레딧몫\s*3,492 남음 · .*까지 \(확인 전\)/);
-  assert.match(body, /먼것\s*1개/); assert.doesNotMatch(body, /먼것 문장|지난것|undefined|null/);
+  const body = textOf(c.get('usage-body')).replace(/ +/g, ' ');
+  assert.match(body, /^\s*하나: 지금 급한쿠폰 쓰기 · 주간 3% 남음 · 만료까지 1일 남음 \(.*둘: 크레딧몫 3,492 · 만료까지 1일 남음 \(/);
+  assert.match(body, /급한쿠폰\s*1개 · 만료까지 1일 남음 \(/); assert.match(body, /크레딧몫\s*3,492 남음 · 만료까지 .* · 확인 전/);
+  assert.match(body, /먼것\s*1개/); assert.doesNotMatch(body, /둘: 먼것|지난것|문장|untilText|undefined|null/);
 });
 
 test('a credit read from the web page: what is left, when it is back, how old it is, and the way to sign in', async () => {
@@ -6997,10 +7039,10 @@ test('a credit read from the web page: what is left, when it is back, how old it
   const now = Date.parse('2026-12-23T13:00:00+09:00'), at = (text) => new Date(text).toISOString();
   const week = { used: 150.26, limit: 500, resetsAt: at('2026-12-27T09:00:00+09:00') }, day = { used: 75, limit: 75, resetsAt: at('2026-12-23T14:40:00+09:00') };
   const credit = { status: 'ready', at: now / 1000 - 600, week, day, opening: false, old: false, otherAccount: false };
-  const facts = (value, when = now) => c.usageCreditFacts(value, when).map((row) => row.slice(0, 2).join(': ')).join(' / ');
+  const facts = (value, when = now) => c.usageCreditFacts(value, when).map((row) => `${row[0]}: ${[row[1]].flat().map((part) => typeof part === 'string' ? part : textOf(part)).join('')}`).join(' / ').replace(/ +/g, ' ');
   const notes = (value, when = now) => c.usageCreditNotes(value, when).map(textOf).join(' / ');
-  assert.equal(facts(credit), '듀엣 무료 크레딧: US$349.74 남음 · 한도 US$500 / 크레딧 초기화: 12/27 일 09:00 / 크레딧 24시간 한도: 다 썼어요 · 14:40부터 다시 써요');
-  assert.match(facts({ ...credit, day: { ...day, used: 45.5 } }), /24시간 한도: US\$29\.50 남음 · 14:40 초기화/);
+  assert.equal(facts(credit), '듀엣 무료 크레딧: US$349.74 남음 · 한도 US$500 / 크레딧 초기화: 3일 남음 (12월 27일 오전 9시) / 크레딧 24시간 한도: 다 썼어요 · 초기화까지 1시간 남음 (12월 23일 오후 2시 40분)');
+  assert.match(facts({ ...credit, day: { ...day, used: 45.5 } }), /24시간 한도: US\$29\.50 남음 · 초기화까지 1시간 남음 \(12월 23일 오후 2시 40분\)/);
   assert.match(facts({ ...credit, day: null }), /24시간 한도: 못 읽음/);
   assert.match(facts(credit, now + 2 * 3600000), /24시간 한도: 초기화 시각이 지나 다시 읽을게요/, 'a passed reset is not shown as used up');
   assert.match(facts({ ...credit, week: { ...week, resetsAt: null } }), /크레딧 초기화: 못 읽음/);

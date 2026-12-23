@@ -240,19 +240,19 @@
     const chip = usageAccountState(account, now)[0], reset = Date.parse(account.weekly?.resetsAt || "");
     const parts = [];
     if (["runout", "empty", "save", "gain"].includes(account.state) || account.status === "stale") parts.push(chip);
-    for (const item of usageDeadlines(state.usage)) if (item.alert && item.account === account.id) parts.push(item.text.slice(item.text.indexOf(": ") + 2).split(". ")[0].replace(/\.$/, ""));
+    for (const item of usageDeadlines(state.usage)) if (item.alert && item.account === account.id) parts.push([`${usageDeadlineAction(item)}, `, usageUntil(Date.parse(item.until), "만료", now)]);
     for (const row of account.scoped || []) if (Number.isFinite(row.remaining)) parts.push(`${row.label} 몫 ${row.remaining}% 남음`);
     if (account.parts?.duet > 0) parts.push(`듀엣이 ${account.parts.duet}% 씀`);
     const credit = usageCreditLimit(account.freeCredit?.week, now), day = usageCreditLimit(account.freeCredit?.day, now);
     if (credit && !credit.passed && !account.freeCredit.otherAccount) {
-      const out = credit.left && day && !day.passed && !day.left ? (day.time ? `(${day.time}까지 못 씀)` : "(24시간 한도 다 씀)") : "";
-      parts.push(`듀엣 크레딧 ${usageMoney(credit.left)} 남음${out}${account.freeCredit.old ? " · 오래된 값" : ""}`);
+      parts.push(`듀엣 크레딧 ${usageMoney(credit.left)} 남음${account.freeCredit.old ? " · 오래된 값" : ""}`);
+      if (credit.left && day && !day.passed && !day.left) parts.push(["크레딧 24시간 한도 다 씀", ...(day.at ? [", ", usageUntil(day.at, "초기화", now)] : [])]);
     } else if (["login_required", "check_needed"].includes(account.freeCredit?.status)) parts.push(`듀엣 크레딧 ${USAGE_CREDIT_STATUS[account.freeCredit.status]}`);
     if (Number.isFinite(account.fiveHour?.remaining) && account.fiveHour.remaining < 30) parts.push(`5시간 한도 ${account.fiveHour.remaining}% 남음`);
     if (account.kind === "codex" && account.credits && Number(String(account.credits).replace(/,/g, "")) !== 0) parts.push(`크레딧 ${account.credits}`);
     if (reset > now && (reset - now < 86400000 || account.scoped?.length))
-      parts.push(`${reset - now < 6 * 86400000 && !["오늘", "내일"].includes(kstDayName(reset, now)) ? `${kstDate(reset).week}요일` : kstDayName(reset, now)} ${kstDate(reset).time} 초기화`);
-    return parts.join(" · ");
+      parts.push(usageUntil(reset, "주간 초기화", now));
+    return parts.flatMap((part, index) => index ? [" · ", part].flat() : part);
   }
   function usageRow(name, left, tone, note) {
     const row = button("", "home-row home-usage-row", openUsage);
@@ -261,7 +261,7 @@
     if (fill.style) fill.style.width = `${left}%`;
     track.append(fill);
     row.append(el("span", "home-usage-name", name), track, el("strong", null, `${left}%`));
-    if (note) row.append(el("span", "home-line", note));
+    if (note.length) { const line = el("span", "home-line"); line.append(...note); row.append(line); }
     return row;
   }
   function drawUsage() {
@@ -270,7 +270,7 @@
     const accounts = Array.isArray(data?.accounts) ? data.accounts : [];
     const providers = data?.available && Array.isArray(data.providers) ? data.providers : [];
     box.hidden = !accounts.length && !providers.length;
-    const revision = JSON.stringify([accounts, accounts.length ? 0 : providers, Math.floor(now / 600000)]);
+    const revision = JSON.stringify([accounts, accounts.length ? 0 : providers, Math.floor(now / 600000), data?.deadlines, state.usagePassed]);
     if (box.revision === revision) return box;
     box.revision = revision;
     const head = el("h2", "home-head"), list = el("div", "home-box");
@@ -293,7 +293,7 @@
     } else for (const item of providers) {
       const left = Number.isFinite(item.remaining) ? Math.max(0, Math.min(100, item.remaining)) : null;
       if (left === null) { const row = button("", "home-row home-usage-none", openUsage); row.append(el("span", "home-line", `${item.label || item.short}: 못 읽음`)); list.append(row); }
-      else list.append(usageRow(item.label || item.short, left, left < 15 ? "bad" : left < 40 ? "mid" : "ok", ""));
+      else list.append(usageRow(item.label || item.short, left, left < 15 ? "bad" : left < 40 ? "mid" : "ok", []));
     }
     box.replaceChildren(head, list);
     return box;

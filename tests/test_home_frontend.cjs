@@ -9,9 +9,9 @@ const NOW = 1800000000;
 class Node {
   constructor(tag = 'div') { Object.assign(this, { tag, children: [], parent: null, dataset: {}, listeners: {}, attrs: {}, style: {}, className: '', hidden: false, own: '', value: '', disabled: false, scrollTop: 0 }); }
   set textContent(value) { this.own = String(value); this.children = []; }
-  get textContent() { return this.own + this.children.map((node) => node.textContent).join(' '); }
+  get textContent() { return this.own + this.children.map((node) => node.textContent).join(' ').replace(/ +/g, ' '); }
   get isConnected() { return this.root || !!this.parent?.isConnected; }
-  append(...nodes) { for (const node of nodes) { node.parent?.children.splice(node.parent.children.indexOf(node), 1); node.parent = this; this.children.push(node); } }
+  append(...nodes) { for (let node of nodes) { if (typeof node === 'string') node = Object.assign(new Node('#text'), { own: node }); node.parent?.children.splice(node.parent.children.indexOf(node), 1); node.parent = this; this.children.push(node); } }
   replaceChildren(...nodes) { for (const node of this.children) node.parent = null; this.children = []; this.append(...nodes); }
   setAttribute(name, value) { this.attrs[name] = String(value); }
   getAttribute(name) { return this.attrs[name] ?? null; }
@@ -46,7 +46,8 @@ function home({ sessions = [], windows = [], accounts, phone = false, post, sear
     accountMark: () => el('span', 'account-mark'), sessionAccountMark: (s) => ({ text: `Claude ${s.account}`, known: true, agent: 'claude' }), writeAccountMark: (node, mark) => { node.textContent = mark.text; },
     updateCard() {}, cardBadge: () => ['열림'], cardLine: (text) => String(text || '').trim(), kstDayName: () => '오늘', kstDate: () => ({ time: '09:00', week: '일' }), ago: () => '방금',
     usageAccountState: (a) => a.apiCredit ? [a.note || '구독 혜택', ''] : ({ runout: ['내일 소진 예상', 'red'], ok: ['여유', 'green'] })[a.state] || ['못 읽음', ''], openUsage: () => calls.push('usage'),
-    usageDeadlines: (data) => data?.deadlines || [], USAGE_CREDIT_STATUS: { login_required: '로그인 필요' }, usageMoney: (value) => `US$${value}`, usageCreditLimit: (limit) => limit && { left: limit.limit - limit.used, passed: false, time: '14:40' },
+    usageDeadlines: (data) => data?.deadlines || [], USAGE_CREDIT_STATUS: { login_required: '로그인 필요' }, usageMoney: (value) => `US$${value}`, usageCreditLimit: (limit) => limit && { left: limit.limit - limit.used, passed: false, at: 1 },
+    usageUntil: (at, word) => el('span', 'usage-until', `${word}까지 5시간 남음`), usageDeadlineAction: (item) => `지금 ${item.name} 쓰기`,
     phoneLayout: () => phone, selectedSession: () => undefined, networkOffline: () => false, sheet: (id) => ({ open: () => { $(id).open = true; } }), closeSheet: (id) => { $(id).open = false; },
     openTerminal: (row) => calls.push(['terminal', row.id]), refreshTerminals: async () => {}, toast: (text) => calls.push(['toast', text]), openSettings() {},
     retainedPath: (after) => `/${after}${after.startsWith('q::') ? '' : '&after='}`,
@@ -162,7 +163,7 @@ test('API는 월 무료 잔액과 로그인 상태를 구분한다', () => {
 test('듀엣 크레딧은 그 계정 줄에 남은 금액과, 24시간 한도를 다 썼으면 언제까지 못 쓰는지 적는다', () => {
   const line = (freeCredit) => { const h = home({ accounts: [{ name: '가', kind: 'claude', state: 'ok', weekly: { remaining: 80 }, freeCredit }] }); h.draw(); return h.$('detail').textContent; };
   const week = { used: 150, limit: 500 };
-  assert.match(line({ status: 'ready', week, day: { used: 75, limit: 75 } }), /듀엣 크레딧 US\$350 남음\(14:40까지 못 씀\)/);
+  assert.match(line({ status: 'ready', week, day: { used: 75, limit: 75 } }), /듀엣 크레딧 US\$350 남음 · 크레딧 24시간 한도 다 씀 ?, 초기화까지 5시간 남음/);
   assert.match(line({ status: 'ready', week, day: { used: 5, limit: 75 }, old: true }), /듀엣 크레딧 US\$350 남음 · 오래된 값/);
   assert.match(line({ status: 'login_required', week: null }), /듀엣 크레딧 로그인 필요/);
   assert.doesNotMatch(line({ status: 'ready', week, otherAccount: true }), /듀엣 크레딧/);
@@ -171,10 +172,10 @@ test('듀엣 크레딧은 그 계정 줄에 남은 금액과, 24시간 한도를
 
 test('기한이 급한 것은 그 계정 줄에도 짧게 나온다', () => {
   const h = home({ accounts: [{ id: 'a', name: '가', kind: 'claude', state: 'ok', weekly: { remaining: 3 } }, { id: 'b', name: '나', kind: 'claude', state: 'ok', weekly: { remaining: 60 } }] });
-  h.state.usage.deadlines = [{ account: 'a', alert: 'now', text: '가: 지금 쿠폰 쓰기. 주간 3% 남았고 12/25(금) 16:59까지예요.' }, { account: 'b', alert: null, text: '나: 쿠폰 1개, 12/25(금)까지 써야 해요.' }];
+  h.state.usage.deadlines = [{ account: 'a', alert: 'now', name: '쿠폰', until: '2026-12-25T16:59:00+09:00' }, { account: 'b', alert: null, name: '먼 쿠폰', until: '2026-12-25T16:59:00+09:00' }];
   h.draw();
-  assert.match(h.$('detail').textContent, /지금 쿠폰 쓰기/);
-  assert.doesNotMatch(h.$('detail').textContent, /16:59|써야 해요/);
+  assert.match(h.$('detail').textContent, /지금 쿠폰 쓰기, 만료까지 5시간 남음/);
+  assert.doesNotMatch(h.$('detail').textContent, /먼 쿠폰/);
 });
 
 test('작업을 열면 사용량이 목록 아래로 가고, 처음 읽은 사용량은 바로 나타난다', () => {

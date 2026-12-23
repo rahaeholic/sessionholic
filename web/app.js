@@ -2513,6 +2513,50 @@ function kstDayName(ms, now = Date.now()) {
   const at = kstDate(ms), away = at.day - kstDate(now).day;
   return away === 0 ? "오늘" : away === 1 ? "내일" : away === -1 ? "어제" : `${at.label} ${at.week}`;
 }
+// "12월 27일 오전 9시 40분" (KST); the year only when it is not this one.
+function usageMoment(ms, now, dayOnly = false) {
+  const at = new Date(ms + 9 * 3600000), hour = at.getUTCHours(), minute = at.getUTCMinutes(), year = at.getUTCFullYear();
+  const day = `${year === new Date(now + 9 * 3600000).getUTCFullYear() ? "" : `${year}년 `}${at.getUTCMonth() + 1}월 ${at.getUTCDate()}일`;
+  return dayOnly ? day : `${day} ${hour < 12 ? "오전" : "오후"} ${hour > 12 ? hour - 12 : hour}시${minute ? ` ${minute}분` : ""}`;
+}
+function usageSpan(ms) {
+  return ms >= 86400000 ? `${Math.floor(ms / 86400000)}일` : ms >= 3600000 ? `${Math.floor(ms / 3600000)}시간` : ms >= 60000 ? `${Math.floor(ms / 60000)}분` : "";
+}
+// Every reset and expiry on the usage screens: ["초기화까지 3일 남음", "(12월 27일 오전 9시)"].
+// An expiry in a day's last minute is known by its day alone (usage_deadlines.py), so no hour is made up.
+function usageUntilText(at, word, lead, now) {
+  if (at <= now) return [`${word} 시각이 지나 다시 읽을게요`, ""];
+  const span = usageSpan(at - now), dayOnly = word === "만료" && kstDate(at).time === "23:59", when = usageMoment(at, now, dayOnly);
+  if (dayOnly && at - now < 86400000) return [lead ? `${when} ${word}` : when, ""];
+  return span ? [`${lead ? `${word}까지 ` : ""}${span} 남음`, `(${when})`] : [`곧 ${word}`, ""];
+}
+function writeUsageUntil(node, now) {
+  const { until, word, lead } = node.dataset, [left, when] = usageUntilText(Number(until), word, lead === "1", now);
+  node.dataset.passed = Number(until) <= now ? "1" : "";
+  if (node.shown === left + when) return;
+  node.shown = left + when;
+  node.replaceChildren(el("span", null, left), ...(when ? [" ", el("span", null, when)] : []));
+}
+function usageUntil(at, word, now, lead = true) {
+  const node = el("span", "usage-until");
+  Object.assign(node.dataset, { until: String(at), word, lead: lead ? "1" : "" });
+  writeUsageUntil(node, now);
+  return node;
+}
+// The time left runs down while the page stays open; one that has passed redraws what depends on it.
+function tickUsageUntil(now = Date.now()) {
+  if (document.hidden) return;
+  let passed = false;
+  for (const node of document.querySelectorAll?.(".usage-until") || []) {
+    const was = node.dataset.passed;
+    writeUsageUntil(node, now);
+    passed ||= node.dataset.passed !== was;
+  }
+  if (!passed || !state.usage) return;
+  state.usagePassed = (state.usagePassed || 0) + 1;
+  renderUsage(state.usage);
+  window.SessionholicHome?.drawUsage();
+}
 function usageLeftTime(ms) {
   const hours = Math.max(0, Math.floor(ms / 3600000)), days = Math.floor(hours / 24);
   return days ? `${days}일${hours % 24 ? ` ${hours % 24}시간` : ""}` : hours ? `${hours}시간` : `${Math.max(1, Math.round(ms / 60000))}분`;
@@ -2534,11 +2578,14 @@ function usageAlert(alert, account, now) {
   if (!account?.weekly) return null;
   const line = el("p", null), reset = Date.parse(account.weekly.resetsAt), pace = account.pace;
   if (alert.kind === "runout") {
-    const out = account.runsOutAt * 1000;
-    line.append(el("strong", null, `${account.name}: 이 속도면 ${kstDayName(out, now)} ${kstDate(out).hour < 12 ? "오전" : "오후"}에 바닥나요.`),
-      " ", el("span", null, `${kstDayName(pace.since * 1000, now)} ${kstDate(pace.since * 1000).time}에 ${Math.round(pace.from)}%였는데 지금 ${account.weekly.remaining}%예요. 초기화는 ${kstDayName(reset, now)} ${kstDate(reset).time}이에요.`));
+    const out = account.runsOutAt * 1000, span = usageSpan(out - now);
+    const day = `${usageMoment(out, now, true)} ${kstDate(out).hour < 12 ? "오전" : "오후"}`;
+    line.append(el("strong", null, `${account.name}: 이 속도면 ${span ? `${span} 뒤(${day})에` : "곧"} 바닥나요.`),
+      " ", el("span", null, `${usageMoment(pace.since * 1000, now)}에 ${Math.round(pace.from)}%였는데 지금 ${account.weekly.remaining}%예요. `), usageUntil(reset, "초기화", now));
   } else {
-    line.append(el("strong", null, `${account.name}: ${account.weekly.remaining}% 남았고 ${kstDayName(reset, now)} ${kstDate(reset).time}에 초기화돼요.`),
+    const head = el("strong", null, `${account.name}: ${account.weekly.remaining}% 남음 · `);
+    head.append(usageUntil(reset, "초기화", now));
+    line.append(head,
       " ", el("span", null, `${pace ? `하루에 ${pace.perDay}%씩 줄고 있어요. ` : ""}오늘 쓰면 이득이에요.`));
   }
   return line;
@@ -2551,8 +2598,7 @@ function usageMoney(value) {
 function usageCreditLimit(limit, now) {
   if (!limit) return null;
   const reset = Date.parse(limit.resetsAt || ""), left = Math.max(0, Math.round((limit.limit - limit.used) * 100) / 100);
-  const time = Number.isFinite(reset) ? `${kstDayName(reset, now) === "오늘" ? "" : `${kstDayName(reset, now)} `}${kstDate(reset).time}` : "";
-  return { left, passed: reset <= now, time };
+  return { left, passed: reset <= now, at: Number.isFinite(reset) ? reset : null };
 }
 const USAGE_CREDIT_STATUS = { waiting: "읽는 중", login_required: "로그인 필요", check_needed: "확인 필요", unavailable: "못 읽음" };
 function usageCreditFacts(credit, now) {
@@ -2561,9 +2607,9 @@ function usageCreditFacts(credit, now) {
   if (!week) return [["듀엣 무료 크레딧", USAGE_CREDIT_STATUS[credit.status] || "못 읽음", "muted"]];
   return [
     ["듀엣 무료 크레딧", week.passed ? passed : `${usageMoney(week.left)} 남음 · 한도 ${usageMoney(credit.week.limit)}`, week.passed ? "muted" : !week.left && "red"],
-    ["크레딧 초기화", week.passed ? "지났어요" : week.time || "못 읽음", (week.passed || !week.time) && "muted"],
-    ["크레딧 24시간 한도", !day ? "못 읽음" : day.passed ? passed : day.left ? `${usageMoney(day.left)} 남음${day.time ? ` · ${day.time} 초기화` : ""}`
-      : `다 썼어요${day.time ? ` · ${day.time}부터 다시 써요` : ""}`, !day || day.passed ? "muted" : !day.left && "red"]];
+    ["크레딧 초기화", week.passed ? "지났어요" : week.at ? usageUntil(week.at, "초기화", now, false) : "못 읽음", (week.passed || !week.at) && "muted"],
+    ["크레딧 24시간 한도", !day ? "못 읽음" : day.passed ? passed
+      : [day.left ? `${usageMoney(day.left)} 남음` : "다 썼어요", ...(day.at ? [" · ", usageUntil(day.at, "초기화", now)] : [])], !day || day.passed ? "muted" : !day.left && "red"]];
 }
 // When the credit was read, what stands in the way, and the window to sign in with.
 // The challenge lives only in the open sheet. Never put it in state.usage or a URL.
@@ -2659,23 +2705,28 @@ function followCreditLogin() {
     followCreditLogin();
   }, 5000);
 }
-// What ends on a day (usage_deadlines.py). The board writes the sentence; the user does the using.
+// What ends on a day (usage_deadlines.py). The user does the using.
 function usageDeadlines(data) {
   return Array.isArray(data?.deadlines) ? data.deadlines.filter((item) => Date.parse(item.until) > Date.now()) : [];
 }
-function usageDeadlineLine(item) {
-  const line = el("p", null), at = item.text.indexOf(": ") + 2;
-  if (item.alert) line.append(el("strong", null, item.text));
-  else line.append(el("strong", null, item.text.slice(0, at)), el("span", null, item.text.slice(at)));
+function usageDeadlineAction(item) {
+  return item.alert ? `${item.alert === "now" ? "지금 " : ""}${item.name} 쓰기` : `${item.name} ${item.left ?? "남은 양 못 읽음"}`;
+}
+function usageDeadlineLine(item, now, account) {
+  const line = el("p", null), what = el(item.alert ? "strong" : "span", null, usageDeadlineAction(item));
+  const weekly = item.alert === "now" && Number.isFinite(account?.weekly?.remaining) ? ` · 주간 ${account.weekly.remaining}% 남음` : "";
+  what.append(`${weekly} · `, usageUntil(Date.parse(item.until), "만료", now));
+  line.append(el("strong", null, `${item.accountName}: `), what);
   if (item.source && item.note) line.append(el("span", "usage-note", " · " + item.note));
   return line;
 }
-function usageDeadlineFact(item) {
-  return [item.name, `${item.left == null ? "못 읽음" : item.kind === "credits" ? `${item.left} 남음` : item.left} · ${item.untilText}까지${item.note ? ` (${item.note})` : ""}`, item.alert && "red"];
+function usageDeadlineFact(item, now) {
+  return [item.name, [`${item.left == null ? "못 읽음" : item.kind === "credits" ? `${item.left} 남음` : item.left} · `,
+    usageUntil(Date.parse(item.until), "만료", now), item.note ? el("span", "usage-note", ` · ${item.note}`) : ""], item.alert && "red"];
 }
 function usageAccountFacts(account, now) {
   const five = account.fiveHour, fiveReset = Date.parse(five?.resetsAt || "");
-  const fiveText = five ? `${five.remaining}% 남음${five.remaining < 100 && Number.isFinite(fiveReset) ? ` · ${kstDate(fiveReset).time} 초기화` : ""}` : null;
+  const fiveText = five ? [`${five.remaining}% 남음`, ...(five.remaining < 100 && Number.isFinite(fiveReset) ? [" · ", usageUntil(fiveReset, "초기화", now)] : [])] : null;
   if (account.kind === "codex") return [
     ["크레딧 잔액", account.credits ?? "못 읽음", account.credits == null && "muted"],
     ["5시간 한도", fiveText || "없는 요금제", !five ? "muted" : five.remaining < 15 && "red"]];
@@ -2687,6 +2738,12 @@ function usageAccountFacts(account, now) {
     ["5시간 한도", fiveText || (account.detailed ? "지금 없음" : "못 읽음 · 값이 안 와요"), !five ? "muted" : five.remaining < 15 && "red"],
     ...usageCreditFacts(account.freeCredit, now),
     ["추가 사용", account.extraUsage === true ? "켜짐" : account.extraUsage === false ? "꺼짐" : login, account.extraUsage !== true && "muted"]];
+}
+function usageFactRow(label, value, look) {
+  const row = el("div"), cell = el("dd", look || null);
+  cell.append(...[value].flat());
+  row.append(el("dt", null, label), cell);
+  return row;
 }
 function usageAccountCard(account, now, deadlines = []) {
   const card = el("section", "usage-account"), [chip, tone] = usageAccountState(account, now);
@@ -2700,14 +2757,14 @@ function usageAccountCard(account, now, deadlines = []) {
     if (Number.isFinite(benefit.left_usd)) {
       const left = el("p", "usage-account-left"), facts = el("dl", "usage-account-facts");
       left.append(el("strong", null, usageMoney(benefit.left_usd)), " 무료 크레딧 남음");
-      const rows = [["이번 달 받음", usageMoney(benefit.granted_usd)], ["쓴 금액", usageMoney(benefit.used_usd)],
-        ["만료일", kstShort(benefit.expires_at).replace(/ 23:59$/, "")]];
-      if (benefit.other_usd > 0) rows.push(["기타 잔액", usageMoney(benefit.other_usd)]);
-      for (const [label, value] of rows) {
-        const row = el("div");
-        row.append(el("dt", null, label), el("dd", null, value));
-        facts.append(row);
+      const rows = [["받은 합계", usageMoney(benefit.granted_usd)], ["쓴 합계", usageMoney(benefit.used_usd)]];
+      const grants = Array.isArray(benefit.grants) ? benefit.grants : [];
+      for (const grant of grants) {
+        rows.push([grant.label, [`${usageMoney(grant.left_usd)} 남음 · `, usageUntil(Date.parse(grant.expires_at), "만료", now)]]);
       }
+      if (!grants.length) rows.push(["만료일", usageUntil(Date.parse(benefit.expires_at), "만료", now, false)]);
+      if (benefit.other_usd > 0) rows.push(["기타 잔액", usageMoney(benefit.other_usd)]);
+      for (const [label, value] of rows) facts.append(usageFactRow(label, value));
       card.append(left, facts, el("p", "usage-note", kstShort(benefit.read_at) + " 확인 · 6시간마다 갱신"));
     }
     const action = el("div", "usage-credit-login");
@@ -2722,7 +2779,7 @@ function usageAccountCard(account, now, deadlines = []) {
     if (account.note !== chip) card.append(el("p", account.kind === "api" ? null : "usage-note", account.note || "못 읽음"));
     if (account.deviceLogin) card.append(deviceLoginRow(account));
     card.append(...usageCreditNotes(account.freeCredit, now, account.id));
-    for (const item of deadlines) card.append(usageDeadlineLine(item));
+    for (const item of deadlines) card.append(usageDeadlineLine(item, now, account));
     return card;
   }
   const left = account.weekly.remaining, reset = Date.parse(account.weekly.resetsAt);
@@ -2747,27 +2804,24 @@ function usageAccountCard(account, now, deadlines = []) {
     const mark = el("i");
     if (mark.style) mark.style.left = `${Math.min(100, (reset - now) / 6048000)}%`;
     bar.append(mark);
-    const at = kstDate(reset);
-    card.append(el("p", "usage-note", `${at.label} ${at.week} ${at.time} 초기화 · ${usageLeftTime(reset - now)} 남음`));
+    const note = el("p", "usage-note");
+    note.append(usageUntil(reset, "초기화", now));
+    card.append(note);
   }
   if (account.status === "stale") card.append(el("p", "usage-note", `${kstShort(new Date(account.at * 1000).toISOString())}에 읽은 값이에요. 새로 읽지 못했어요(${account.note || "조회 실패"}).`));
   else if (now - account.at * 1000 > 1200000) card.append(el("p", "usage-note", `${kstShort(new Date(account.at * 1000).toISOString())}에 읽은 값이에요.`));
   const facts = el("dl", "usage-account-facts");
-  for (const [label, value, look] of [...usageAccountFacts(account, now), ...deadlines.map(usageDeadlineFact)]) {
-    const row = el("div");
-    row.append(el("dt", null, label), el("dd", look || null, value));
-    facts.append(row);
-  }
+  for (const [label, value, look] of [...usageAccountFacts(account, now), ...deadlines.map((item) => usageDeadlineFact(item, now))]) facts.append(usageFactRow(label, value, look));
   card.append(facts, ...usageCreditNotes(account.freeCredit, now, account.id));
   if (account.deviceLogin && (account.signingIn || account.status === "stale")) card.append(deviceLoginRow(account));
   return card;
 }
 function usageAccounts(data) {
   const now = Date.now(), sections = [], accounts = data.accounts;
-  const deadlines = usageDeadlines(data);
-  const alerts = [...deadlines.filter((item) => item.alert).map(usageDeadlineLine),
+  const deadlines = usageDeadlines(data), deadline = (item) => usageDeadlineLine(item, now, accounts.find((row) => row.id === item.account));
+  const alerts = [...deadlines.filter((item) => item.alert).map(deadline),
     ...(data.alerts || []).map((alert) => usageAlert(alert, accounts.find((item) => item.id === alert.id), now)).filter(Boolean),
-    ...deadlines.filter((item) => !item.alert && (item.soon || item.account === "openai-api")).map(usageDeadlineLine)];
+    ...deadlines.filter((item) => !item.alert && (item.soon || item.account === "openai-api")).map(deadline)];
   if (data.deadlinesReadable === false) alerts.push(el("p", "usage-note", "기한 목록 파일에 읽지 못한 줄이 있어요."));
   if (alerts.length) {
     const box = el("div", "usage-alerts");
@@ -2810,7 +2864,7 @@ function renderUsage(data) {
     return;
   }
   box.hidden = false;
-  const revision = JSON.stringify([providers, data.refreshing, data.fetchedAt, data.error, data.accounts, data.deadlines, data.routes]);
+  const revision = JSON.stringify([providers, data.refreshing, data.fetchedAt, data.error, data.accounts, data.deadlines, data.routes, state.usagePassed]);
   if (box.dataset.revision === revision) return;
   box.dataset.revision = revision;
   const summary = $("usage-summary");
@@ -2845,10 +2899,11 @@ function renderUsage(data) {
         const fill = el("span", `usage-fill ${usageTone(remaining)}`);
         if (fill.style) fill.style.width = `${remaining ?? 0}%`;
         bar.append(fill);
-        const reset = kstShort(window.resetsAt);
+        const reset = Date.parse(window.resetsAt || ""), when = el("span", "usage-window-reset");
+        if (Number.isFinite(reset)) when.append(usageUntil(reset, "초기화", Date.now()));
         line.append(el("span", "usage-window-label", window.label || ""), bar,
           el("span", "usage-window-value", remaining === null ? "—" : `${remaining}%`),
-          el("span", "usage-window-reset", reset ? `${reset} 초기화` : ""));
+          when);
         item.append(line);
         const forecast = usageForecast(provider, row, window, data.error ? null : data.fetchedAt);
         if (forecast) item.append(el("p", "usage-note", forecast));
@@ -18292,6 +18347,7 @@ window.addEventListener("DOMContentLoaded", () => {
     ["terminal-font-up", 1],
   ])
     $(id).addEventListener("click", () => setTerminalFontSize(state.fontSize + delta));
+  window.setInterval?.(() => tickUsageUntil(), 15000);
   document.addEventListener("visibilitychange", () => {
     clearTimeout(state.pollTimer);
     stopChatPolling();
@@ -18300,7 +18356,7 @@ window.addEventListener("DOMContentLoaded", () => {
     }
     // The working time stops counting while the page is hidden and catches up when shown.
     if (document.hidden) stopWorkingClock();
-    else tickWorking();
+    else { tickWorking(); tickUsageUntil(); }
     // A hidden page does not keep the microphone open, listening or parked.
     if (document.hidden) {
       stopDictation({ abort: true });
