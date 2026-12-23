@@ -20256,7 +20256,7 @@ function autoClient(replies, sent) {
       return { ok: true, status: 200, json: async () => reply };
     }
     return { ok: true, status: 200, json: async () => ({}) };
-  }, noChatTimers);
+  }, { ...noChatTimers, setTimeout: (run, ms) => { if (ms === 3000) { sent.waits = (sent.waits || 0) + 1; Promise.resolve().then(run); } return 1; } });
   c.state.authenticated = true;
   c.state.csrf = "csrf";
   c.state.capabilities = { hosts: [{ name: "board", label: "B", local: true, online: true, autoSession: true, newSession: { available: true } }] };
@@ -20288,6 +20288,7 @@ test("자동 keeps one request for the same text through an unknown result, and 
   c.get("auto-session-task").value = "할 일";
   await c.startAutoSession();
   assert.equal(sent.length, 2);
+  assert.equal(sent.waits, 1);
   assert.match(c.get("new-session-error").textContent, /확인하지 못했/);
   assert.equal(c.state.newSessionBusy, null);
   assert.equal(c.get("auto-session-task").value, "할 일");

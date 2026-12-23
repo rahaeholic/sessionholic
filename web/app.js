@@ -16261,7 +16261,8 @@ function renderAutoSession() {
   $("auto-session-start").disabled = !!state.newSessionBusy || !$("auto-session-task").value.trim();
   $("auto-session-start").textContent = busy ? "여는 중…" : "자동으로 열기";
 }
-const AUTO_SESSION_TRIES = 6;
+// 여는 중이면 서버가 바로 답하므로 여기서 쉬었다 묻는다. 새 세션이 목록에 붙기까지 몇 분 걸릴 수 있다.
+const AUTO_SESSION_TRIES = 80, AUTO_SESSION_WAIT = 3000;
 async function startAutoSession() {
   const task = $("auto-session-task").value.trim();
   if (!task || state.newSessionBusy) return;
@@ -16279,6 +16280,8 @@ async function startAutoSession() {
       result = await api("/api/auto-session", { method: "POST", body: { task, requestId: asked.requestId }, authEpoch });
       assertAuthEpoch(authEpoch);
       if (result.state !== "starting") break;
+      await new Promise((done) => setTimeout(done, AUTO_SESSION_WAIT));
+      assertAuthEpoch(authEpoch);
     }
     if (result.state !== "started")
       throw new Error(result.reason || "아직 여는 중이에요. 같은 내용으로 다시 누르면 이어서 확인해요.");
