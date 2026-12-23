@@ -2499,7 +2499,7 @@ function usageForecast(provider, row, window, at) {
   const elapsed = at - sample.at, spent = sample.left - left;
   if (elapsed < 300 || spent <= 0) return "";
   const exhausted = at + elapsed * left / spent;
-  return exhausted < reset ? `현재 속도라면 ${kstShort(new Date(exhausted * 1000).toISOString())} 소진 예상` : "";
+  return exhausted < reset ? `현재 속도라면 ${usageRunout(exhausted * 1000, now * 1000).filter(Boolean).join(" ")} 소진 예상` : "";
 }
 // One card per account (`accounts` in /api/usage): the weekly share left, where the rest went,
 // and what the other limits say. A value the board could not read says so; none is guessed.
@@ -2561,6 +2561,23 @@ function usageLeftTime(ms) {
   const hours = Math.max(0, Math.floor(ms / 3600000)), days = Math.floor(hours / 24);
   return days ? `${days}일${hours % 24 ? ` ${hours % 24}시간` : ""}` : hours ? `${hours}시간` : `${Math.max(1, Math.round(ms / 60000))}분`;
 }
+// A guess of when it runs out, so never to the minute: "약 7시간 뒤 소진 예상 (12월 24일 오후 2시쯤)".
+function usageRunout(at, now) {
+  const hours = Math.round((at - now) / 3600000), hour = Math.round(at / 3600000) * 3600000;
+  if (at <= now) return ["곧", ""];
+  if (hours >= 24) return [`약 ${Math.round((at - now) / 86400000)}일 뒤`, `(${usageMoment(at, now, true)} ${kstDate(at).hour < 12 ? "오전" : "오후"})`];
+  return [hours ? `약 ${hours}시간 뒤` : "1시간 안에", `(${usageMoment(hour, now)}쯤)`];
+}
+// A sentence written earlier ("오늘 08:00", "12/28(월) 06:51") with its dates spelled out, counted from when it was written.
+function usageDatesText(text, writtenAt) {
+  return String(text || "").replace(/(?:(어제|오늘|내일|모레)|(\d{1,2})\/(\d{1,2})(?: ?\([일월화수목금토]\)| [일월화수목금토](?= ))?) (\d{1,2}):(\d{2})(?!\d)/g, (whole, word, month, date, hour, minute) => {
+    const written = new Date(writtenAt + 9 * 3600000), year = written.getUTCFullYear();
+    let at = word ? Date.UTC(year, written.getUTCMonth(), written.getUTCDate() + { 어제: -1, 오늘: 0, 내일: 1, 모레: 2 }[word], hour, minute)
+      : Date.UTC(year, month - 1, date, hour, minute);
+    if (!word && at < written - 180 * 86400000) at = Date.UTC(year + 1, month - 1, date, hour, minute);
+    return Number.isFinite(at) ? usageMoment(at - 9 * 3600000, writtenAt) : whole;
+  });
+}
 function usageAccountState(account, now) {
   if (account.apiCredit) return [account.apiCredit.old ? "이전 값" : account.note || "구독 혜택", account.apiCredit.old ? "orange" : ""];
   if (account.kind === "api") return ["종량제", ""];
@@ -2569,8 +2586,9 @@ function usageAccountState(account, now) {
   if (!account.weekly) return ["못 읽음", ""];
   if (account.status === "stale") return ["이전 값", ""];
   if (account.state === "runout") {
-    const away = kstDate(account.runsOutAt * 1000).day - kstDate(now).day;
-    return away <= 0 ? ["오늘 소진 예상", "red"] : away === 1 ? ["내일 소진 예상", "red"] : ["아껴 쓰기", "orange"];
+    if (!Number.isFinite(account.runsOutAt)) return ["초기화 전에 소진 예상", "red"];
+    const out = account.runsOutAt * 1000, [left, when] = usageRunout(out, now);
+    return kstDate(out).day - kstDate(now).day > 1 ? ["아껴 쓰기", "orange"] : [`${left} 소진 예상${when && ` ${when}`}`, "red"];
   }
   return { empty: ["다 썼어요", "red"], gain: ["오늘 쓰면 이득", "accent"], save: ["아껴 쓰기", "orange"], ok: ["여유", "green"] }[account.state] || ["", ""];
 }
@@ -2578,9 +2596,8 @@ function usageAlert(alert, account, now) {
   if (!account?.weekly) return null;
   const line = el("p", null), reset = Date.parse(account.weekly.resetsAt), pace = account.pace;
   if (alert.kind === "runout") {
-    const out = account.runsOutAt * 1000, span = usageSpan(out - now);
-    const day = `${usageMoment(out, now, true)} ${kstDate(out).hour < 12 ? "오전" : "오후"}`;
-    line.append(el("strong", null, `${account.name}: 이 속도면 ${span ? `${span} 뒤(${day})에` : "곧"} 바닥나요.`),
+    const [left, when] = Number.isFinite(account.runsOutAt) ? usageRunout(account.runsOutAt * 1000, now) : ["초기화 전에", ""];
+    line.append(el("strong", null, `${account.name}: 이 속도면 ${left} 바닥나요.${when && ` ${when}`}`),
       " ", el("span", null, `${usageMoment(pace.since * 1000, now)}에 ${Math.round(pace.from)}%였는데 지금 ${account.weekly.remaining}%예요. `), usageUntil(reset, "초기화", now));
   } else {
     const head = el("strong", null, `${account.name}: ${account.weekly.remaining}% 남음 · `);
@@ -2747,7 +2764,7 @@ function usageFactRow(label, value, look) {
 }
 function usageAccountCard(account, now, deadlines = []) {
   const card = el("section", "usage-account"), [chip, tone] = usageAccountState(account, now);
-  const head = el("div", "usage-account-head"), name = el("div");
+  const head = el("div", `usage-account-head${chip.includes("(") ? " long" : ""}`), name = el("div");
   name.append(el("h4", null, account.name), el("p", "usage-note", [account.plan, account.use].filter(Boolean).join(" · ")));
   head.append(name);
   if (chip) head.append(el("span", `usage-account-state ${tone}`, chip));
@@ -2843,7 +2860,7 @@ function usageAccounts(data) {
     section.append(el("h3", null, "배정 기록"));
     for (const route of data.routes) {
       const item = el("li"), text = el("span");
-      text.append(el("strong", null, [route.target, route.model].filter(Boolean).join(" · ")), " ", el("span", null, route.reason || ""));
+      text.append(el("strong", null, [route.target, route.model].filter(Boolean).join(" · ")), " ", el("span", null, usageDatesText(route.reason, route.at * 1000)));
       item.append(el("time", "usage-note", kstShort(new Date(route.at * 1000).toISOString())), text);
       list.append(item);
     }

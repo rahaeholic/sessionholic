@@ -6678,6 +6678,7 @@ body.edge-settling :is(.app, .app > *, .list-pane, .detail-pane, .terminal-scree
   justify-content: space-between;
   gap: 10px;
 }
+.usage-account-head.long { flex-wrap: wrap; }
 .usage-account-state {
   flex-shrink: 0;
   padding: 3px 9px;
