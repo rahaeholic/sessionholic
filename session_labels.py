@@ -334,6 +334,17 @@ class SessionOpeners(SessionLabels):
                 self._write(data)
             return {'source': identity, 'openedBy': name, 'revision': data['revision']}
 
+    def opened_by(self):
+        """A lookup of the program that opened a session, from one read of the records."""
+        if _lstat_key(self.path) is None:
+            return lambda source: None
+        with self._storage():
+            labels = (self._read_cached() or {}).get('labels', {})
+        def names(source):
+            return (source.get('host'), source.get('agent'), source.get('sessionId') or source.get('id'))
+        found = {names(row['source']): row['title'] for row in labels.values()}
+        return lambda source: found.get(names(source)) if isinstance(source, dict) else None
+
     def decorate(self, snapshot, in_place=False):
         if not in_place:
             snapshot = copy.deepcopy(snapshot)

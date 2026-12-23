@@ -76,6 +76,9 @@ RUN_IDLE = 3 * 3600
 # with nothing left in its background; a closed one can be opened again from its transcript
 # (세션 다시 열기). idle_runs' own default stays RUN_IDLE.
 CLAUDE_RUN_IDLE = 6 * 3600
+# A bot's window whose answer is recorded waits for nobody (Terminals.idle_bot_runs).
+BOT_KEY = "gideon:"
+BOT_DONE_IDLE = 900
 RUN_MODES = ("new-session", "resume", "handoff", "transfer")
 ACTIVITY_SAVE_INTERVAL = 30
 ACTIVITY_RECONNECT_GRACE = 300
@@ -219,6 +222,10 @@ def _private_json(path, value):
             temporary.unlink()
         except FileNotFoundError:
             pass
+
+
+class TerminalsFull(RuntimeError):
+    """Every terminal the board may keep open is open, and none was a spare connection."""
 
 
 class _Terminal:
@@ -616,9 +623,10 @@ class TerminalManager:
         with self.lock:
             if self._closed:
                 raise RuntimeError("터미널 연결 관리자가 종료되었습니다.")
-            if key in self.reservations or not self._make_room(len(self.reservations), key):
+            taken = key in self.reservations
+            if taken or not self._make_room(len(self.reservations), key):
                 live = sum(self._exists(t) for t in self.terminals.values())
-                raise RuntimeError("열린 터미널 %d개가 가득 찼습니다. 세션 목록의 '터미널'에서 쓰지 않는 "
+                raise (RuntimeError if taken else TerminalsFull)("열린 터미널 %d개가 가득 찼습니다. 세션 목록의 '터미널'에서 쓰지 않는 "
                                    "터미널을 닫은 뒤 다시 실행해 주세요." % live)
             self.reservations.add(key)
         try:
@@ -1546,6 +1554,11 @@ class TerminalManager:
                 if self._exists(terminal):
                     rows.append(self._public(terminal))
             return rows
+
+    def idle_bot_runs(self):
+        """idle_runs' rows of a bot's own windows, already after BOT_DONE_IDLE: the caller ends
+        one that early only when the bot's records hold its answer."""
+        return [row for row in self.idle_runs(min_idle=BOT_DONE_IDLE) if str(row.get("key") or "").startswith(BOT_KEY)]
 
     def release_run(self, terminal_id, min_idle=RUN_IDLE):
         """End one terminal idle_runs named, if it still is one (nobody used it meanwhile); its

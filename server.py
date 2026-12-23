@@ -1807,6 +1807,7 @@ class Workflow:
         # prune_recoveries: when each saved locator (by its native identity) was last asked of its host.
         self.recovery_asked = {}
         self.recovery_sweep_cursor = None
+        self.room_lock = threading.Lock()  # one opening at a time looks for a run to end (reserve_room)
         self.retained_collection_keys = {}
         self.last_terminal_locators = None
 
@@ -2423,7 +2424,7 @@ class Workflow:
                 settled = True
                 return result
             key = "new-session:" + request_id
-            with self.terminals.reserve(key):
+            with self.reserve_room(key):
                 if host["local"]:
                     from launch import new_session
                     spec = new_session(preset=preset)
@@ -2697,10 +2698,13 @@ class Workflow:
         if idle is None:
             return []
         from chat import claude_background_shown, claude_draft_absent, codex_background_shown, screen_at_rest
-        from terminal import CLAUDE_RUN_IDLE
+        from terminal import BOT_DONE_IDLE, CLAUDE_RUN_IDLE
         now, closed, resting = time.monotonic(), [], set()
         pins, asked = None, {}
-        for row in idle():
+        # A bot's window whose answer its own records hold is over: it waits BOT_DONE_IDLE, not hours.
+        bots = getattr(self.terminals, "idle_bot_runs", list)()
+        answered = {row["id"]: row for row in bots if self.gideon_result_recorded(row["key"])}
+        for row in [*answered.values(), *(row for row in idle() if row["id"] not in answered)]:
             native = row.get("nativeSource")
             name = row.get('host') or (native or {}).get('host')
             if any(h['name'] == name and h.get('platform') == 'windows' for h in self.board.hosts):
@@ -2713,12 +2717,14 @@ class Workflow:
                     pins = self.pinned_sources()
                 if pins is False or any(self.same_pinned(pin, native) for pin in pins):
                     continue
-            if claude and (not isinstance(row.get("idleSeconds"), int) or row["idleSeconds"] < CLAUDE_RUN_IDLE
-                           or not isinstance(native, dict)):
+            if claude and (not isinstance(row.get("idleSeconds"), int) or not isinstance(native, dict)
+                           or row["idleSeconds"] < (BOT_DONE_IDLE if row["id"] in answered else CLAUDE_RUN_IDLE)):
                 continue  # One whose session is not known cannot be asked what it still runs.
             gideon = str(row.get("key") or "").startswith("gideon:")
             claude_idle = CLAUDE_RUN_IDLE
-            if claude and gideon and not self.gideon_result_recorded(row["key"]):
+            if row["id"] in answered:
+                claude_idle = BOT_DONE_IDLE
+            elif claude and gideon and not self.gideon_result_recorded(row["key"]):
                 claude_idle = self.GIDEON_RUN_IDLE
                 if row["idleSeconds"] < claude_idle:
                     continue
@@ -2759,7 +2765,7 @@ class Workflow:
             if now - self.runs_at_rest.setdefault(row["id"], now) < self.RUN_REST_SECONDS:
                 continue
             try:
-                ended = (self.terminals.release_run(row["id"], min_idle=claude_idle) if claude
+                ended = (self.terminals.release_run(row["id"], min_idle=claude_idle) if claude or row["id"] in answered
                          else self.terminals.release_run(row["id"]))
             except (RuntimeError, OSError, ValueError, KeyError):
                 continue
@@ -2770,11 +2776,165 @@ class Workflow:
                 self.note_auto_closed(native, seen)
             self.remember_recovery(ended)
             self.end_hold(ended)
+            self.note_release(row, "answered" if row["id"] in answered else "idle")
             sys.stderr.write("쓰지 않고 쉬는 실행 터미널을 정리했습니다: %s %s\n"
                              % (ended.get("host"), ended.get("program") or ended.get("mode")))
             closed.append(row["id"])
         self.runs_at_rest = {key: value for key, value in self.runs_at_rest.items() if key in resting}
         return closed
+
+    # Making room for a session being opened (reserve_room): a window a program opened for the user
+    # may end once unused this long. The whole look is bounded: the one asking waits for it.
+    PROGRAM_RUN_IDLE = 1800
+    ROOM_SECONDS = 8
+    RELEASE_LOG_BYTES = 1024 * 1024
+
+    @contextmanager
+    def reserve_room(self, key):
+        """terminals.reserve for opening or reopening a session. When every terminal is open, one
+        that is safe to open again later ends first (end_one_run); when none is, the error
+        says what holds them. The terminals the user opened never end this way."""
+        from terminal import TerminalsFull
+        with self.room_lock:
+            held = self.terminals.reserve(key)
+            try:
+                held.__enter__()
+            except TerminalsFull as exc:
+                if self.end_one_run(key) is None:
+                    raise TerminalsFull("%s 자동으로 닫을 수 있는 것이 없었어요: %s." % (exc, self.held_by())) from None
+                held = self.terminals.reserve(key)
+                held.__enter__()
+        try:
+            yield
+        finally:
+            held.__exit__(None, None, None)
+
+    def room_rows(self):
+        """(order, row) of the runs that may end for another, the longest unused first: a bot's
+        whose answer is recorded, then a program's unused for PROGRAM_RUN_IDLE."""
+        from terminal import BOT_DONE_IDLE, BOT_KEY
+        opened_by, found = self.opened_by(), []
+        for row in self.terminals.idle_runs(min_idle=BOT_DONE_IDLE):
+            if str(row.get("key") or "").startswith(BOT_KEY):
+                if self.gideon_result_recorded(row["key"]):
+                    found.append((0, row))
+            elif opened_by(row.get("nativeSource")) and row["idleSeconds"] >= self.PROGRAM_RUN_IDLE:
+                found.append((1, row))
+        return sorted(found, key=lambda item: (item[0], -item[1]["idleSeconds"]))
+
+    def opened_by(self):
+        store = getattr(self, "session_openers", None)
+        try:
+            return store.opened_by() if store is not None else lambda source: None
+        except (GoalError, ValueError, OSError, RuntimeError):
+            return lambda source: None
+
+    def end_one_run(self, wanted):
+        """End the first of room_rows that is at rest, asked now; its row, or None."""
+        from terminal import BOT_DONE_IDLE
+        until, pins = time.monotonic() + self.ROOM_SECONDS, self.pinned_sources()
+        for order, row in self.room_rows() if pins is not False else []:
+            if time.monotonic() >= until:
+                break
+            minimum = self.PROGRAM_RUN_IDLE if order else BOT_DONE_IDLE
+            native = row.get("nativeSource")
+            if (not isinstance(native, dict) or any(self.same_pinned(pin, native) for pin in pins)
+                    or not self.run_at_rest(row, native, minimum)):
+                continue
+            try:
+                ended = self.terminals.release_run(row["id"], min_idle=minimum)
+            except (RuntimeError, OSError, ValueError, KeyError):
+                continue
+            if ended is None:
+                continue
+            store = getattr(self, "session_auto_closed", None)
+            if order and store is not None and native.get("agent") == "claude":
+                try:
+                    store.mark(native, int(time.time()))
+                except (GoalError, ValueError, RuntimeError, OSError):
+                    pass
+            self.remember_recovery(ended)
+            self.end_hold(ended)
+            self.note_release(row, "room", wanted)
+            sys.stderr.write("새로 여는 세션의 자리를 만들려고 쉬는 터미널을 닫았습니다: %s %s\n"
+                             % (ended.get("host"), str(native.get("id"))[:8]))
+            return ended
+        return None
+
+    def run_at_rest(self, row, native, minimum):
+        """Whether a run of this Mac may end now: its screen rests at an empty input box before
+        and after its session itself said it is idle with nothing in the background."""
+        from chat import claude_background_shown, claude_draft_absent, codex_background_shown, screen_at_rest
+        host = next((h for h in self.board.hosts if h["name"] == native.get("host")), None)
+        if host is None or not host.get("local") or host.get("platform") == "windows":
+            return False
+        claude = native.get("agent") == "claude"
+        def resting():
+            try:
+                screen = self.terminals.capture(row["id"], styled=True, touch=False)
+            except (RuntimeError, OSError, ValueError, KeyError):
+                return False
+            return screen_at_rest(screen) and (claude_draft_absent(screen) and not claude_background_shown(screen)
+                                               if claude else not codex_background_shown(screen))
+        if not resting():
+            return False
+        if claude:
+            seen = self.claude_run_over(native, minimum, row.get("createdAt"))
+            if seen is None or seen.get("neverPrompted"):
+                return False
+        else:
+            try:
+                if not self.codex_list_current(native["host"]) or self.board.source(native).get("phase") not in ("idle", "done", "closed"):
+                    return False
+            except ValueError:
+                return False
+        return resting()
+
+    def held_by(self):
+        """What the open terminals are, in a few words, for the one whose session found no room."""
+        from terminal import BOT_KEY
+        opened_by, pins, count = self.opened_by(), self.pinned_sources() or [], {}
+        for row in self.terminals.list():
+            if not row.get("alive") or row.get("closed"):
+                continue
+            native = row.get("nativeSource")
+            try:
+                phase = self.board.source(native).get("phase") if isinstance(native, dict) else None
+            except ValueError:
+                phase = None
+            if phase == "working":
+                what = "작업 중"
+            elif phase == "needs_input":
+                what = "입력 대기"
+            elif not isinstance(native, dict):
+                what = "대화를 확인하지 못한 창"
+            elif any(self.same_pinned(pin, native) for pin in pins):
+                what = "상단 고정"
+            elif str(row.get("key") or "").startswith(BOT_KEY):
+                what = "봇이 연 세션"
+            elif opened_by(native):
+                what = opened_by(native) + " 세션(최근 썼거나 남은 일이 있음)"
+            else:
+                what = "직접 연 세션"
+            count[what] = count.get(what, 0) + 1
+        return ", ".join("%s %d개" % item for item in sorted(count.items(), key=lambda item: -item[1])) or "확인하지 못함"
+
+    def note_release(self, row, why, wanted=None):
+        """One line per run the board ended by itself: which conversation, how long unused, why
+        ("answered", "idle", "room"). No text of the conversation. Best effort."""
+        native = row.get("nativeSource") if isinstance(row.get("nativeSource"), dict) else {}
+        line = {"at": int(time.time()), "why": why, "terminal": row.get("id"), "title": str(row.get("title") or "")[:120],
+                "openedBy": self.opened_by()(native), "idleMinutes": (row.get("idleSeconds") or 0) // 60,
+                "session": {key: native.get(key) for key in ("host", "agent", "id", "sessionId", "home") if native.get(key)},
+                **({"for": wanted} if wanted else {})}
+        path = Path(self.state_dir) / "auto-released.jsonl"
+        try:
+            if path.exists() and path.stat().st_size > self.RELEASE_LOG_BYTES:
+                os.replace(path, str(path) + ".1")
+            with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600), "w") as out:
+                out.write(json.dumps(line, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
 
     def claude_run_over(self, native, min_idle, opened=None):
         """The conversation, when its host says, asked now, that this Claude session is idle with no
@@ -3318,7 +3478,7 @@ class Workflow:
                 raise RuntimeError("열어 둔 터미널이 종료됐어요. 실행 설정을 다시 확인해 주세요.")
             # A new explicit launch after a completed CLI is separate from reconnect.
             key = key_base + (":" + plan_id if previous else "")
-            with self.terminals.reserve(key):
+            with self.reserve_room(key):
                 # Re-validate cached identity, and refresh original status at the transition boundary.
                 host = next(h for h in self.board.hosts if h["name"] == source["host"])
                 if not self.board.poll(host):
@@ -5754,6 +5914,7 @@ def make_server(bind, port, board, token, terminals=None, workflow=None, state_d
     server.workflow.goals = server.goals
     server.workflow.session_pinned = server.session_pinned
     server.workflow.session_auto_closed = server.session_auto_closed
+    server.workflow.session_openers = server.session_openers
     from session_history import Histories
     server.session_history = Histories(state_dir, lambda source, args: history_rpc(server, source, args))
     server.work = WorkService(board, server.goals, state_dir)

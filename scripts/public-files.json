@@ -114,6 +114,7 @@
   "tests/test_recovery_http.py",
   "tests/test_recovery_routes.py",
   "tests/test_recovery_sessions.py",
+  "tests/test_room.py",
   "tests/test_runtime_observation.py",
   "tests/test_server.py",
   "tests/test_session_context.cjs",
