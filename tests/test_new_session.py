@@ -304,6 +304,16 @@ class WorkflowNewSessionTest(unittest.TestCase):
                 before = len(self.terms.created)
                 self.assertNotIn('reused', self.flow.new_session({'host': 'local', 'requestId': 'request-%04d' % (100 + len(self.terms.created))}))
                 self.assertEqual(len(self.terms.created), before + 1)
+        with self.subTest('a program takes only the window its own request makes'):
+            self.terms.rows, before = [waiting], len(self.terms.created)
+            made = self.flow.new_session({'host': 'local', 'requestId': 'request-0051', 'fresh': True})
+            self.assertNotIn('reused', made)
+            self.assertEqual((len(self.terms.created), self.terms.created[-1]['metadata']['ownRequest']), (before + 1, True))
+            self.assertEqual(self.flow.new_session({'host': 'local', 'requestId': 'request-0051', 'fresh': True}), made)
+            self.terms.rows = [{**waiting, 'ownRequest': True}]
+            self.assertNotIn('reused', self.flow.new_session({'host': 'local', 'requestId': 'request-0052'}))
+            with self.assertRaises(ValueError):
+                self.flow.new_session({'host': 'local', 'requestId': 'request-0053', 'fresh': 'yes'})
         self.terms.rows = [{**waiting, 'preset': 'max'}]
         self.assertTrue(self.flow.new_session({'host': 'local', 'requestId': 'request-0041', 'preset': 'max'})['reused'])
         pc = {**LOCAL, 'name': 'pc', 'platform': 'windows'}

@@ -202,6 +202,8 @@ class WindowsRoutingTest(unittest.TestCase):
         self.root = Path(self.temporary.name)
         self.board = server.Board([HOST], 60, runner=lambda *_: self.fail('unexpected native collection'), live=False)
         self.board.state[HOST['name']].update(ok=True, data={'codex': [copy.deepcopy(ROW)], 'claude': [copy.deepcopy(CLAUDE_ROW)]})
+        # The read made at the moment of closing a Codex run: the same rows, just now.
+        self.board.poll = lambda host: self.board.state[host['name']].update(fetchedAt=int(time.time()))
         self.terms = SimpleNamespace(list=lambda: [], reserve=Mock(side_effect=AssertionError('terminal reserved')))
         self.flow = server.Workflow(self.board, self.terms, self.root)
         self.flow.profiles = Mock(return_value=[])
@@ -438,6 +440,12 @@ class WindowsRoutingTest(unittest.TestCase):
 
     def test_a_codex_run_nobody_watches_closes_on_a_list_the_sweep_has_read_once(self):
         self.assertEqual(self.codex_sweep(), ([[], ['a' * 32]], 2))
+
+    def test_the_sweep_leaves_a_codex_run_whose_work_began_since_the_list_was_read(self):
+        row = self.board.state[HOST['name']]['data']['codex'][0]
+        again = self.board.poll
+        self.board.poll = lambda host: (again(host), row.update(phase='working'))
+        self.assertEqual(self.codex_sweep()[0], [[], []])
 
     def test_the_sweep_reads_an_old_list_only_for_a_codex_run_its_screen_would_let_go(self):
         dim = '\x1b[0m› \x1b[2mImplement {feature}\x1b[0m\n'

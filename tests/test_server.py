@@ -185,6 +185,33 @@ class ServerTest(unittest.TestCase):
         self.assertTrue(handler.close_connection)
         self.assertIn("/api/chat/state disconnected response", trace.getvalue())
 
+    def test_what_the_user_writes_is_noted_and_a_program_or_the_terminal_itself_is_not(self):
+        cookie, csrf = self.csrf_session()
+        source = {"host": HOSTS[0]["name"], "agent": "claude", "id": "019aaaaa-0000-7000-8000-000000000001",
+                  "sessionId": "019aaaaa-0000-7000-8000-000000000001", "home": ".claude"}
+        used = lambda: self.httpd.session_user_input.used()(source)
+        send = lambda path, body, **more: self.request("POST", path, json.dumps(body), {
+            "Content-Type": "application/json", "Cookie": cookie, "X-CSRF-Token": csrf, **more})
+        send("/api/chat/send", {"source": source, "requestId": "request-0001", "text": "x"}, **{"X-Board-Program": "1"})
+        send("/api/chat/state", {"source": source})
+        send("/api/chat/command", {"source": source, "command": "models"})
+        self.assertFalse(used())
+        tid, typed = "a" * 32, []
+        with patch.object(self.httpd.terminals, "note_user_input", side_effect=lambda t: typed.append(t)), \
+                patch.object(self.httpd.workflow, "ensure_direct_terminal"), \
+                patch.object(self.httpd.terminal_inputs, "submit", return_value={}):
+            path = "/api/terminal/" + tid + "/input"
+            for text in ("\x1b[I", "\x1b[O", "\x1b[<64;10;5M", "\x1b[12;40R", "\x1b[?1;2c", "\x1b]11;rgb:0000/0000/0000\x1b\\"):
+                send(path, {"text": text, "requestId": "request-0002", "directKeys": True})
+            send(path, {"text": "1\r", "requestId": "request-0003"}, **{"X-Board-Program": "1"})
+            self.assertEqual(typed, [])
+            for text in ("a", "\r", "\x1b[A", "\x1b"):
+                send(path, {"text": text, "requestId": "request-0004", "directKeys": True})
+            self.assertEqual(typed, [tid] * 4)
+        self.assertFalse(used())
+        send("/api/chat/send", {"source": source, "requestId": "request-0005", "text": "x"})
+        self.assertTrue(used())
+
     def test_chat_state_refusal_logs_its_type_code_and_reason(self):
         # 11/26: a run of /api/chat/state 409s left only the status code.
         handler = object.__new__(server.Handler)

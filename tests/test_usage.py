@@ -307,6 +307,30 @@ class AccountCards(unittest.TestCase):
             one = meter.snapshot(refresh=True)['accounts'][0]
             self.assertEqual((one['status'], one['weekly']['remaining'], one['at'], one['note']), ('stale', 33, self.NOW, '조회 실패'))
 
+    def test_an_earlier_value_says_nothing_about_today(self):
+        with tempfile.TemporaryDirectory() as folder:
+            answers = self.answers()
+            reset = self.NOW + 4 * self.DAY
+            Path(folder, 'history.jsonl').write_text(json.dumps({'id': 'one', 'at': self.NOW - self.DAY, 'weekly': 90, 'reset': reset}) + '\n')
+            meter = self.meter(folder, answers)
+            self.assertEqual(meter.snapshot(refresh=True)['accounts'][0]['state'], 'runout')
+            answers['personal.py'] = None
+            self.now[0] += 400
+            data = meter.snapshot(refresh=True)
+            self.assertEqual((data['accounts'][0]['status'], data['accounts'][0]['state'], data['accounts'][0]['runsOutAt']), ('stale', None, None))
+            self.assertNotIn('one', [alert['id'] for alert in data['alerts']])
+
+    def test_a_card_says_when_its_own_value_was_measured(self):
+        with tempfile.TemporaryDirectory() as folder:
+            answers = self.answers()
+            answers['personal.py']['usage']['captured_at'] = self.iso(self.NOW - 1500)
+            meter = self.meter(folder, answers)
+            one, two = meter.snapshot(refresh=True)['accounts'][:2]
+            self.assertEqual((one['at'], two['at']), (self.NOW - 1500, self.NOW))
+            self.now[0] += 400
+            data = meter.snapshot(refresh=True)
+            self.assertEqual((data['accounts'][1]['at'], data['fetchedAt']), (self.NOW, self.NOW + 400), 'the token turn is kept 15 minutes')
+
     def test_pace_is_the_recorded_decrease_and_says_nothing_too_early(self):
         from usage import pace
         reset, now = self.NOW + 3 * self.DAY, self.NOW
@@ -316,14 +340,18 @@ class AccountCards(unittest.TestCase):
         self.assertEqual(pace(rows((24, 60), (12, 50), (0, 40)), now)['perDay'], 20.0)
         self.assertEqual(pace(rows((90, 100), (24, 31), (0, 31)), now)['perDay'], 0.0, 'only the last 48 hours count')
         across = rows((24, 10), (14, 6), at=now - 12 * 3600) + rows((6, 98), (0, 95), at=now + 6 * self.DAY)
-        self.assertEqual(pace(across, now)['perDay'], 9.0, '4 before the reset, 2 and 3 after it')
+        self.assertIsNone(pace(across, now), 'six hours since the reset; the days before it say nothing')
+        after = rows((40, 10), at=now - 30 * 3600) + rows((24, 98), (0, 88), at=now + 6 * self.DAY)
+        self.assertEqual(pace(after, now)['perDay'], 10.0, 'only since the reset')
+        self.assertIsNone(pace(rows((24, 10), (6, 100), (0, 97)), now), 'the limit started again at the same reset time')
+        self.assertIsNone(pace(rows((24, 60), (0, 40), at=now - 60), now), 'that week is over')
 
     def test_states_and_the_two_alerts(self):
         from usage import outlook
         now, day = self.NOW, self.DAY
         self.assertEqual(outlook(33, now + 4 * day, {'perDay': 30}, now), ('runout', now + int(1.1 * day)))
         self.assertEqual(outlook(28, now + 0.9 * day, {'perDay': 3}, now)[0], 'gain')
-        self.assertEqual(outlook(28, now + 0.9 * day, None, now)[0], 'gain')
+        self.assertEqual(outlook(28, now + 0.9 * day, None, now)[0], 'ok', 'no gain without a record')
         self.assertEqual(outlook(30, now + 4.5 * day, None, now)[0], 'save', 'less left than time, and no record yet')
         self.assertEqual(outlook(74, now + 5 * day, {'perDay': 2}, now)[0], 'ok')
         self.assertEqual(outlook(0, now + day, None, now)[0], 'empty')

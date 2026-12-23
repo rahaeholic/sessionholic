@@ -2576,6 +2576,7 @@ function usageAccountCard(account, now) {
     card.append(el("p", "usage-note", `${at.label} ${at.week} ${at.time} 초기화 · ${usageLeftTime(reset - now)} 남음`));
   }
   if (account.status === "stale") card.append(el("p", "usage-note", `${kstShort(new Date(account.at * 1000).toISOString())}에 읽은 값이에요. 새로 읽지 못했어요(${account.note || "조회 실패"}).`));
+  else if (now - account.at * 1000 > 1200000) card.append(el("p", "usage-note", `${kstShort(new Date(account.at * 1000).toISOString())}에 읽은 값이에요.`));
   const facts = el("dl", "usage-account-facts");
   for (const [label, value, look] of usageAccountFacts(account, now)) {
     const row = el("div");

@@ -40,7 +40,7 @@ import settings
 from termination_jobs import Jobs as TerminationJobs, terminal_stamp
 from goals import GoalError, Goals
 from work_service import WorkService
-from session_labels import BoardPreferences, FavoriteCategories, SavedPrompts, SessionAutoClosed, SessionLabels, SessionOpened, SessionOpeners, SessionPinned, SessionRemoved, SessionSeen, SessionTidied, reference as label_reference
+from session_labels import BoardPreferences, FavoriteCategories, SavedPrompts, SessionAutoClosed, SessionLabels, SessionOpened, SessionOpeners, SessionPinned, SessionRemoved, SessionSeen, SessionTidied, SessionUserInput, reference as label_reference
 
 HERE = Path(__file__).resolve().parent
 WEB = HERE / "web"
@@ -2387,7 +2387,8 @@ class Workflow:
         waiting = [row for row in rows
                    if row.get("mode") == "new-session" and row.get("host") == host["name"] and row.get("alive")
                    and not row.get("closed") and row.get("program") is None and row.get("programMenu") is True
-                   and not row.get("typed") and (row.get("preset") or None) == (preset or None)
+                   and not row.get("typed") and not row.get("ownRequest")
+                   and (row.get("preset") or None) == (preset or None)
                    and type(row.get("createdAt")) is int and 0 <= now - row["createdAt"] < self.LAUNCHER_REUSE_SECONDS]
         return max(waiting, key=lambda row: row["createdAt"]) if waiting else None
 
@@ -2404,6 +2405,9 @@ class Workflow:
         host = next((h for h in self.board.hosts if h["name"] == host_name), None)
         if host is None:
             raise ValueError("새 세션을 열 기기를 선택해 주세요.")
+        fresh = payload.get("fresh", False)
+        if type(fresh) is not bool:
+            raise ValueError("새 세션 요청 형식이 올바르지 않습니다.")
         if host.get("platform") == "windows" and not host.get("launcher"):
             raise ValueError("이 PC의 새 세션 선택지가 기기 설정에 없습니다.")
         if host.get("platform") == "windows":
@@ -2416,7 +2420,9 @@ class Workflow:
         try:
             if not host["local"] and not self.board.state[host["name"]]["ok"]:
                 raise RuntimeError("기기에 연결할 수 없어 새 세션을 열지 않았어요.")
-            waiting = self.waiting_launcher(host, preset)
+            # `fresh`: a program answers the menu itself, so it takes only the window this request
+            # makes, and that window is never handed to another press (ownRequest).
+            waiting = None if fresh else self.waiting_launcher(host, preset)
             if waiting is not None:
                 # Pressed again while one still waits at its menu: that one opens, not a second.
                 result = {"terminal": waiting, "mode": "new-session", "reused": True}
@@ -2446,7 +2452,7 @@ class Workflow:
                     spec = {"argv": argv, "holdName": hold, "cwd": str(Path.home()), "env": collector.tool_env()}
                 metadata = {"title": label + (" · " + LAUNCH_PRESETS[preset]["label"] if preset and LAUNCH_PRESETS[preset]["label"] else ""),
                             "host": host["name"], "mode": "new-session", "createdAt": int(time.time()),
-                            **({"preset": preset} if preset else {})}
+                            **({"preset": preset} if preset else {}), **({"ownRequest": True} if fresh else {})}
                 if host.get("platform") == "windows":
                     metadata["windowsSingleChoice"] = len(host["launcher"]["choices"]) == 1
                 if spec.get("holdName"):
@@ -2482,6 +2488,7 @@ class Workflow:
     HOLD_KEEP_SECONDS = 24 * 3600
     # An unused Codex connection is closed only on a list of its host read this recently.
     CODEX_RELEASE_LIST_AGE = 300
+    CODEX_FRESH_WAIT = 6  # for the read made at the moment of closing
     CODEX_LIST_WAIT = 20  # for the one read the sweep asks for when that list is older
     # An unused run closes once its screen rested at an empty prompt on sweeps this far apart.
     RUN_REST_SECONDS = 300
@@ -2703,7 +2710,8 @@ class Workflow:
         pins, asked = None, {}
         # A bot's window whose answer its own records hold is over: it waits BOT_DONE_IDLE, not hours.
         bots = getattr(self.terminals, "idle_bot_runs", list)()
-        answered = {row["id"]: row for row in bots if self.gideon_result_recorded(row["key"])}
+        his = self.user_wrote()
+        answered = {row["id"]: row for row in bots if not his(row) and self.gideon_result_recorded(row["key"])}
         for row in [*answered.values(), *(row for row in idle() if row["id"] not in answered)]:
             native = row.get("nativeSource")
             name = row.get('host') or (native or {}).get('host')
@@ -2764,6 +2772,8 @@ class Workflow:
             resting.add(row["id"])
             if now - self.runs_at_rest.setdefault(row["id"], now) < self.RUN_REST_SECONDS:
                 continue
+            if isinstance(native, dict) and not claude and not self.codex_rests_now(native, self.CODEX_LIST_WAIT):
+                continue
             try:
                 ended = (self.terminals.release_run(row["id"], min_idle=claude_idle) if claude or row["id"] in answered
                          else self.terminals.release_run(row["id"]))
@@ -2811,10 +2821,13 @@ class Workflow:
 
     def room_rows(self):
         """(order, row) of the runs that may end for another, the longest unused first: a bot's
-        whose answer is recorded, then a program's unused for PROGRAM_RUN_IDLE."""
+        whose answer is recorded, then a program's unused for PROGRAM_RUN_IDLE. One the user
+        wrote into himself is his."""
         from terminal import BOT_DONE_IDLE, BOT_KEY
-        opened_by, found = self.opened_by(), []
+        opened_by, his, found = self.opened_by(), self.user_wrote(), []
         for row in self.terminals.idle_runs(min_idle=BOT_DONE_IDLE):
+            if his(row):
+                continue
             if str(row.get("key") or "").startswith(BOT_KEY):
                 if self.gideon_result_recorded(row["key"]):
                     found.append((0, row))
@@ -2828,6 +2841,38 @@ class Workflow:
             return store.opened_by() if store is not None else lambda source: None
         except (GoalError, ValueError, OSError, RuntimeError):
             return lambda source: None
+
+    def user_wrote(self):
+        """Whether the user himself wrote into a run's terminal or conversation. When the record
+        cannot be read, every run counts as his."""
+        store = getattr(self, "session_user_input", None)
+        try:
+            used = store.used() if store is not None else lambda source: False
+        except (GoalError, ValueError, OSError, RuntimeError):
+            return lambda row: True
+        return lambda row: bool(row.get("userInput")) or used(row.get("nativeSource"))
+
+    def codex_rests_now(self, native, wait=None):
+        """Whether a Codex session is not working, by its host's list read again just now: the
+        kept list may be minutes old, and work that began since shows only there."""
+        name, asked = native.get("host"), time.time()
+        host = next((h for h in self.board.hosts if h["name"] == name), None)
+        if host is None:
+            return False
+        try:
+            reading = threading.Thread(target=self.board.poll, args=(host,), daemon=True)
+            reading.start()
+        except RuntimeError:
+            return False
+        reading.join(wait or self.CODEX_FRESH_WAIT)
+        row = self.board.state.get(name) or {}
+        # A resident watcher that delivered meanwhile is newer still (Board.poll keeps its answer).
+        if reading.is_alive() or not row.get("ok") or not (row.get("live") or (row.get("fetchedAt") or 0) >= int(asked)):
+            return False
+        try:
+            return self.board.source(native).get("phase") in ("idle", "done", "closed")
+        except ValueError:
+            return False
 
     def end_one_run(self, wanted):
         """End the first of room_rows that is at rest, asked now; its row, or None."""
@@ -2883,10 +2928,7 @@ class Workflow:
             if seen is None or seen.get("neverPrompted"):
                 return False
         else:
-            try:
-                if not self.codex_list_current(native["host"]) or self.board.source(native).get("phase") not in ("idle", "done", "closed"):
-                    return False
-            except ValueError:
+            if not self.codex_rests_now(native):
                 return False
         return resting()
 
@@ -5235,6 +5277,32 @@ class Handler(BaseHTTPRequestHandler):
         return self.send_json(503, {"error": "실시간 연결을 준비하지 못했습니다. 잠시 뒤 다시 연결합니다.",
                                     "code": "events_unavailable"}, {"Retry-After": "10"})
 
+    # What a terminal emulator sends by itself: focus, mouse, cursor position, device and colour reports.
+    TERMINAL_REPORTS = re.compile(r"(?:\x1b\[[IO]|\x1b\[<[\d;]+[Mm]|\x1b\[M...|\x1b\[[?>]?[\d;]*(?:[cRn]|\$y)"
+                                  r"|\x1b\][\d;]+[^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[^\x1b]*\x1b\\)+", re.S)
+
+    def note_user_input(self, source=None, terminal=None, text=None):
+        """The user wrote into this session or terminal himself. A program acting for him names
+        itself (X-Board-Program) and is not noted. Never stops the input itself."""
+        if self.headers.get("X-Board-Program"):
+            return
+        try:
+            if terminal is not None:
+                if not text or self.TERMINAL_REPORTS.fullmatch(text):
+                    return
+                source = self.server.terminals.note_user_input(terminal)
+            if isinstance(source, dict):
+                key = (source.get("host"), source.get("agent"), source.get("sessionId") or source.get("id"))
+                noted, now = self.server.user_input_noted, int(time.time())
+                if now - noted.get(key, 0) < 60:
+                    return  # Keys come one by one; the record needs one.
+                self.server.session_user_input.mark(source, now)
+                if len(noted) > 1000:
+                    noted.clear()
+                noted[key] = now
+        except (GoalError, ValueError, RuntimeError, OSError, KeyError, AttributeError) as exc:
+            log_failure("직접 보낸 기록", exc)
+
     def follow_closely(self, data):
         """After a successful send or menu answer, its conversation watcher reads quickly again."""
         try:
@@ -5505,15 +5573,20 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/chat/connect":
                 return self.send_json(200, self.server.chat.connect(data))
             if path == "/api/chat/send":
+                self.note_user_input(data.get("source"))
                 result = self.server.chat.send(data)
                 self.follow_closely(data)
                 return self.send_json(200, result)
             if path == "/api/chat/prompt":
+                if data.get("action") == "answer":
+                    self.note_user_input(data.get("source"))
                 result = self.server.chat.prompt(data)
                 if data.get("action") == "answer":
                     self.follow_closely(data)
                 return self.send_json(200, result)
             if path == "/api/chat/command":
+                if data.get("requestId"):  # Without one it only reads the choices.
+                    self.note_user_input(data.get("source"))
                 result = self.server.chat.command(data)
                 self.follow_closely(data)
                 return self.send_json(200, result)
@@ -5553,6 +5626,7 @@ class Handler(BaseHTTPRequestHandler):
                     if not isinstance(text, str) or len(text.encode()) > 32768:
                         raise ValueError("입력이 비었거나 너무 깁니다.")
                     terminals = self.server.terminals
+                    self.note_user_input(terminal=tid, text=text)
                     from terminal import InputNotSent
                     if "claudePasteSubmit" in data:
                         from chat import CONTROL
@@ -5871,9 +5945,11 @@ def make_server(bind, port, board, token, terminals=None, workflow=None, state_d
     server.session_pinned = SessionPinned(state_dir)
     server.session_openers = SessionOpeners(state_dir)
     server.session_auto_closed = SessionAutoClosed(state_dir)
+    server.session_user_input = SessionUserInput(state_dir)
     server.session_tidied = SessionTidied(state_dir)
     server.session_removed = SessionRemoved(state_dir)
     server.session_opened = SessionOpened(state_dir)
+    server.user_input_noted = {}
     server.snapshot_responses = SnapshotResponses()
     server.dictation_traces = DictationTraces(state_dir)
     server.cookie_name = COOKIE + "_" + str(server.server_address[1])
@@ -5915,6 +5991,7 @@ def make_server(bind, port, board, token, terminals=None, workflow=None, state_d
     server.workflow.session_pinned = server.session_pinned
     server.workflow.session_auto_closed = server.session_auto_closed
     server.workflow.session_openers = server.session_openers
+    server.workflow.session_user_input = server.session_user_input
     from session_history import Histories
     server.session_history = Histories(state_dir, lambda source, args: history_rpc(server, source, args))
     server.work = WorkService(board, server.goals, state_dir)

@@ -1160,11 +1160,15 @@ class TmuxFixtureTest(unittest.TestCase):
         self.assertFalse(rows["menu"]["alive"])
         for key in ("fresh-menu", "typed", "agents", "recent-agents", "claude", "codex", "ssh", "unnamed", "unread", "stale", "attach"):
             self.assertTrue(rows[key]["alive"], key)
+        typed_by_him = next(item for item in self.manager.list() if item["key"] == "claude")
+        self.assertIsNone(self.manager.note_user_input(typed_by_him["id"]))
+        self.assertIsNone(self.manager.note_user_input("f" * 32))
         # Typing is kept across a restart: a chosen menu is never taken for an untouched one.
         self.manager.close()
         self.manager = terminal.TerminalManager(state_dir=self.directory.name, socket_name=self.socket, max_terminals=12)
         self.managers.append(self.manager)
         self.assertTrue(next(item for item in self.manager.list() if item["key"] == "typed")["typed"])
+        self.assertEqual([item["key"] for item in self.manager.list() if item.get("userInput")], ["claude"])
         self.assertEqual(self.manager.idle_launchers(), [], "a restart counts unused time again")
 
     def test_an_unused_codex_connection_is_named_for_a_session_check_and_ended_when_asked(self):

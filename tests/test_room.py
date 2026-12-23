@@ -12,7 +12,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import server
 import terminal
-from session_labels import SessionAutoClosed, SessionOpeners
+from session_labels import SessionAutoClosed, SessionOpeners, SessionUserInput
 
 HOST = {'name': 'mac', 'label': '맥', 'local': True}
 def box(typed='', above='끝났어요.', below='  ⏵⏵ auto mode on (shift+tab to cycle)'):
@@ -80,9 +80,12 @@ class RoomTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root, self.terms, self.phases, self.said = Path(temp.name), Terminals(), {}, {}
         board = SimpleNamespace(hosts=[HOST], state={'mac': {'ok': True, 'fetchedAt': time.time()}}, changed=lambda **_: None,
-                                source=lambda ref: {'phase': self.phases.get(ref['id'], 'idle')})
+                                source=lambda ref: {'phase': self.phases.get(ref['id'], 'idle')},
+                                poll=lambda host: self.polled())
         self.flow = server.Workflow(board, self.terms, self.root)
         self.flow.session_openers = SessionOpeners(self.root)
+        self.flow.session_user_input = SessionUserInput(self.root)
+        self.polled = lambda: board.state['mac'].update(fetchedAt=time.time())
         self.flow.session_auto_closed = SessionAutoClosed(self.root)
         self.flow.transfers = SimpleNamespace(rpc=self.read)
         self.done = set()
@@ -180,6 +183,37 @@ class RoomTest(unittest.TestCase):
         self.terms.add(2, 60, screen=DIM)
         self.program(1, 2)
         self.assertEqual(self.open(), 2)
+
+    def test_one_the_user_wrote_into_is_his(self):
+        self.terms.add(1, 300)
+        self.terms.add(2, 200)
+        self.terms.rows[1]['userInput'] = True  # Keys in its terminal.
+        self.terms.add(3, 100, key='gideon:done')
+        self.terms.add(4, 60)
+        self.program(1, 2, 4)
+        self.done.add('gideon:done')
+        for number in (1, 3):
+            self.flow.session_user_input.mark(native(number), int(time.time()))  # A message from the chat.
+        self.assertEqual(self.open(), 4)
+        self.terms.limit = 3
+        with patch.object(self.flow.session_user_input, 'used', side_effect=OSError), self.assertRaises(terminal.TerminalsFull):
+            self.open()
+
+    def test_a_codex_run_is_asked_again_at_the_moment_of_closing(self):
+        self.terms.add(1, 90, agent='codex')
+        source = native(1, 'codex')
+        self.flow.session_openers.set({k: source[k] for k in ('host', 'agent', 'id', 'home')}, '비서')
+        keep, state = self.polled, self.flow.board.state['mac']
+        def began():
+            keep()
+            self.phases[sid(1)] = 'working'
+        cases = {'began since': began, 'read failed': lambda: state.update(ok=False), 'not newer': lambda: state.update(ok=True, fetchedAt=time.time() - 60)}
+        for name, self.polled in cases.items():
+            with self.subTest(name), self.assertRaises(terminal.TerminalsFull):
+                self.open()
+            self.phases.clear()
+        self.polled = lambda: (keep(), state.update(ok=True))
+        self.assertEqual(self.open(), 1)
 
     def test_what_holds_the_terminals_is_said(self):
         self.terms.add(1, 5)

@@ -28,7 +28,8 @@ helper). Helpers may add `credits` and `plan` to a Codex account and `details` t
 `{plan, scoped: [{label, remaining}], breakdown: [{key, percent}], extra_usage: bool}`. A value
 no helper gave stays null; nothing is estimated in its place. Weekly readings are kept in the
 state folder (`history`), and the pace is the decrease actually recorded there in the last 48
-hours, never an average assumed from the limit.
+hours and since the last reset, never an average assumed from the limit. A card's `at` is when its
+value was measured (a helper's `usage.captured_at`, or the token turn), not when the board asked.
 """
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -50,6 +51,7 @@ CLAUDE_TOKEN_EVERY = 900
 HISTORY_KEEP = 30 * 86400
 PACE_WINDOW = 48 * 3600
 PACE_MIN = 12 * 3600  # a shorter record says too little about a day
+RESET_JUMP = 5  # percent more left than the reading before: the limit started again
 WEEK = 7 * 86400
 SOON = 86400  # "resets soon"
 PLENTY = 20  # percent still left that is worth using before a reset
@@ -65,22 +67,28 @@ def epoch(value):
 
 
 def pace(rows, now):
-    """Percent of the weekly limit used per day, from recorded readings of the last 48 hours:
-    the sum of the decreases, across a reset too. None when they span under 12 hours."""
+    """Percent of the weekly limit used per day, from recorded readings of the last 48 hours: the
+    sum of the decreases since the last reset (another reset time, or clearly more left than
+    before). None when they span under 12 hours, or when their own week is already over."""
     rows = sorted((r for r in rows if 0 <= now - r["at"] <= PACE_WINDOW), key=lambda r: r["at"])
-    if len(rows) < 2 or rows[-1]["at"] - rows[0]["at"] < PACE_MIN:
+    for index in range(len(rows) - 1, 0, -1):
+        before, after = rows[index - 1], rows[index]
+        moved = before.get("reset") and after.get("reset") and abs(after["reset"] - before["reset"]) >= 43200
+        if moved or after["weekly"] - before["weekly"] > RESET_JUMP:
+            rows = rows[index:]
+            break
+    if (len(rows) < 2 or rows[-1]["at"] - rows[0]["at"] < PACE_MIN
+            or rows[-1].get("reset") and rows[-1]["reset"] <= now):
         return None
-    used = 0.0
-    for before, after in zip(rows, rows[1:]):
-        same = not before.get("reset") or not after.get("reset") or abs(after["reset"] - before["reset"]) < 43200
-        used += max(0.0, before["weekly"] - after["weekly"]) if same else max(0.0, 100 - after["weekly"])
+    used = sum(max(0.0, before["weekly"] - after["weekly"]) for before, after in zip(rows, rows[1:]))
     span = rows[-1]["at"] - rows[0]["at"]
     return {"perDay": round(used / (span / 86400), 1), "hours": round(span / 3600, 1), "since": int(rows[0]["at"]),
             "from": rows[0]["weekly"], "to": rows[-1]["weekly"]}
 
 
 def outlook(left, reset, speed, now):
-    """(state, when it runs out): empty, runout, gain, save or ok; None without a weekly value."""
+    """(state, when it runs out): empty, runout, gain, save or ok; None without a weekly value.
+    runout and gain need a recorded pace."""
     if left is None or not reset or reset <= now:
         return None, None
     days = (reset - now) / 86400
@@ -88,7 +96,7 @@ def outlook(left, reset, speed, now):
         return "empty", None
     if speed and speed["perDay"] > 0 and left / speed["perDay"] < days:
         return "runout", int(now + left / speed["perDay"] * 86400)
-    if reset - now <= SOON and left - (speed["perDay"] * days if speed else 0) >= PLENTY:
+    if speed and reset - now <= SOON and left - speed["perDay"] * days >= PLENTY:
         return "gain", None
     if left < 15 or (not speed and left + 5 < (reset - now) / WEEK * 100):
         return "save", None
@@ -344,7 +352,7 @@ class UsageMeter:
             if value["status"] != "ready" and before and before.get("weekly"):
                 self.sources[card["id"]] = {**before, "status": "stale", "note": value["note"]}
                 continue
-            value["at"] = int(self.claude_token_at) if name == "claude:token" and self.claude_token_at else now
+            value["at"] = self.measured_at(name, sources.get(name), now)
             self.sources[card["id"]] = value
             weekly = (value.get("weekly") or {}).get("remaining")
             rows = self.history.setdefault(card["id"], [])
@@ -359,6 +367,14 @@ class UsageMeter:
                 self.history_path.chmod(0o600)
             except OSError:
                 pass
+
+    def measured_at(self, name, data, now):
+        """When this value was measured: a helper may answer with what its CLI had kept."""
+        usage = data.get("usage") if isinstance(data, dict) else None
+        at = epoch(usage.get("captured_at")) if isinstance(usage, dict) else None
+        if at is None and name == "claude:token" and self.claude_token_at:
+            at = self.claude_token_at
+        return int(at) if at is not None and 0 < at <= now else now
 
     def reading(self, kind, data):
         """One account's helper answer as a card's values."""
@@ -409,7 +425,8 @@ class UsageMeter:
         result = {**base, **copy.deepcopy(value), "plan": plan}
         now, weekly = self.clock(), value.get("weekly") or {}
         result["pace"] = pace(self.history.get(card["id"], ()), now)
-        result["state"], result["runsOutAt"] = outlook(weekly.get("remaining"), epoch(weekly.get("resetsAt")), result["pace"], now)
+        if value["status"] == "ready":  # An earlier value says nothing about today.
+            result["state"], result["runsOutAt"] = outlook(weekly.get("remaining"), epoch(weekly.get("resetsAt")), result["pace"], now)
         return result
 
     @staticmethod

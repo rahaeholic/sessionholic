@@ -1464,6 +1464,22 @@ class TerminalManager:
         self._changed()
         return True
 
+    def note_user_input(self, terminal_id):
+        """The user, not a program acting for him, typed into this terminal: kept with it, also
+        while its conversation is not known yet. Returns its nativeSource, if known."""
+        with self.lock:
+            terminal = self.terminals.get(terminal_id)
+            if terminal is None:
+                return None
+            metadata = terminal.record["metadata"]
+            if not metadata.get("userInput"):
+                terminal.record["metadata"] = metadata = {**metadata, "userInput": True}
+                try:
+                    self._save()
+                except (ValueError, RuntimeError, OSError):
+                    pass  # Kept in memory: saved with the next change.
+            return metadata.get("nativeSource")
+
     def _typed(self, terminal):
         """A 새 세션 terminal someone typed into (a menu choice included) is never taken for an
         untouched menu (idle_launchers); the caller holds self.lock. Saving is best effort."""

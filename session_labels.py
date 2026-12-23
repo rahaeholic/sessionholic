@@ -599,6 +599,25 @@ class SessionAutoClosed(SessionSeen):
         return {key: (dict(marks[key]['source']), at) for at, key in newest}
 
 
+class SessionUserInput(SessionSeen):
+    """When the user last wrote into a session on this board (a message, a menu answer, keys in
+    its terminal), as opposed to a program acting for him. Not a mark on the listed rows: a
+    session he took over is no longer one its program's window may be ended for."""
+    NAME, ROW_FIELD, SNAPSHOT_FIELD, CODE = 'session-user-input', 'userInputAt', 'sessionUserInput', 'session_user_input'
+    WHAT = '직접 보낸 기록'
+
+    def used(self):
+        """A lookup of whether the user wrote into a session, from one read of the records."""
+        if _lstat_key(self.path) is None:
+            return lambda source: False
+        with self._storage():
+            marks = (self._read_cached() or {}).get('seen', {})
+        def names(source):
+            return (source.get('host'), source.get('agent'), source.get('sessionId') or source.get('id'))
+        found = {names(mark['source']) for mark in marks.values()}
+        return lambda source: isinstance(source, dict) and names(source) in found
+
+
 class SessionPinned(SessionSeen):
     """Board favorites, shared by devices without modifying native session metadata."""
     NAME, ROW_FIELD, SNAPSHOT_FIELD, CODE = 'session-pinned', 'pinnedAt', 'sessionPinned', 'session_pinned'
