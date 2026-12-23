@@ -1058,8 +1058,8 @@ class SnapshotResponseTest(unittest.TestCase):
     setUp = SessionLabelsHTTPTest.setUp
     tearDown = SessionLabelsHTTPTest.tearDown
     request = SessionLabelsHTTPTest.request
-    STORES = ('session_labels', 'session_seen', 'session_tidied', 'session_removed', 'session_opened', 'session_pinned', 'session_openers', 'claude_plans')
-    FIELDS = ('sessionLabels', 'sessionSeen', 'sessionTidied', 'sessionRemoved', 'sessionOpened', 'sessionPinned', 'sessionOpeners')
+    STORES = ('session_labels', 'session_seen', 'session_tidied', 'session_removed', 'session_opened', 'session_pinned', 'session_openers', 'session_handover', 'claude_plans')
+    FIELDS = ('sessionLabels', 'sessionSeen', 'sessionTidied', 'sessionRemoved', 'sessionOpened', 'sessionPinned', 'sessionOpeners', 'sessionHandover')
 
     def counted(self):
         """Patches counting deep copies and store file reads (both still done)."""

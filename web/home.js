@@ -59,7 +59,7 @@
     const asked = kind === "ask" ? questionText(s) || "답을 기다리며 멈춰 있어요." : "";
     const line = [who && (who === "직접" ? "직접 열었어요" : `${who} 작업`),
       kind === "recent" ? `${timeText(s.updatedAt || now, now)}에 멈춤` : "",
-      kind === "pinned" ? cardBadge(s)[0] : "", s.stale ? "마지막 확인 기준" : ""].filter(Boolean).join(" · ");
+      kind === "pinned" ? cardBadge(s)[0] : "", s.handedTo ? "다른 계정에서 이어서 하는 중" : "", s.stale ? "마지막 확인 기준" : ""].filter(Boolean).join(" · ");
     setText(row.card.homeAsk, asked); row.card.homeAsk.hidden = !asked;
     writeAccountMark(row.card.homeAccount, sessionAccountMark(s));
     setText(row.card.homeText, line);

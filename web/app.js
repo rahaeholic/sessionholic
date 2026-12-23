@@ -2113,6 +2113,15 @@ function renderRecoveries(sessions = allSessions()) {
   for (const key of list.recoveryRows.keys()) if (!refs.some((ref) => recoveryIdentity(ref) === key)) list.recoveryRows.delete(key);
   placeChildren(list, rows);
 }
+const HANDED_TEXT = "다른 계정에서 이어서 하는 중";
+function openHandedSession(s) {
+  const target = s?.handedTo?.source;
+  if (!target) return;
+  const sessions = allSessions();
+  const row = sessions.find((item) => sameRecoverySource(target, item)) || listedRecoveryCard(sessions, target);
+  if (row) return select(row.key);
+  toast("새 세션이 아직 목록에 없어요. 잠시 뒤 다시 눌러 주세요.");
+}
 async function openRecovery(ref) {
   if (!state.authenticated || state.launchBusy) return;
   const sessions = allSessions();
@@ -8431,6 +8440,10 @@ function buildChatComposer(s) {
   const openTerminal = button("터미널 열기", "primary", () => { if (editorCurrent()) openChatTerminal(s); });
   openTerminal.id = "chat-open-terminal";
   gate.append(gateText, openTerminal);
+  // 한도에 막힌 대화를 다른 계정의 새 세션이 이어받았을 때: 한 줄과 그 세션으로 가는 길.
+  const handed = el("div", "chat-recovery");
+  handed.id = "chat-handed"; handed.hidden = !s.handedTo;
+  handed.append(el("span", "chat-terminal-gate-text", HANDED_TEXT), button("새 세션 열기", "secondary", () => openHandedSession(selectedSession() || s)));
   const recovery = el("div", "chat-recovery");
   recovery.id = "chat-recovery"; recovery.hidden = true;
   const recoveryText = el("span", "chat-terminal-gate-text"); recoveryText.id = "chat-recovery-text";
@@ -8790,7 +8803,7 @@ function buildChatComposer(s) {
   const suggestions = el("div", "chat-suggestions");
   suggestions.id = "chat-suggestions"; suggestions.hidden = true;
   suggestions.setAttribute("role", "group"); suggestions.setAttribute("aria-label", "추천 답변 · 누르면 바로 전송");
-  box.append(heading, status, recovery, gate, evidence, attachmentsLabel, attachments, suggestions, main, files, actions, hint);
+  box.append(handed, heading, status, recovery, gate, evidence, attachmentsLabel, attachments, suggestions, main, files, actions, hint);
   queueMicrotask(() => {
     if (!editorCurrent()) return;
     updateChatComposer(entry);
@@ -9424,6 +9437,7 @@ function updateChatComposer(entry, selected = selectedSession() || null, { defer
   const blocked = offline || !(supported || connectable) || entry.sending || chatPendingBlocks(entry) || !!entry.uploads || !!entry.uploadQueue?.length || !!entry.commandBusy;
   const recovery = chatRecovery(entry, selected);
   const gateOn = !supported && !connectable && !recovery && terminalRequired(entry, selected);
+  if ($("chat-handed")) $("chat-handed").hidden = !selected?.handedTo;
   $("chat-recovery").hidden = !chatRecoveryVisible(entry, connectable ? null : recovery);
   $("chat-recovery-text").textContent = recovery?.reason || (recovery?.action === "resume_session" ? "대화 기록과 초안을 유지하고 같은 세션을 다시 엽니다." : "");
   $("chat-recover").textContent = entry.recovering ? "연결 확인 중…" : recovery?.action === "refresh_host" ? "기기 연결 다시 확인" : "세션 다시 열기";

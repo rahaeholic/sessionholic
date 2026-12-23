@@ -12701,6 +12701,27 @@ test('잠금은 분류 선택과 시작 주체 조건을 일반 세션으로 초
 });
 
 
+test('a session another account carries on says so in one line and leads to the new one', () => {
+  const c = client(async () => ({ ok: true, status: 200, json: async () => ({}) }), noChatTimers);
+  const { s, entry } = selectChat(c);
+  c.buildChatComposer(s); c.updateChatComposer(entry);
+  assert.equal(c.get('chat-handed').hidden, true);
+  const next = { host: s.host, agent: 'codex', id: '11111111-2222-4333-8444-555555555555', home: '.codex' };
+  s.handedTo = { source: next, at: 1 };
+  c.updateChatComposer(entry, s);
+  const line = c.get('chat-handed');
+  assert.equal(line.hidden, false);
+  assert.equal(line.children[0].textContent, '다른 계정에서 이어서 하는 중');
+  assert.equal(line.children[1].textContent, '새 세션 열기');
+  const opened = [];
+  c.context.opened = opened; c.context.next = { ...next, key: 'the-new-one', title: '이어받은 일', phase: 'idle', updatedAt: 1 };
+  vm.runInContext('select = (key) => opened.push(key); allSessions = () => [next]; toast = (text) => opened.push(text);', c.context);
+  c.context.openHandedSession(s);
+  vm.runInContext('allSessions = () => [];', c.context);
+  c.context.openHandedSession(s);
+  assert.deepEqual(opened, ['the-new-one', '새 세션이 아직 목록에 없어요. 잠시 뒤 다시 눌러 주세요.']);
+});
+
 test('a recoverable closed Codex session connects from send without a separate plan sheet', async () => {
   const calls = [];
   const c = client(async (url, options) => {

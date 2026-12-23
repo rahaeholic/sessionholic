@@ -67,6 +67,12 @@ function home({ sessions = [], windows = [], accounts, phone = false, post, sear
 const settle = async () => { for (let i = 0; i < 12; i += 1) await Promise.resolve(); };
 const trust = (id, extra = {}) => ({ id, kind: 'trust', folder: `/w/${id}`, repository: '/srv/shop', fingerprint: `f${id}`, bot: '기디언', board: false, agent: 'claude', warnings: [], ...extra });
 
+test('다른 계정의 세션이 이어받은 일은 줄에 한마디로 보인다', async () => {
+  const h = home({ sessions: [session('막힌 일', 'run', { handedTo: { source: { id: 'n' }, at: 1 } }), session('보통 일', 'run')] });
+  h.draw(); await settle();
+  assert.equal(h.text('run').match(/다른 계정에서 이어서 하는 중/g).length, 1);
+});
+
 test('첫 화면은 답할 것, 돌고 있는 것, 고정, 최근 끝난 것 순서이고 최근 것은 접혀 있다', async () => {
   const h = home({ sessions: [session('끝', 'idle'), session('고정', 'idle', { pinned: true, updatedAt: 1 }), session('일', 'run', { openedBy: '듀엣' }), session('물음', 'ask'), session('옛것', 'idle', { updatedAt: 1 }), session('지움', 'run', { removed: true })] });
   h.draw(); await settle();

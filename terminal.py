@@ -96,7 +96,7 @@ FORGOTTEN_LIMIT = 1000
 HISTORY_LIMIT = 20000
 SCROLL_LIMIT = 200
 WHEEL_LIMIT = 40
-KEY_NAMES = frozenset(("Up", "Down", "Tab", "Enter"))
+KEY_NAMES = frozenset(("Up", "Down", "Tab", "Enter", "Escape"))
 KEY_LIMIT = 40
 # Evaluated by tmux immediately before dispatch. A launcher's own pane PID can
 # stay alive after its foreground Claude child has exited or left the tty.
@@ -1610,6 +1610,19 @@ class TerminalManager:
                 return None
             terminal = self._get(terminal_id)
             if recorded and terminal.record["metadata"].get("userInput"):
+                return None
+            self._end(terminal, "released")
+            row = self._public(terminal)
+        self._changed()
+        return row
+
+    def release_handed(self, terminal_id):
+        """End the window of a session another one carries on (session_handover.release decided it
+        may go); its row, or None when it is gone, being opened or not this board's."""
+        with self.lock:
+            terminal = self._get(terminal_id)
+            if (terminal.record.get("closed", False) or terminal.record["key"] in self.reservations
+                    or self._unrecorded(terminal) or self._foreign(terminal)):
                 return None
             self._end(terminal, "released")
             row = self._public(terminal)

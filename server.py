@@ -3765,7 +3765,7 @@ def display_stores(server):
     """The stores a snapshot is decorated with, in order, then the shared preferences, the
     saved prompts and the favorites' category names."""
     return (server.session_labels, server.session_seen, server.session_tidied, server.session_removed,
-            server.session_opened, server.session_pinned, server.session_openers,
+            server.session_opened, server.session_pinned, server.session_openers, server.session_handover,
             server.claude_plans, server.preferences, server.prompts,
             server.favorite_categories)
 
@@ -3870,7 +3870,7 @@ def history_rpc(server, source, args):
 
 # A snapshot field each display store adds; a body is kept only when every one read.
 STORE_FIELDS = ("sessionLabels", "sessionSeen", "sessionTidied", "sessionRemoved", "sessionOpened", "retainedCatalog", "retainedUserCatalog",
-                "favoriteCategories", "sessionOpeners",
+                "favoriteCategories", "sessionOpeners", "sessionHandover",
                 "sessionPinned", "quickReplyPreferences", "savedPrompts")
 
 
@@ -4709,6 +4709,21 @@ class Handler(BaseHTTPRequestHandler):
         self.server.board.changed(force=True)
         return result
 
+    def session_handover(self, data):
+        """Another session carries this one on: end its own window (action "release"), or name the
+        session that does (action "link", with its target)."""
+        import session_handover
+        action = data.get('action')
+        if (action not in ('release', 'link') or set(data) != {'source', 'action'} | ({'target'} if action == 'link' else set())):
+            raise ValueError('이어서 할 세션과 동작을 확인해 주세요.')
+        source = self.readable_source(data['source'])
+        self.server.workflow.ensure_direct_session(source)
+        if action == 'release':
+            return session_handover.release(self.server, source)
+        result = self.server.session_handover.link(source, self.listed_source(data['target']))
+        self.server.board.changed(force=True)
+        return {'handedTo': result['target'], 'at': result['at']}
+
     def listed_source(self, given):
         """The one listed row a browser's session reference names (a Claude conversation by
         its sessionId when it has no worker id), refusing a changed or ambiguous one."""
@@ -4918,7 +4933,8 @@ class Handler(BaseHTTPRequestHandler):
                 if url.path == "/api/waiting-windows":
                     return self.send_json(200, self.server.waiting_windows.list())
                 if url.path == "/api/usage" and self.server.usage is not None:
-                    return self.send_json(200, self.server.usage.snapshot(refresh=True))
+                    # ?peek=1: the kept values only; a program that watches them starts no reading.
+                    return self.send_json(200, self.server.usage.snapshot(refresh=parse_qs(url.query).get("peek") != ["1"]))
                 if url.path == "/api/hardware" and getattr(self.server, "hardware", None) is not None:
                     return self.send_json(200, self.server.hardware.snapshot(refresh=True))
                 if url.path == "/api/cli-status" and getattr(self.server, "cli_monitor", None) is not None:
@@ -5601,6 +5617,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, result)
             if path == "/api/session/label":
                 return self.send_json(200, self.session_label(data))
+            if path == "/api/session-handover":
+                return self.send_json(200, self.session_handover(data))
             if path == "/api/session-opener":
                 return self.send_json(200, self.session_opener(data))
             if path == "/api/session/seen":
@@ -6052,6 +6070,8 @@ def make_server(bind, port, board, token, terminals=None, workflow=None, state_d
     server.session_openers = SessionOpeners(state_dir)
     from claude_plans import ClaudePlans
     server.claude_plans = ClaudePlans(state_dir, getattr(board, "hosts", ()), usage)
+    from session_handover import SessionHandover
+    server.session_handover = SessionHandover(state_dir)
     server.session_auto_closed = SessionAutoClosed(state_dir)
     server.session_user_input = SessionUserInput(state_dir)
     server.session_tidied = SessionTidied(state_dir)
