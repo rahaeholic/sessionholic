@@ -1893,6 +1893,8 @@ class Workflow:
 
     def retain_listed(self, host, data):
         from session_recovery import ORIGIN_FIELDS
+        if getattr(self, "claude_plans", None) is not None:
+            self.claude_plans.observe(host, data)
         entries = []
         for agent in ("codex", "claude"):
             if ((data.get("sourceStatus") or {}).get(agent) or {}).get("ok") is False:
@@ -3763,7 +3765,8 @@ def display_stores(server):
     """The stores a snapshot is decorated with, in order, then the shared preferences, the
     saved prompts and the favorites' category names."""
     return (server.session_labels, server.session_seen, server.session_tidied, server.session_removed,
-            server.session_opened, server.session_pinned, server.session_openers, server.preferences, server.prompts,
+            server.session_opened, server.session_pinned, server.session_openers,
+            server.claude_plans, server.preferences, server.prompts,
             server.favorite_categories)
 
 
@@ -5172,7 +5175,7 @@ class Handler(BaseHTTPRequestHandler):
                 "retainedDisplayVersion": display_version, "retainedCatalog": retained_status}
 
     def retained_display_version(self):
-        stores = (self.server.session_removed, self.server.session_tidied)
+        stores = (self.server.session_removed, self.server.session_tidied, self.server.claude_plans)
         return hashlib.sha256(repr(tuple(store.state_key() for store in stores)).encode()).hexdigest()
 
     def recovery_sessions(self, after=None):
@@ -6047,6 +6050,8 @@ def make_server(bind, port, board, token, terminals=None, workflow=None, state_d
     server.session_seen = SessionSeen(state_dir)
     server.session_pinned = SessionPinned(state_dir)
     server.session_openers = SessionOpeners(state_dir)
+    from claude_plans import ClaudePlans
+    server.claude_plans = ClaudePlans(state_dir, getattr(board, "hosts", ()), usage)
     server.session_auto_closed = SessionAutoClosed(state_dir)
     server.session_user_input = SessionUserInput(state_dir)
     server.session_tidied = SessionTidied(state_dir)
@@ -6083,6 +6088,7 @@ def make_server(bind, port, board, token, terminals=None, workflow=None, state_d
         server.server_close()
         raise
     server.workflow = workflow if workflow is not None else Workflow(board, server.terminals, state_dir)
+    server.workflow.claude_plans = server.claude_plans
     if hasattr(board, "retain_listed") and hasattr(server.workflow, "retain_listed"):
         with board.lock:
             board.retain_listed = server.workflow.retain_listed

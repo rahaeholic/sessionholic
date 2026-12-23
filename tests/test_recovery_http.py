@@ -360,6 +360,21 @@ class RecoveryHttpTest(unittest.TestCase):
                 self.assertEqual(body['terminals'][0]['boardLauncher']['listedRow'], [HOST['name'], 'claude', index])
         self.assert_no_execution()
 
+    def test_plan_in_live_and_retained_lists(self):
+        raw = {'id': '', 'sessionId': SID, 'kind': 'interactive', 'cwd': '/fixture/work', 'pid': 9}
+        rows = collector.claude_session_rows([raw], [], {}, transcripts={})
+        with patch.object(self.httpd.claude_plans, 'launch_plan', return_value='max'), \
+                patch.object(self.board, 'runner', return_value={'codex': [], 'claude': rows}):
+            self.assertTrue(self.board.poll(HOST))
+        snapshot = self.snapshot()
+        self.assertEqual(snapshot['hosts'][0]['data']['claude'][0]['claudePlan'], 'max')
+        code, page = self.request('GET', '/api/session/retained')
+        self.assertEqual(code, 200)
+        for records in (snapshot['recoverySessions'], page['sessions']):
+            row = next(r for r in records if r.get('sessionId') == SID)
+            self.assertEqual(row['claudePlan'], 'max')
+            self.assertTrue(all('claudePlan' not in r for r in records if r['agent'] == 'codex'))
+
     def test_duplicate_interactive_pids_share_retained_mark(self):
         sid = '33333333-3333-4333-8333-333333333333'
         raw = {'id': '', 'sessionId': sid, 'kind': 'interactive', 'cwd': '/fixture/work'}

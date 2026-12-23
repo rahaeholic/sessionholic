@@ -1058,7 +1058,7 @@ class SnapshotResponseTest(unittest.TestCase):
     setUp = SessionLabelsHTTPTest.setUp
     tearDown = SessionLabelsHTTPTest.tearDown
     request = SessionLabelsHTTPTest.request
-    STORES = ('session_labels', 'session_seen', 'session_tidied', 'session_removed', 'session_opened', 'session_pinned', 'session_openers')
+    STORES = ('session_labels', 'session_seen', 'session_tidied', 'session_removed', 'session_opened', 'session_pinned', 'session_openers', 'claude_plans')
     FIELDS = ('sessionLabels', 'sessionSeen', 'sessionTidied', 'sessionRemoved', 'sessionOpened', 'sessionPinned', 'sessionOpeners')
 
     def counted(self):
@@ -1175,6 +1175,7 @@ class SnapshotResponseTest(unittest.TestCase):
         self.assertNotIn('sk-proj', rows['codex'][1]['originalTitle'])
         self.assertNotIn('displayTitle', rows['codex'][2])
         self.assertEqual(rows['claude'][0]['displayTitle'], 'Claude')
+        self.assertEqual(rows['claude'][0]['claudePlan'], 'unknown')
         self.assertEqual(rows['claude'][0]['boardSource']['id'], claude['sessionId'])
         self.assertIsNone(rows['claude'][0]['boardDuplicateOf'])
 
