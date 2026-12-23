@@ -309,7 +309,8 @@ def _launcher(value, home):
 def _usage(value, home):
     usage = _fields(value, ("provider", "resources", "python", "path", "codex", "codexHelper", "codexAccounts",
                             "claude", "claudeHelper", "personalClaudeHelper", "claudeLabels", "intervalSeconds", "manualIntervalSeconds",
-                            "accounts", "accountsHelper", "historyIntervalSeconds", "routingLog"))
+                            "accounts", "accountsHelper", "historyIntervalSeconds", "routingLog",
+                            "creditHelper", "creditAccount", "creditIntervalSeconds"))
     if usage.get("provider") != "helper":
         _error()
     result = {"provider": "helper", "resources": _location(usage.get("resources"), home),
@@ -371,6 +372,13 @@ def _usage(value, home):
         if len({card["id"] for card in cards}) != len(cards):
             _error()
         result["accounts"] = [dict(card) for card in cards]
+    credit = {"creditHelper", "creditAccount", "creditIntervalSeconds"} & set(usage)
+    if credit:
+        if not {"creditHelper", "creditAccount"} <= credit or usage["creditAccount"] not in [
+                card["id"] for card in result.get("accounts", ()) if card["kind"] == "claude"]:
+            _error()
+        result.update(creditHelper=_helper(usage["creditHelper"]), creditAccount=usage["creditAccount"],
+                      creditIntervalSeconds=_seconds(usage.get("creditIntervalSeconds", 1800), 1800, 86400))
     return result
 
 

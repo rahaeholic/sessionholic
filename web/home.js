@@ -246,6 +246,11 @@
     if (["runout", "empty", "save", "gain"].includes(account.state) || account.status === "stale") parts.push(chip);
     for (const row of account.scoped || []) if (Number.isFinite(row.remaining)) parts.push(`${row.label} 몫 ${row.remaining}% 남음`);
     if (account.parts?.duet > 0) parts.push(`듀엣이 ${account.parts.duet}% 씀`);
+    const credit = usageCreditLimit(account.freeCredit?.week, now), day = usageCreditLimit(account.freeCredit?.day, now);
+    if (credit && !credit.passed && !account.freeCredit.otherAccount) {
+      const out = credit.left && day && !day.passed && !day.left ? (day.time ? `(${day.time}까지 못 씀)` : "(24시간 한도 다 씀)") : "";
+      parts.push(`듀엣 크레딧 ${usageMoney(credit.left)} 남음${out}${account.freeCredit.old ? " · 오래된 값" : ""}`);
+    } else if (["login_required", "check_needed"].includes(account.freeCredit?.status)) parts.push(`듀엣 크레딧 ${USAGE_CREDIT_STATUS[account.freeCredit.status]}`);
     if (Number.isFinite(account.fiveHour?.remaining) && account.fiveHour.remaining < 30) parts.push(`5시간 한도 ${account.fiveHour.remaining}% 남음`);
     if (account.kind === "codex" && account.credits && Number(String(account.credits).replace(/,/g, "")) !== 0) parts.push(`크레딧 ${account.credits}`);
     if (reset > now && (reset - now < 86400000 || account.scoped?.length))

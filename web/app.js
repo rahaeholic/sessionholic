@@ -1490,7 +1490,7 @@ function beginAuthEpoch() {
 // deduplicates by requestId, are sent once more with a fresh token. A chat send
 // never is: it waits for a new press (sendChat).
 const CSRF_RETRY = new Set(["/api/chat/state", "/api/chat/prompt", "/api/chat/connect", "/api/plan", "/api/launch",
-  "/api/new-session", "/api/app-server", "/api/refresh", "/api/usage/refresh", "/api/hardware/refresh", "/api/cli-status/refresh",
+  "/api/new-session", "/api/app-server", "/api/refresh", "/api/usage/refresh", "/api/usage/credit-login", "/api/hardware/refresh", "/api/cli-status/refresh",
   "/api/hardware/agent-policy",
   "/api/push/subscribe", "/api/push/unsubscribe", "/api/session/seen", "/api/session/tidy", "/api/session/remove",
   "/api/session/opened", "/api/chat/warm", "/api/diagnostics/dictation", "/api/dictation/chunk",
@@ -2533,6 +2533,70 @@ function usageAlert(alert, account, now) {
   }
   return line;
 }
+// A credit only the account's web page shows (usage_credit.py). A limit whose reset has passed
+// since it was read says nothing about now: it waits for the next read.
+function usageMoney(value) {
+  return `US$${value.toLocaleString("en-US", { minimumFractionDigits: Number.isInteger(value) ? 0 : 2, maximumFractionDigits: 2 })}`;
+}
+function usageCreditLimit(limit, now) {
+  if (!limit) return null;
+  const reset = Date.parse(limit.resetsAt || ""), left = Math.max(0, Math.round((limit.limit - limit.used) * 100) / 100);
+  const time = Number.isFinite(reset) ? `${kstDayName(reset, now) === "오늘" ? "" : `${kstDayName(reset, now)} `}${kstDate(reset).time}` : "";
+  return { left, passed: reset <= now, time };
+}
+const USAGE_CREDIT_STATUS = { waiting: "읽는 중", login_required: "로그인 필요", check_needed: "확인 필요", unavailable: "못 읽음" };
+function usageCreditFacts(credit, now) {
+  if (!credit) return [["듀엣 무료 크레딧", "못 읽음 · 값이 안 와요", "muted"]];
+  const week = usageCreditLimit(credit.week, now), day = usageCreditLimit(credit.day, now), passed = "초기화 시각이 지나 다시 읽을게요";
+  if (!week) return [["듀엣 무료 크레딧", USAGE_CREDIT_STATUS[credit.status] || "못 읽음", "muted"]];
+  return [
+    ["듀엣 무료 크레딧", week.passed ? passed : `${usageMoney(week.left)} 남음 · 한도 ${usageMoney(credit.week.limit)}`, week.passed ? "muted" : !week.left && "red"],
+    ["크레딧 초기화", week.passed ? "지났어요" : week.time || "못 읽음", (week.passed || !week.time) && "muted"],
+    ["크레딧 24시간 한도", !day ? "못 읽음" : day.passed ? passed : day.left ? `${usageMoney(day.left)} 남음${day.time ? ` · ${day.time} 초기화` : ""}`
+      : `다 썼어요${day.time ? ` · ${day.time}부터 다시 써요` : ""}`, !day || day.passed ? "muted" : !day.left && "red"]];
+}
+// When the credit was read, what stands in the way, and the window to sign in with.
+function usageCreditNotes(credit, now) {
+  if (!credit) return [];
+  const notes = [], asks = ["login_required", "check_needed", "unavailable"].includes(credit.status);
+  if (credit.at) {
+    const at = credit.at * 1000, day = kstDayName(at, now);
+    notes.push(el("p", `usage-note${credit.old ? " usage-credit-old" : ""}`,
+      `크레딧은 ${day === "오늘" ? "" : `${day} `}${kstDate(at).time}에 읽었어요.${credit.old ? ` ${usageLeftTime(now - at)} 지난 값이에요.` : ""}`));
+  }
+  if (credit.otherAccount) notes.push(el("p", "usage-note usage-credit-old", "초기화 시각이 이 계정과 달라요. 다른 계정으로 로그인했을 수 있어요."));
+  if (credit.opening) notes.push(el("p", "usage-note", "이 하던일이 도는 맥 화면에 로그인 창을 띄웠어요. 로그인하면 창이 스스로 닫혀요."));
+  else if (asks || credit.otherAccount) {
+    const row = el("div", "usage-credit-login");
+    row.append(el("span", "usage-note", { login_required: "크레딧을 읽으려면 한 번 로그인해 주세요.", check_needed: "사람인지 확인하는 화면이 떠서 멈췄어요.",
+      unavailable: "크레딧을 새로 읽지 못했어요. 잠시 뒤 다시 읽어요." }[credit.status] || "계정을 바꾸려면 창을 열어 주세요."),
+      button(credit.status === "login_required" ? "로그인" : "창 열기", "secondary", openCreditLogin));
+    notes.push(row);
+  }
+  return notes;
+}
+async function openCreditLogin(event) {
+  const pressed = event?.currentTarget;
+  if (pressed) pressed.disabled = true;
+  try {
+    const data = await api("/api/usage/credit-login", { method: "POST", body: {} });
+    state.usage = data;
+    renderUsage(data);
+    followCreditLogin();
+  } catch (err) {
+    if (pressed) pressed.disabled = false;
+    toast(err.message || "로그인 창을 열지 못했어요.");
+  }
+}
+// The window closes itself: read on while the sheet shows it open.
+function followCreditLogin() {
+  clearTimeout(state.creditFollow);
+  state.creditFollow = setTimeout(async () => {
+    if (!$("usage-dialog")?.open || !state.usage?.accounts?.some((account) => account.freeCredit?.opening)) return;
+    await loadUsage();
+    followCreditLogin();
+  }, 5000);
+}
 function usageAccountFacts(account, now) {
   const five = account.fiveHour, fiveReset = Date.parse(five?.resetsAt || "");
   const fiveText = five ? `${five.remaining}% 남음${five.remaining < 100 && Number.isFinite(fiveReset) ? ` · ${kstDate(fiveReset).time} 초기화` : ""}` : null;
@@ -2545,7 +2609,7 @@ function usageAccountFacts(account, now) {
     ...(scoped.length ? scoped.map((row) => [`${row.label} 몫`, `${row.remaining}% 남음`, row.remaining < 15 && "red"])
       : [["페이블 몫", account.detailed ? "따로 없음" : login, "muted"]]),
     ["5시간 한도", fiveText || (account.detailed ? "지금 없음" : "못 읽음 · 값이 안 와요"), !five ? "muted" : five.remaining < 15 && "red"],
-    ["듀엣 무료 크레딧", "못 읽음 · 값이 안 와요", "muted"],
+    ...usageCreditFacts(account.freeCredit, now),
     ["추가 사용", account.extraUsage === true ? "켜짐" : account.extraUsage === false ? "꺼짐" : login, account.extraUsage !== true && "muted"]];
 }
 function usageAccountCard(account, now) {
@@ -2592,7 +2656,7 @@ function usageAccountCard(account, now) {
     row.append(el("dt", null, label), el("dd", look || null, value));
     facts.append(row);
   }
-  card.append(facts);
+  card.append(facts, ...usageCreditNotes(account.freeCredit, now));
   return card;
 }
 function usageAccounts(data) {

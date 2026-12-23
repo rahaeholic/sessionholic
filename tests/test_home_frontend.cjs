@@ -45,6 +45,7 @@ function home({ sessions = [], windows = [], accounts, phone = false, post, sear
     card: (s) => { const row = el('div', 'card-row'); row.card = el('button', 'card'); row.card.append(el('span', 'card-title', s.title)); row.dataset.sessionKey = s.key; row.dataset.sourceKey = s.id; row.append(row.card); return row; },
     updateCard() {}, cardBadge: () => ['열림'], cardLine: (text) => String(text || '').trim(), kstDayName: () => '오늘', kstDate: () => ({ time: '09:00', week: '일' }), ago: () => '방금',
     usageAccountState: (a) => ({ runout: ['내일 소진 예상', 'red'], ok: ['여유', 'green'] })[a.state] || ['못 읽음', ''], openUsage: () => calls.push('usage'),
+    USAGE_CREDIT_STATUS: { login_required: '로그인 필요' }, usageMoney: (value) => `US$${value}`, usageCreditLimit: (limit) => limit && { left: limit.limit - limit.used, passed: false, time: '14:40' },
     phoneLayout: () => phone, selectedSession: () => undefined, networkOffline: () => false, sheet: (id) => ({ open: () => { $(id).open = true; } }), closeSheet: (id) => { $(id).open = false; },
     openTerminal: (row) => calls.push(['terminal', row.id]), refreshTerminals: async () => {}, toast: (text) => calls.push(['toast', text]), openSettings() {},
     retainedPath: (after) => `/${after}${after.startsWith('q::') ? '' : '&after='}`,
@@ -139,6 +140,16 @@ test('남은 사용량은 계정마다 한 줄이고 누르면 사용량 화면�
     usage.querySelector('button').click();
     assert.deepEqual(h.calls, ['usage']);
   }
+});
+
+test('듀엣 크레딧은 그 계정 줄에 남은 금액과, 24시간 한도를 다 썼으면 언제까지 못 쓰는지 적는다', () => {
+  const line = (freeCredit) => { const h = home({ accounts: [{ name: '가', kind: 'claude', state: 'ok', weekly: { remaining: 80 }, freeCredit }] }); h.draw(); return h.$('detail').textContent; };
+  const week = { used: 150, limit: 500 };
+  assert.match(line({ status: 'ready', week, day: { used: 75, limit: 75 } }), /듀엣 크레딧 US\$350 남음\(14:40까지 못 씀\)/);
+  assert.match(line({ status: 'ready', week, day: { used: 5, limit: 75 }, old: true }), /듀엣 크레딧 US\$350 남음 · 오래된 값/);
+  assert.match(line({ status: 'login_required', week: null }), /듀엣 크레딧 로그인 필요/);
+  assert.doesNotMatch(line({ status: 'ready', week, otherAccount: true }), /듀엣 크레딧/);
+  assert.doesNotMatch(line(undefined), /듀엣 크레딧/);
 });
 
 test('작업을 열면 사용량이 목록 아래로 가고, 처음 읽은 사용량은 바로 나타난다', () => {

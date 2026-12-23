@@ -224,6 +224,21 @@ class UsageRouteTest(unittest.TestCase):
             self.assertEqual(response.status, 200)
             snapshot.assert_called_with(force=True)
 
+    def test_only_the_screen_opens_the_credit_sign_in_window(self):
+        class Credit:
+            opened = 0
+
+            def login(self):
+                self.opened += 1
+        meter = UsageMeter(config('/nonexistent'))
+        httpd = self.serve(meter)
+        headers = {'Authorization': 'Bearer ' + TOKEN, 'X-CSRF-Token': httpd.csrf, 'Content-Type': 'application/json'}
+        ask = lambda **extra: self.request(httpd, 'POST', '/api/usage/credit-login', {**headers, **extra}, b'{}')[0].status
+        self.assertEqual(ask(), 404, 'a board without a credit helper has no such route')
+        meter.credit = Credit()
+        self.assertEqual((ask(**{'X-Board-Program': 'robot'}), meter.credit.opened), (403, 0))
+        self.assertEqual((ask(), meter.credit.opened), (200, 1))
+
     def test_settings_section_builds_the_meter(self):
         with tempfile.TemporaryDirectory(dir='/tmp') as folder:
             home = Path(folder).resolve()

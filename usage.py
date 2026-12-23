@@ -30,6 +30,7 @@ no helper gave stays null; nothing is estimated in its place. Weekly readings ar
 state folder (`history`), and the pace is the decrease actually recorded there in the last 48
 hours and since the last reset, never an average assumed from the limit. A card's `at` is when its
 value was measured (a helper's `usage.captured_at`, or the token turn), not when the board asked.
+`creditHelper` adds `freeCredit` to one card (usage_credit.py).
 """
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -136,7 +137,7 @@ class UsageMeter:
     """Remaining limits from configured helpers, read only while a board is open."""
 
     def __init__(self, config, runner=None, clock=time.time, threaded=True, home=None, token_reader=None,
-                 history=None):
+                 history=None, credit=None):
         self.resources, self.python = Path(config["resources"]), Path(config["python"])
         self.path, self.home = config["path"], str(home if home is not None else Path.home())
         self.codex_helper, self.codex = config.get("codexHelper"), config.get("codex")
@@ -160,6 +161,7 @@ class UsageMeter:
         self.history = self.load_history() if self.cards else {}
         self.sources = {}
         self.stopped = threading.Event()
+        self.credit = credit  # usage_credit.CreditMeter
 
     def start_sampling(self):
         """With `historyIntervalSeconds`, one read that often even while no board is open:
@@ -203,6 +205,9 @@ class UsageMeter:
                   "error": self.error, "providers": copy.deepcopy(self.providers)}
         if self.cards:
             accounts = [self.card(card) for card in self.cards]
+            for account in accounts:
+                if self.credit and account["id"] == self.credit.account:
+                    account["freeCredit"] = self.credit.public(account["weekly"] if account["status"] == "ready" else None)
             result.update(accounts=accounts, alerts=self.alerts(accounts), routes=self.routes())
         return result
 

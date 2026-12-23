@@ -6733,6 +6733,9 @@ body.edge-settling :is(.app, .app > *, .list-pane, .detail-pane, .terminal-scree
 }
 .usage-account-facts dd.red { color: var(--red); }
 .usage-account-facts dd.muted { color: var(--label-2); font-weight: 400; }
+.usage-account .usage-note.usage-credit-old { color: var(--orange); }
+.usage-credit-login { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 8px; }
+.usage-credit-login button { flex-shrink: 0; min-height: var(--tap); }
 .usage-routes {
   margin: 0;
   padding: 2px 14px;

@@ -5580,6 +5580,11 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json(409, {"error": str(exc), "code": "window_changed", "dispatchState": "not_started"})
             if path == "/api/usage/refresh" and self.server.usage is not None:
                 return self.send_json(200, self.server.usage.snapshot(force=True))
+            if path == "/api/usage/credit-login" and getattr(self.server.usage, "credit", None) is not None:
+                if self.headers.get("X-Board-Program"):
+                    return self.send_json(403, {"error": "로그인 창은 화면에서 직접 열어 주세요."})
+                self.server.usage.credit.login()
+                return self.send_json(200, self.server.usage.snapshot())
             if path == "/api/hardware/refresh" and getattr(self.server, "hardware", None) is not None:
                 return self.send_json(200, self.server.hardware.snapshot(force=True))
             if path == "/api/hardware/agent-policy" and getattr(self.server, "hardware", None) is not None:
@@ -6135,7 +6140,11 @@ def main(argv=None):
     meter = None
     if config["usage"] is not None:
         from usage import UsageMeter
-        meter = UsageMeter(config["usage"], history=Path(args.state_dir) / "usage-history.jsonl" if args.state_dir else None)
+        credit = None
+        if "creditHelper" in config["usage"]:
+            from usage_credit import CreditMeter
+            credit = CreditMeter(config["usage"], Path(args.state_dir) / "usage-credit.json" if args.state_dir else None)
+        meter = UsageMeter(config["usage"], history=Path(args.state_dir) / "usage-history.jsonl" if args.state_dir else None, credit=credit)
     hardware = None
     if config["hardware"] is not None:
         from hardware_monitor import HardwareMonitor
@@ -6168,6 +6177,8 @@ def main(argv=None):
         httpd.session_history.start(lambda: history_candidates(httpd))
     if meter is not None:
         meter.start_sampling()
+        if meter.credit:
+            meter.credit.start()
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
