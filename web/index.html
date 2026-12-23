@@ -838,10 +838,15 @@
       </div>
       <h2 id="new-session-title">어느 기기에서 열까요?</h2>
       <div class="dialog-body">
-        <p class="new-session-note">기기의 실행 명령을 터미널로 엽니다. 프로젝트·에이전트·계정은 터미널 메뉴에서 고릅니다.</p>
+        <p id="new-session-note" class="new-session-note">기기의 실행 명령을 터미널로 엽니다. 프로젝트·에이전트·계정은 터미널 메뉴에서 고릅니다.</p>
         <p id="new-session-preset-label" class="theme-label">실행 설정</p>
         <div id="new-session-presets" class="theme-picker" role="radiogroup" aria-labelledby="new-session-preset-label"></div>
         <p id="new-session-preset-note" class="plan-preserve"></p>
+        <div id="auto-session" class="auto-session" hidden>
+          <label for="auto-session-task" class="theme-label">첫 지시</label>
+          <textarea id="auto-session-task" rows="5" maxlength="8000" placeholder="할 일을 적어 주세요"></textarea>
+          <button id="auto-session-start" class="primary" type="button" disabled>자동으로 열기</button>
+        </div>
         <div id="new-session-hosts" class="new-session-hosts"></div>
         <p id="new-session-error" class="error" role="alert" hidden></p>
       </div>

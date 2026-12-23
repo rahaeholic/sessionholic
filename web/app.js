@@ -1490,7 +1490,7 @@ function beginAuthEpoch() {
 // deduplicates by requestId, are sent once more with a fresh token. A chat send
 // never is: it waits for a new press (sendChat).
 const CSRF_RETRY = new Set(["/api/chat/state", "/api/chat/prompt", "/api/chat/connect", "/api/plan", "/api/launch",
-  "/api/new-session", "/api/app-server", "/api/refresh", "/api/usage/refresh", "/api/usage/device-login", "/api/usage/credit-login", "/api/hardware/refresh", "/api/cli-status/refresh",
+  "/api/new-session", "/api/auto-session", "/api/app-server", "/api/refresh", "/api/usage/refresh", "/api/usage/device-login", "/api/usage/credit-login", "/api/hardware/refresh", "/api/cli-status/refresh",
   "/api/hardware/agent-policy",
   "/api/push/subscribe", "/api/push/unsubscribe", "/api/session/seen", "/api/session/tidy", "/api/session/remove",
   "/api/session/opened", "/api/chat/warm", "/api/diagnostics/dictation", "/api/dictation/chunk",
@@ -1533,12 +1533,12 @@ const API_TIMEOUT_MS = { GET: 30000, POST: 45000 };
 // Each is longer than the server's own bound for that route.
 const API_PATH_TIMEOUT_MS = {
   "/api/capabilities": 90000, "/api/read": 45000, "/api/bot-requests/conversation": 90000, "/api/chat/send": 90000, "/api/chat/prompt": 60000,
-  "/api/plan": 120000, "/api/new-session": 120000, "/api/app-server": 200000, "/api/launch": 660000, "/api/chat/connect": 660000,
+  "/api/plan": 120000, "/api/new-session": 120000, "/api/auto-session": 90000, "/api/app-server": 200000, "/api/launch": 660000, "/api/chat/connect": 660000,
 };
 const API_TIMEOUT_MESSAGE = "응답이 늦어 기다리기를 멈췄습니다. 연결을 확인한 뒤 다시 시도해 주세요.";
 // Where the server may already have acted: say so instead of inviting a blind retry.
 const API_TIMEOUT_STARTED = "응답이 늦어 기다리기를 멈췄습니다. 이미 시작됐거나 전달됐을 수 있으니 목록과 터미널을 확인한 뒤 다시 시도해 주세요.";
-const API_STARTED_PATHS = new Set(["/api/launch", "/api/new-session", "/api/app-server", "/api/chat/prompt"]);
+const API_STARTED_PATHS = new Set(["/api/launch", "/api/new-session", "/api/auto-session", "/api/app-server", "/api/chat/prompt"]);
 function apiPathname(path) {
   return String(path).split("?")[0];
 }
@@ -16207,12 +16207,14 @@ async function startAppServer(s, trigger) {
 // are its own commands, so a preset never reaches them. The page's choice (state) is what is
 // sent; this browser remembers it (prefs).
 const NEW_SESSION_PRESETS = [
+  { id: "auto", label: "자동", note: "첫 지시를 보고 난이도를 정하고, 남은 사용량으로 계정과 모델을 고릅니다." },
   { id: "", label: "기본", note: "기기에 설정된 모델과 수준 그대로 시작합니다." },
   { id: "fast", label: "빠르게", note: "Claude는 Sonnet·보통으로 시작합니다(실행 명령이 지원할 때). Codex는 기기 설정 그대로입니다." },
   { id: "max", label: "최대", note: "Claude는 Opus·최대로 시작합니다(실행 명령이 지원할 때). Codex는 기기 설정 그대로입니다." },
 ];
 function newSessionPreset() {
   const id = state.newSessionPreset ?? prefs.get("newSessionPreset", "");
+  if (id === "auto" && !newSessionHosts().some((h) => h.autoSession)) return "";
   return NEW_SESSION_PRESETS.some((preset) => preset.id === id) ? id : "";
 }
 // The radios are made once and then only updated, so a keyboard choice keeps its focus.
@@ -16222,8 +16224,10 @@ function renderNewSessionPresets() {
   // Only a device that is not a PC takes a preset: with none, there is nothing to choose.
   const usable = newSessionHosts().some((host) => host.platform !== "windows" && host.newSession.available);
   for (const id of ["new-session-preset-label", "new-session-presets", "new-session-preset-note"]) $(id).hidden = !usable;
-  if (!box.presetInputs) {
-    box.presetInputs = NEW_SESSION_PRESETS.map((preset) => {
+  const options = NEW_SESSION_PRESETS.filter((item) => item.id !== "auto" || newSessionHosts().some((h) => h.autoSession));
+  if (box.presetInputs?.length !== options.length) {
+    box.replaceChildren();
+    box.presetInputs = options.map((preset) => {
       const option = el("label", "theme-option");
       const input = el("input");
       input.type = "radio"; input.name = "new-session-preset"; input.value = preset.id;
@@ -16244,7 +16248,57 @@ function renderNewSessionPresets() {
     input.disabled = !!state.newSessionBusy;
   }
   $("new-session-preset-note").textContent = NEW_SESSION_PRESETS.find((preset) => preset.id === current).note
-    + (current && newSessionHosts().some((host) => host.platform === "windows") ? " PC는 기기 설정 그대로 엽니다." : "");
+    + (current && current !== "auto" && newSessionHosts().some((host) => host.platform === "windows") ? " PC는 기기 설정 그대로 엽니다." : "");
+}
+// "자동": 기기 목록 대신 첫 지시 칸을 보인다. 계정·모델·난이도는 서버가 정한다.
+function renderAutoSession() {
+  const on = newSessionPreset() === "auto", busy = state.newSessionBusy === "auto";
+  $("auto-session").hidden = !on;
+  $("new-session-hosts").hidden = on;
+  $("new-session-note").hidden = on;
+  $("new-session-title").textContent = on ? "무엇을 시킬까요?" : "어느 기기에서 열까요?";
+  $("auto-session-task").disabled = busy;
+  $("auto-session-start").disabled = !!state.newSessionBusy || !$("auto-session-task").value.trim();
+  $("auto-session-start").textContent = busy ? "여는 중…" : "자동으로 열기";
+}
+const AUTO_SESSION_TRIES = 6;
+async function startAutoSession() {
+  const task = $("auto-session-task").value.trim();
+  if (!task || state.newSessionBusy) return;
+  const authEpoch = state.authEpoch;
+  // 같은 글이면 같은 요청이다: 답을 못 받고 다시 눌러도 두 번 열리지 않는다.
+  if (state.autoSession?.task !== task) state.autoSession = { task, requestId: requestId() };
+  const asked = state.autoSession;
+  state.newSessionBusy = "auto";
+  $("new-session-error").hidden = true;
+  renderNewSessionPresets();
+  renderNewSessionHosts();
+  try {
+    let result = null;
+    for (let n = 0; n < AUTO_SESSION_TRIES; n++) {
+      result = await api("/api/auto-session", { method: "POST", body: { task, requestId: asked.requestId }, authEpoch });
+      assertAuthEpoch(authEpoch);
+      if (result.state !== "starting") break;
+    }
+    if (result.state !== "started")
+      throw new Error(result.reason || "아직 여는 중이에요. 같은 내용으로 다시 누르면 이어서 확인해요.");
+    state.autoSession = null;
+    state.newSessionBusy = null;
+    $("auto-session-task").value = "";
+    closeSheet("new-session-dialog");
+    toast(`난이도 ${result.difficulty || "보통"} · ${result.agent === "codex" ? "Codex" : "Claude"} ${result.account || ""}로 열었어요.`);
+    await poll(true);
+    const row = allSessions().find((s) => s.agent === result.source?.agent && [s.id, s.sessionId].includes(result.source.id));
+    if (row) select(row.key);
+  } catch (err) {
+    if (authEpoch === state.authEpoch && !err.unauthorized && !err.staleAuth) {
+      $("new-session-error").textContent = err.message || "새 세션을 열지 못했습니다.";
+      $("new-session-error").hidden = false;
+    }
+  } finally {
+    if (state.newSessionBusy === "auto") state.newSessionBusy = null;
+    if ($("new-session-dialog").open) { renderNewSessionPresets(); renderNewSessionHosts(); }
+  }
 }
 function newSessionHosts() {
   return (state.capabilities?.hosts || []).filter((host) => host.newSession);
@@ -16264,6 +16318,7 @@ function newSessionHostMeta(host) {
   return `${status.label || "새 세션"} 실행` + (preset ? ` · ${preset.label}` : "");
 }
 function renderNewSessionHosts() {
+  renderAutoSession();
   const list = $("new-session-hosts");
   list.replaceChildren();
   for (const host of newSessionHosts()) {
@@ -18029,6 +18084,8 @@ window.addEventListener("DOMContentLoaded", () => {
   $("running-tidy").addEventListener("click", startTerminalTidy);
   $("new-session").addEventListener("click", () => openNewSession());
   $("new-session-close").addEventListener("click", () => closeNewSession());
+  $("auto-session-task").addEventListener("input", renderAutoSession);
+  $("auto-session-start").addEventListener("click", startAutoSession);
   $("action-close").addEventListener("click", () => closeActionSheet());
   for (const [id, close] of [["usage-dialog", () => closeSheet("usage-dialog", "usage")],
     ["hardware-dialog", () => closeSheet("hardware-dialog", "hardware")],

@@ -2281,6 +2281,7 @@ class Workflow:
         return discover_profiles()
 
     def capabilities(self):
+        import auto_session
         from launch import profile_metadata
         profiles = self.profiles()
         hosts = []
@@ -2313,7 +2314,7 @@ class Workflow:
                 # The terminal's keys follow the host (⌘ and ⌥ mean Windows keys there).
                 **({"platform": "windows"} if host.get("platform") == "windows" else {}),
                 # The board's own host: its terminals never depend on a connection to another.
-                **({"local": True} if host["local"] else {}),
+                **({"local": True, "autoSession": auto_session.available()} if host["local"] else {}),
                 "newSession": self.new_session_status(host, status["ok"]),
                 "agents": [{"id": agent, "label": "Claude Code" if agent == "claude" else "Codex",
                     "accounts": [{k: p.get(k) for k in ("id", "label", "available", "reason", "home",
@@ -5730,6 +5731,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, self.server.workflow.plan(data))
             if path == "/api/launch":
                 return self.send_json(200, self.server.workflow.launch(data.get("planId"), data.get("requestId")))
+            if path == "/api/auto-session":
+                import auto_session
+                return self.send_json(200, auto_session.start(data))
             if path == "/api/new-session":
                 return self.send_json(200, self.server.workflow.new_session(data))
             if path == "/api/app-server":

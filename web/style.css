@@ -1807,6 +1807,31 @@ button.host:focus-visible {
   font-size: var(--fs-sub);
   line-height: 1.4;
 }
+/* "자동": the first message in place of the device list. */
+.auto-session {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+}
+/* Device advice belongs to the device list. */
+.auto-session:not([hidden]) ~ :is(#launch-requirements, .acp-chat-new) {
+  display: none;
+}
+.auto-session .theme-label {
+  margin: 0;
+}
+.auto-session textarea {
+  width: 100%;
+  min-height: 120px;
+  padding: 12px 16px;
+  border: 1px solid var(--sep);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--label);
+  font-size: max(16px, var(--fs-body));
+  line-height: 1.5;
+  resize: vertical;
+}
 .new-session-hosts {
   border-radius: var(--radius);
   background: var(--surface);
