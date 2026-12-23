@@ -310,7 +310,7 @@ def _usage(value, home):
     usage = _fields(value, ("provider", "resources", "python", "path", "codex", "codexHelper", "codexAccounts",
                             "claude", "claudeHelper", "personalClaudeHelper", "claudeLabels", "intervalSeconds", "manualIntervalSeconds",
                             "accounts", "accountsHelper", "historyIntervalSeconds", "routingLog",
-                            "creditHelper", "creditAccount", "creditIntervalSeconds"))
+                            "creditHelper", "creditAccount", "creditIntervalSeconds", "deadlinesFile"))
     if usage.get("provider") != "helper":
         _error()
     result = {"provider": "helper", "resources": _location(usage.get("resources"), home),
@@ -358,6 +358,8 @@ def _usage(value, home):
         result["historyIntervalSeconds"] = _seconds(usage["historyIntervalSeconds"], 900, 86400)
     if "routingLog" in usage:
         result["routingLog"] = _location(usage["routingLog"], home)
+    if "deadlinesFile" in usage:
+        result["deadlinesFile"] = _location(usage["deadlinesFile"], home)
     if "accounts" in usage:
         cards = usage["accounts"]
         if not isinstance(cards, list) or not 0 < len(cards) <= 16:

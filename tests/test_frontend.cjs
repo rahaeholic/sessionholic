@@ -6945,6 +6945,18 @@ test('usage by account shows a card each, what was not read, at most two alerts 
   assert.match(textOf(c.get('usage-summary')), /CC\s*33%/, 'the chip stays as it was');
 });
 
+test('things with an end date: urgent ones first, all on their own card, gone when over', () => {
+  const c = client(undefined, noChatTimers), now = Date.now();
+  const card = (id, name) => ({ id, kind: 'codex', name, plan: null, use: null, note: null, at: now / 1000, status: 'ready', weekly: { remaining: 3, resetsAt: new Date(now + 9e8).toISOString() }, fiveHour: null, credits: '3,492', pace: null, state: 'ok' });
+  const item = (account, name, extra) => ({ account, kind: 'reset', name, left: '1개', until: new Date(now + 1e8).toISOString(), untilText: '12/25(금) 16:59', note: null, alert: null, soon: true, text: `${name} 문장: ${name} 할 일.`, ...extra });
+  c.renderUsage({ available: true, fetchedAt: now / 1000, providers: [{ id: 'claude', short: 'CC', label: 'Claude', remaining: 33, status: 'ready', rows: [] }], accounts: [card('a', '하나'), card('b', '둘')], alerts: [], routes: [],
+    deadlines: [item('a', '급한쿠폰', { alert: 'now' }), item('b', '크레딧몫', { kind: 'credits', left: '3,492', note: '확인 전' }), item('b', '먼것', { soon: false }), item('a', '지난것', { until: new Date(now - 1000).toISOString() })] });
+  const body = textOf(c.get('usage-body'));
+  assert.match(body, /^\s*급한쿠폰 문장.*크레딧몫 문장/);
+  assert.match(body, /급한쿠폰\s*1개 · 12\/25\(금\) 16:59까지/); assert.match(body, /크레딧몫\s*3,492 남음 · .*까지 \(확인 전\)/);
+  assert.match(body, /먼것\s*1개/); assert.doesNotMatch(body, /먼것 문장|지난것|undefined|null/);
+});
+
 test('a credit read from the web page: what is left, when it is back, how old it is, and the way to sign in', async () => {
   const calls = [];
   const c = client(async (url, options) => { calls.push([url, options?.method]); return { ok: true, status: 200, json: async () => ({ available: true, providers: [], accounts: [] }) }; }, noChatTimers);

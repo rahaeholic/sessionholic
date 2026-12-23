@@ -45,7 +45,7 @@ function home({ sessions = [], windows = [], accounts, phone = false, post, sear
     card: (s) => { const row = el('div', 'card-row'); row.card = el('button', 'card'); row.card.append(el('span', 'card-title', s.title)); row.dataset.sessionKey = s.key; row.dataset.sourceKey = s.id; row.append(row.card); return row; },
     updateCard() {}, cardBadge: () => ['열림'], cardLine: (text) => String(text || '').trim(), kstDayName: () => '오늘', kstDate: () => ({ time: '09:00', week: '일' }), ago: () => '방금',
     usageAccountState: (a) => ({ runout: ['내일 소진 예상', 'red'], ok: ['여유', 'green'] })[a.state] || ['못 읽음', ''], openUsage: () => calls.push('usage'),
-    USAGE_CREDIT_STATUS: { login_required: '로그인 필요' }, usageMoney: (value) => `US$${value}`, usageCreditLimit: (limit) => limit && { left: limit.limit - limit.used, passed: false, time: '14:40' },
+    usageDeadlines: (data) => data?.deadlines || [], USAGE_CREDIT_STATUS: { login_required: '로그인 필요' }, usageMoney: (value) => `US$${value}`, usageCreditLimit: (limit) => limit && { left: limit.limit - limit.used, passed: false, time: '14:40' },
     phoneLayout: () => phone, selectedSession: () => undefined, networkOffline: () => false, sheet: (id) => ({ open: () => { $(id).open = true; } }), closeSheet: (id) => { $(id).open = false; },
     openTerminal: (row) => calls.push(['terminal', row.id]), refreshTerminals: async () => {}, toast: (text) => calls.push(['toast', text]), openSettings() {},
     retainedPath: (after) => `/${after}${after.startsWith('q::') ? '' : '&after='}`,
@@ -150,6 +150,14 @@ test('듀엣 크레딧은 그 계정 줄에 남은 금액과, 24시간 한도를
   assert.match(line({ status: 'login_required', week: null }), /듀엣 크레딧 로그인 필요/);
   assert.doesNotMatch(line({ status: 'ready', week, otherAccount: true }), /듀엣 크레딧/);
   assert.doesNotMatch(line(undefined), /듀엣 크레딧/);
+});
+
+test('기한이 급한 것은 그 계정 줄에도 짧게 나온다', () => {
+  const h = home({ accounts: [{ id: 'a', name: '가', kind: 'claude', state: 'ok', weekly: { remaining: 3 } }, { id: 'b', name: '나', kind: 'claude', state: 'ok', weekly: { remaining: 60 } }] });
+  h.state.usage.deadlines = [{ account: 'a', alert: 'now', text: '가: 지금 쿠폰 쓰기. 주간 3% 남았고 12/25(금) 16:59까지예요.' }, { account: 'b', alert: null, text: '나: 쿠폰 1개, 12/25(금)까지 써야 해요.' }];
+  h.draw();
+  assert.match(h.$('detail').textContent, /지금 쿠폰 쓰기/);
+  assert.doesNotMatch(h.$('detail').textContent, /16:59|써야 해요/);
 });
 
 test('작업을 열면 사용량이 목록 아래로 가고, 처음 읽은 사용량은 바로 나타난다', () => {

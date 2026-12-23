@@ -1,0 +1,90 @@
+"""What an account holds that ends on a day: a limit reset to press, credits to use up.
+
+`usage.deadlinesFile` names a JSON list the owner keeps by hand. It is read again for every
+answer, so an entry that was used is taken out without a restart:
+
+    [{account: <card id>, kind: "reset" | "credits", name, until: ISO time with an offset,
+      count, useBelow, remindFrom, note}]
+
+`credits` shows the card's own balance as what is left, `reset` its `count`. Nothing here presses
+or spends anything. `alert` is "now" when the weekly limit is under `useBelow` percent and "remind"
+from `remindFrom` on. An entry is gone once `until` passes, or with nothing left.
+"""
+from datetime import datetime, timedelta, timezone
+import json
+from pathlib import Path
+
+KST = timezone(timedelta(hours=9))
+SOON = 14 * 86400
+FIELDS = {"account", "kind", "name", "until", "count", "useBelow", "remindFrom", "note"}
+
+
+def _time(value):
+    try:
+        at = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return at if at.tzinfo else None
+    except (AttributeError, ValueError):
+        return None
+
+
+def _number(value, low, high):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and low <= value <= high
+
+
+def entry(row):
+    """The entry with its times parsed, or None when any of it is unclear."""
+    if (not isinstance(row, dict) or set(row) - FIELDS or row.get("kind") not in ("reset", "credits")
+            or any(not isinstance(row.get(key), str) or not 0 < len(row[key]) <= 60 for key in ("account", "name"))
+            or not isinstance(row.get("note", ""), str) or len(row.get("note", "")) > 100
+            or row["kind"] == "reset" and not (isinstance(row.get("count"), int) and _number(row["count"], 0, 99))
+            or "useBelow" in row and not _number(row["useBelow"], 0, 100)):
+        return None
+    until, remind = _time(row.get("until")), _time(row.get("remindFrom"))
+    return None if until is None or "remindFrom" in row and remind is None else {**row, "until": until, "remindFrom": remind}
+
+
+def load(path):
+    """(entries, whether all of the file could be read)."""
+    try:
+        rows = json.loads(Path(path).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return [], True
+    except (OSError, ValueError):
+        return [], False
+    found = [entry(row) for row in rows] if isinstance(rows, list) and len(rows) <= 50 else [None]
+    return [row for row in found if row], None not in found
+
+
+def when(at):
+    """12/25(금) 16:59; the last minute of a day is just the day."""
+    at = at.astimezone(KST)
+    day = f"{at.month}/{at.day}({'월화수목금토일'[at.weekday()]})"
+    return day if (at.hour, at.minute) == (23, 59) else f"{day} {at:%H:%M}"
+
+
+def public(entries, accounts, now):
+    cards, out = {card["id"]: card for card in accounts}, []
+    for row in sorted(entries, key=lambda row: row["until"]):
+        card, left_s = cards.get(row["account"]), row["until"].timestamp() - now
+        if card is None or left_s <= 0:
+            continue
+        left = f"{row['count']}개" if row["kind"] == "reset" else card.get("credits")
+        if left in ("0개", "0"):
+            continue
+        weekly, alert = card.get("weekly") or {}, None
+        fresh = card["status"] == "ready" and (_time(weekly.get("resetsAt")) or row["until"]).timestamp() > now
+        percent = weekly.get("remaining") if fresh else None
+        end = when(row["until"])
+        if "useBelow" in row and percent is not None and percent < row["useBelow"]:
+            alert = "now"
+            text = f"지금 {row['name']} 쓰기. 주간 {percent}% 남았고 {end}까지예요."
+        elif row["remindFrom"] and row["remindFrom"].timestamp() <= now:
+            alert = "remind"
+            today = row["until"].astimezone(KST).date() == datetime.fromtimestamp(now, KST).date()
+            text = f"{'오늘 ' + format(row['until'].astimezone(KST), '%H:%M') if today else end} 전에 {row['name']} 쓰기."
+        else:
+            text = f"{row['name']} {left or '남은 양 못 읽음'}, {end}까지 써야 해요."
+        out.append({"account": row["account"], "accountName": card["name"], "kind": row["kind"], "name": row["name"], "left": left,
+                    "until": row["until"].astimezone(KST).isoformat(), "untilText": end, "note": row.get("note") or None,
+                    "alert": alert, "soon": left_s <= SOON, "text": f"{card['name']}: {text}"})
+    return sorted(out, key=lambda row: {"now": 0, "remind": 1}.get(row["alert"], 2))

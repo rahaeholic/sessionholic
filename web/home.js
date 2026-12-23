@@ -244,6 +244,7 @@
     const chip = usageAccountState(account, now)[0], reset = Date.parse(account.weekly?.resetsAt || "");
     const parts = [];
     if (["runout", "empty", "save", "gain"].includes(account.state) || account.status === "stale") parts.push(chip);
+    for (const item of usageDeadlines(state.usage)) if (item.alert && item.account === account.id) parts.push(item.text.slice(item.text.indexOf(": ") + 2).split(". ")[0].replace(/\.$/, ""));
     for (const row of account.scoped || []) if (Number.isFinite(row.remaining)) parts.push(`${row.label} 몫 ${row.remaining}% 남음`);
     if (account.parts?.duet > 0) parts.push(`듀엣이 ${account.parts.duet}% 씀`);
     const credit = usageCreditLimit(account.freeCredit?.week, now), day = usageCreditLimit(account.freeCredit?.day, now);

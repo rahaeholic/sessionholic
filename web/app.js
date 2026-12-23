@@ -2597,6 +2597,19 @@ function followCreditLogin() {
     followCreditLogin();
   }, 5000);
 }
+// What ends on a day (usage_deadlines.py). The board writes the sentence; the user does the using.
+function usageDeadlines(data) {
+  return Array.isArray(data?.deadlines) ? data.deadlines.filter((item) => Date.parse(item.until) > Date.now()) : [];
+}
+function usageDeadlineLine(item) {
+  const line = el("p", null), at = item.text.indexOf(": ") + 2;
+  if (item.alert) line.append(el("strong", null, item.text));
+  else line.append(el("strong", null, item.text.slice(0, at)), el("span", null, item.text.slice(at)));
+  return line;
+}
+function usageDeadlineFact(item) {
+  return [item.name, `${item.left == null ? "못 읽음" : item.kind === "credits" ? `${item.left} 남음` : item.left} · ${item.untilText}까지${item.note ? ` (${item.note})` : ""}`, item.alert && "red"];
+}
 function usageAccountFacts(account, now) {
   const five = account.fiveHour, fiveReset = Date.parse(five?.resetsAt || "");
   const fiveText = five ? `${five.remaining}% 남음${five.remaining < 100 && Number.isFinite(fiveReset) ? ` · ${kstDate(fiveReset).time} 초기화` : ""}` : null;
@@ -2612,7 +2625,7 @@ function usageAccountFacts(account, now) {
     ...usageCreditFacts(account.freeCredit, now),
     ["추가 사용", account.extraUsage === true ? "켜짐" : account.extraUsage === false ? "꺼짐" : login, account.extraUsage !== true && "muted"]];
 }
-function usageAccountCard(account, now) {
+function usageAccountCard(account, now, deadlines = []) {
   const card = el("section", "usage-account"), [chip, tone] = usageAccountState(account, now);
   const head = el("div", "usage-account-head"), name = el("div");
   name.append(el("h4", null, account.name), el("p", "usage-note", [account.plan, account.use].filter(Boolean).join(" · ")));
@@ -2651,7 +2664,7 @@ function usageAccountCard(account, now) {
   if (account.status === "stale") card.append(el("p", "usage-note", `${kstShort(new Date(account.at * 1000).toISOString())}에 읽은 값이에요. 새로 읽지 못했어요(${account.note || "조회 실패"}).`));
   else if (now - account.at * 1000 > 1200000) card.append(el("p", "usage-note", `${kstShort(new Date(account.at * 1000).toISOString())}에 읽은 값이에요.`));
   const facts = el("dl", "usage-account-facts");
-  for (const [label, value, look] of usageAccountFacts(account, now)) {
+  for (const [label, value, look] of [...usageAccountFacts(account, now), ...deadlines.map(usageDeadlineFact)]) {
     const row = el("div");
     row.append(el("dt", null, label), el("dd", look || null, value));
     facts.append(row);
@@ -2661,7 +2674,11 @@ function usageAccountCard(account, now) {
 }
 function usageAccounts(data) {
   const now = Date.now(), sections = [], accounts = data.accounts;
-  const alerts = (data.alerts || []).map((alert) => usageAlert(alert, accounts.find((item) => item.id === alert.id), now)).filter(Boolean);
+  const deadlines = usageDeadlines(data);
+  const alerts = [...deadlines.filter((item) => item.alert).map(usageDeadlineLine),
+    ...(data.alerts || []).map((alert) => usageAlert(alert, accounts.find((item) => item.id === alert.id), now)).filter(Boolean),
+    ...deadlines.filter((item) => !item.alert && item.soon).map(usageDeadlineLine)];
+  if (data.deadlinesReadable === false) alerts.push(el("p", "usage-note", "기한 목록 파일에 읽지 못한 줄이 있어요."));
   if (alerts.length) {
     const box = el("div", "usage-alerts");
     box.append(...alerts);
@@ -2673,7 +2690,7 @@ function usageAccounts(data) {
     const section = el("section", "usage-group"), grid = el("div", "usage-grid");
     section.append(el("h3", null, title));
     if (title === groups[0][0]) section.append(el("p", "usage-note", "막대의 세로선은 초기화까지 남은 시간이에요. 남은 양이 선보다 짧으면 모자랄 수 있어요."));
-    grid.append(...items.map((item) => usageAccountCard(item, now)));
+    grid.append(...items.map((item) => usageAccountCard(item, now, deadlines.filter((row) => row.account === item.id))));
     section.append(grid);
     sections.push(section);
   }
