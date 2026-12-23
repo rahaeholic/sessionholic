@@ -1229,7 +1229,7 @@ function requestSessionOpen(url) {
   let after;
   try { after = new URL(url, globalThis.location?.origin || "http://board.invalid").searchParams.get("retainedAfter"); }
   catch { /* requestedSessionFrom already validated the session link. */ }
-  state.openRequest = { key, until: Date.now() + 120000, ...(after && /^(?:[1-9][0-9]{0,18}|q:.{1,100})$/.test(after) ? { after } : {}) };
+  state.openRequest = { key, until: Date.now() + 120000, ...(after && /^(?:[1-9][0-9]{0,18}|q:(?:[0-9]+-[0-9]+)?:.{1,100})$/.test(after) ? { after } : {}) };
   openRequestedSession();
   return true;
 }
@@ -1273,7 +1273,7 @@ function openSessionWindow(s) {
   url.searchParams.set("window", "1"); url.searchParams.set("session", s.key);
   const page = state.retainedPage;
   if (page && page.version === state.snapshot?.retainedDisplayVersion &&
-      page.rows.some((row) => sameRecoverySource(row, s))) url.searchParams.set("retainedAfter", page.after);
+      page.rows.some((row) => sameRecoverySource(row, s))) url.searchParams.set("retainedAfter", page.placeOf?.(s) || page.after);
   let opened;
   try {
     // Open synchronously from the click. Detach before navigating, while the
@@ -2164,7 +2164,7 @@ function groupOf(s, now = state.snapshot?.serverTime || Date.now() / 1000) {
 function sessionRecentAt(s) {
   return Math.max(Number(s.updatedAt) || 0, Number(s.openedAt) || 0, state.openedLocal?.get(s.key) || 0);
 }
-function matches(s, now, { phase = true, category = true, initiator = true, old = state.showOld, bots = false } = {}) {
+function matches(s, now, { phase = true, category = true, initiator = true, old = state.showOld, bots = false, named = false, gone = false } = {}) {
   // A bot picked in 시작 주체 lists the sessions it opened (its requests' own too) in any tab.
   const bot = botFilter();
   if (!bot && !bots && botRequestForNative(sourceOf(s))) return false;
@@ -2183,7 +2183,7 @@ function matches(s, now, { phase = true, category = true, initiator = true, old 
   }
   // An explicit removal takes precedence over status, search and the age filter.
   const removed = sessionRemoved(s);
-  if (removed && !state.showRemoved) return false;
+  if (removed && !state.showRemoved && !gone) return false;
   if (s.retained && sessionTidied(s) && !old && !removed) return false;
   if (
     !old && !removed && !sessionPinned(s) &&
@@ -2191,7 +2191,7 @@ function matches(s, now, { phase = true, category = true, initiator = true, old 
     (!s.retained && now - sessionRecentAt(s) > RECENT_SECONDS || (sessionTidied(s) && !state.search))
   )
     return false;
-  if (!state.search) return true;
+  if (!state.search || named) return true;
   const q = state.search.toLocaleLowerCase();
   if (window.SessionholicGoals?.sessionMatches?.(s, q)) return true;
   return [
@@ -2222,6 +2222,12 @@ function renderRetainedPager() {
   previous.disabled = next.disabled = !!state.retainedLoading;
   $("retained-status").textContent = state.retainedLoading ? "이전 작업을 불러오는 중…" : state.retainedError || "";
 }
+// A page's place is the list's cursor, or "q:<cursor>:<name>" in the records found by a name.
+function retainedPath(after) {
+  const [, cursor, name] = /^q:([^:]*):(.+)$/.exec(after) || [];
+  return `/api/session/retained?${name ? `q=${encodeURIComponent(name)}` : ""}${name && cursor ? "&" : ""}${
+    cursor || !name ? `after=${encodeURIComponent(name ? cursor : after)}` : ""}`;
+}
 async function loadRetainedPage(after, back = []) {
   if (!state.authenticated || state.retainedLoading) return;
   const authEpoch = state.authEpoch, run = {};
@@ -2230,7 +2236,7 @@ async function loadRetainedPage(after, back = []) {
   state.retainedLoading = run; state.retainedError = "";
   renderRetainedPager();
   try {
-    const result = await api(`/api/session/retained?${String(after).startsWith("q:") ? `q=${encodeURIComponent(after.slice(2))}` : `after=${encodeURIComponent(after)}`}`, { authEpoch });
+    const result = await api(retainedPath(after), { authEpoch });
     if (state.retainedLoading !== run || authEpoch !== state.authEpoch) return;
     if (result.displayVersion !== state.snapshot?.retainedDisplayVersion) {
       state.retainedError = "목록 표시 상태가 바뀌었습니다. 다시 눌러 주세요.";
@@ -17331,7 +17337,8 @@ async function pollOnce(refresh = false, { capabilities = true } = {}) {
     const retainedPage = state.retainedPage;
     state.snapshot = snapshot;
     if (retainedPage && retainedPage.version !== snapshot.retainedDisplayVersion && !state.retainedLoading)
-      loadRetainedPage(retainedPage.after, retainedPage.back);
+      if (retainedPage.reload) retainedPage.reload();
+      else loadRetainedPage(retainedPage.after, retainedPage.back);
     if (snapshot.quickReplyPreferences) adoptQuickReplyPreferences(snapshot.quickReplyPreferences);
     serverBooted(snapshot?.bootId);
     if (Number.isInteger(snapshot?.version)) state.snapshotVersion = snapshot.version;

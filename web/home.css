@@ -17,6 +17,7 @@
 .find-panel .search-wrap { border: 1px solid var(--sep-strong); background: var(--surface); }
 .find-status { margin: 10px 4px 0; color: var(--label-2); font-size: var(--fs-sub); }
 
+.home-more { width: 100%; margin: 0 0 22px; color: var(--label); }
 .home-section, .home-usage { margin: 0 0 22px; }
 .home-head { display: flex; align-items: baseline; gap: 8px; margin: 0 0 10px; color: var(--label); font-size: var(--fs-head); font-weight: 700; line-height: 1.4; }
 .home-count { color: var(--label-2); font-size: var(--fs-body); font-weight: 400; font-variant-numeric: tabular-nums; }

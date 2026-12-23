@@ -47,12 +47,13 @@ function home({ sessions = [], windows = [], accounts, phone = false, post, sear
     usageAccountState: (a) => ({ runout: ['내일 소진 예상', 'red'], ok: ['여유', 'green'] })[a.state] || ['못 읽음', ''], openUsage: () => calls.push('usage'),
     phoneLayout: () => phone, selectedSession: () => undefined, networkOffline: () => false, sheet: (id) => ({ open: () => { $(id).open = true; } }), closeSheet: (id) => { $(id).open = false; },
     openTerminal: (row) => calls.push(['terminal', row.id]), refreshTerminals: async () => {}, toast: (text) => calls.push(['toast', text]), openSettings() {},
+    retainedPath: (after) => `/${after}${after.startsWith('q::') ? '' : '&after='}`,
     matches: (s) => s.title.includes(state.search), renderCounts() {}, renderFilters() {}, renderRecoveries() {}, resetFilters: () => context.window.SessionholicHome.render(sessions, NOW),
     renderGroups: (shown) => { calls.push(['found', shown.map((s) => s.id)]); $('groups').replaceChildren(); },
     api: async (url, options = {}) => {
       if (options.method === 'POST' && url === '/api/waiting-windows') { calls.push(options.body); return post(options.body); }
       if (url === '/api/chat/state') return { prompt: { question: '배포할까요?' } };
-      if (url.startsWith('/api/session/retained')) { calls.push(url); return search?.(url) || { sessions: [] }; }
+      if (url.startsWith('/q:')) { calls.push(url); return search?.(url) || { sessions: [] }; }
       return { windows };
     } };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../web/home.js'), 'utf8'), context);
@@ -156,17 +157,27 @@ test('터미널을 보던 작업에서 첫 화면으로 돌아오면 사용량�
   assert.equal(h.$('detail').className, 'detail-pane');
 });
 
-test('찾기는 글자를 넣었을 때만 결과를 보이고, 이전 기록은 서버에서 이름으로 찾는다', async () => {
-  const h = home({ sessions: [session('배포', 'idle')], search: () => ({ sessions: [{ id: 'old', host: 'desk', agent: 'claude', title: '옛 배포' }], displayVersion: 'v1' }) });
+test('찾기는 글자를 넣었을 때만 결과를 보이고, 이전 기록은 서버에서 끝까지 이어서 찾는다', async () => {
+  const row = (id) => ({ id, host: 'desk', agent: 'claude', title: id });
+  const h = home({ sessions: [session('배포', 'idle')], search: (url) => url.includes('after=') ? { sessions: [row('old2')], nextCursor: null, displayVersion: 'v1' } : { sessions: [row('old')], nextCursor: '5-2', displayVersion: 'v1' } });
   h.draw(); h.$('find-open').click();
   assert.equal(h.$('find-panel').hidden, false);
   assert.ok(h.section('ask'), 'an empty search keeps the first screen');
   h.state.search = '배포'; h.draw();
   assert.deepEqual(h.calls, [['found', ['배포']]]);
   h.timers.at(-1)(); await settle();
-  assert.equal(h.calls[1], `/api/session/retained?q=${encodeURIComponent('배포')}`);
-  assert.deepEqual([...h.state.retainedPage.rows].map((row) => row.id), ["old"]);
-  assert.equal(h.state.retainedPage.after, 'q:배포', 'a changed list or a new window reads the same search again');
+  assert.ok(h.calls.includes('/q::배포'));
+  const more = h.named(h.$('groups'), '더 오래된 것 보기');
+  assert.ok(more, 'more is offered while the board has more');
+  more.click(); await settle();
+  assert.ok(h.calls.includes('/q:5-2:배포&after='));
+  assert.deepEqual([...h.state.retainedPage.rows].map((item) => item.id), ['old', 'old2']);
+  assert.equal(h.state.retainedPage.placeOf(row('old2')), 'q:5-2:배포', 'a new window reads the page its row is on');
+  assert.equal(h.named(h.$('groups'), '더 오래된 것 보기'), undefined);
+  h.calls.length = 0; h.state.retainedPage.reload(); await settle(); await settle();
+  assert.equal(h.calls.filter((call) => typeof call === 'string').length, 2, 'a changed list reads every shown page again');
+  assert.deepEqual([...h.state.retainedPage.rows].map((item) => item.id), ['old', 'old2']);
+  assert.match(h.$('groups').textContent, /여기서 열 수 없는 기록/, 'a found record the list cannot hold is still named');
   h.$('find-open').click();
   assert.equal(h.state.search, ''); assert.equal(h.state.retainedPage, null);
   assert.ok(h.section('ask'));
@@ -175,7 +186,9 @@ test('찾기는 글자를 넣었을 때만 결과를 보이고, 이전 기록은
 test('기기가 끊겼을 때만 맨 위에 한 줄이 나온다', () => {
   const h = home({ sessions: [session('일', 'run')] }); h.draw();
   assert.equal(h.$('home-down').hidden, true);
-  h.state.snapshot.hosts[0].ok = false; h.draw();
+  Object.assign(h.state.snapshot.hosts[0], { ok: false, refreshing: true, fetchedAt: 1 }); h.draw();
+  assert.equal(h.$('home-down').hidden, true, 'a board that has just started has not lost the device');
+  h.state.snapshot.hosts[0].error = '연결 실패'; h.draw();
   assert.equal(h.$('home-down').hidden, false);
   assert.match(h.$('home-down').textContent, /책상 연결이 끊겼어요/);
 });

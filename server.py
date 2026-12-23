@@ -4832,7 +4832,7 @@ class Handler(BaseHTTPRequestHandler):
                     from session_recovery import RecoveryError
                     try:
                         display_version = self.retained_display_version()
-                        rows, next_cursor = (self.find_retained(query["q"]), None) if "q" in query \
+                        rows, next_cursor = self.find_retained(query["q"], query.get("after")) if "q" in query \
                             else self.recovery_sessions(query.get("after"))
                     except RecoveryError as exc:
                         return self.send_json(exc.status, exc.payload)
@@ -5117,23 +5117,18 @@ class Handler(BaseHTTPRequestHandler):
         records, next_cursor = self.server.workflow.recoveries.page(after)
         return self.server.acp_chat.drop_owned(self.decorate_recoveries(records)), next_cursor
 
-    def find_retained(self, text):
-        """Kept conversations by name: the saved title, or the one the board shows for it."""
+    def find_retained(self, text, after=None):
+        """Kept conversations by name: the saved title, or any the board shows for it."""
         needle = " ".join(str(text or "").split()).lower()
         named = []
-        if needle:
-            try:
-                named += [label["source"] for label in self.server.session_labels.named(needle)]
-                origins = self.retained_gideon_origins({})
-                tasks = origins.get("tasks") or {}
-                named += [row["source"] for row in origins.get("sessions") or []
-                          if needle in str(row.get("taskTitle") or (tasks.get(row.get("taskId")) or {}).get("title") or "").lower()]
-            except (GoalError, ValueError, RuntimeError, OSError, KeyError, AttributeError):
-                pass  # The saved titles are still searched.
-        records = self.server.workflow.recoveries.search(text, named[:self.FIND_NAMED])
-        return self.server.acp_chat.drop_owned(self.decorate_recoveries(records))
-
-    FIND_NAMED = 40
+        for store in (self.server.session_labels, self.server.session_labels.initial_titles):
+            named += [label["source"] for label in store.named(needle)] if needle else []
+        origins = self.retained_gideon_origins({}) if needle else {}
+        tasks = origins.get("tasks") or {}
+        named += [row["source"] for row in origins.get("sessions") or [] if isinstance(row.get("source"), dict)
+                  and needle in str(row.get("taskTitle") or (tasks.get(row.get("taskId")) or {}).get("title") or "").lower()]
+        records, next_cursor = self.server.workflow.recoveries.search(text, named, after)
+        return self.server.acp_chat.drop_owned(self.decorate_recoveries(records)), next_cursor
 
     def decorate_recoveries(self, records):
         hosts = {h["name"]: {"name": h["name"], "data": {"claude": [], "codex": []}}

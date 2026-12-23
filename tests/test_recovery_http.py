@@ -787,7 +787,28 @@ class RecoveryHttpTest(unittest.TestCase):
         self.httpd.session_labels.set(self.native, '새 이름')
         self.assertEqual(found('새 이름'), [SID])
         self.assertEqual(self.request('GET', '/api/session/retained?' + urlencode({'q': 'x' * 101}))[0], 400)
+        self.assertEqual(self.request('GET', '/api/session/retained?' + urlencode({'q': 'saved', 'after': 'x'}))[0], 400)
         self.assert_no_execution()
+
+    def test_a_name_search_reaches_every_kept_record_page_by_page(self):
+        import unicodedata
+        store, seen = self.flow.recoveries, []
+        for n in range(135):
+            store.remember({**self.native, 'id': '019aaaaa-0000-7000-8000-%012d' % (n + 100), 'updatedAt': 1000 + n // 7,
+                            'title': unicodedata.normalize('NFD', '정산 %d' % n) if n % 2 else '정산   %d' % n}, 'b' * 32)
+        after, pages = None, 0
+        while True:
+            code, body = self.request('GET', '/api/session/retained?' + urlencode({'q': '정산 ', **({'after': after} if after else {})}))
+            self.assertEqual(code, 200)
+            seen += [row['id'] for row in body['sessions']]; after = body['nextCursor']; pages += 1
+            if not after:
+                break
+        self.assertEqual((len(seen), len(set(seen)), pages), (135, 135, 3))
+        ended = {**self.native, 'id': '019bbbbb-0000-7000-8000-000000000001', 'title': '정산 끝낸 것'}
+        store.remember({**ended, 'explicitTermination': True})
+        body = self.request('GET', '/api/session/retained?' + urlencode({'q': '정산 끝낸'}))[1]
+        self.assertEqual([row['id'] for row in body['sessions']], [ended['id']], 'a terminated one is found too')
+        self.assertNotIn(ended['id'], [row['source']['id'] for row in store.page()[0]], 'and stays out of the older pages')
 
     def test_waiting_windows_are_answered_only_by_a_person_at_the_screen(self):
         calls = []

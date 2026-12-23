@@ -309,7 +309,7 @@
 
   // --- The screen ---------------------------------------------------------------------
   function drawDown(now) {
-    const box = $("home-down"), down = (state.snapshot?.hosts || []).filter((host) => !host.ok && (host.fetchedAt || !host.refreshing));
+    const box = $("home-down"), down = (state.snapshot?.hosts || []).filter((host) => !host.ok && host.error); // Not read yet after a restart is not a lost device.
     const text = down.length ? `${down.map((host) => host.label || host.name).join(", ")} 연결이 끊겼어요.${down.length === 1 && down[0].fetchedAt ? ` 마지막 확인 ${ago(down[0].fetchedAt, now)}` : ""}` : "";
     setText(box, text); box.hidden = !text;
   }
@@ -369,7 +369,8 @@
   }
   function drawFound(sessions, now) {
     usageBeside();
-    const base = sessions.filter((s) => matches(s, now, { phase: false, category: false, old: !!state.search || state.showOld, bots: true }));
+    const found = ui.found?.places;
+    const base = sessions.filter((s) => matches(s, now, { phase: false, category: false, old: !!state.search || state.showOld, bots: true, gone: !!state.search, named: !!found?.has(rowKey(s)) }));
     const shown = state.phaseFilter ? base.filter((s) => groupOf(s, now) === state.phaseFilter) : base;
     renderCounts(base); renderFilters(sessions, sessions);
     if (typeof taskShortcuts === "function" && $("filter-dialog")?.open) taskShortcuts(shown);
@@ -380,38 +381,70 @@
       placeChildren(node.box, requests.map(botRequestRow));
       $("groups").append(node);
     }
+    // Two conversations can share one id; the list opens only one of them, so the other is named here.
+    const listed = new Set(sessions.map(rowKey)), narrowed = !!state.phaseFilter || Object.values(state.filters).some(Boolean);
+    const twins = narrowed ? [] : (ui.found?.rows || []).filter((row) => !listed.has(rowKey(row)));
+    if (twins.length) {
+      const node = section("twins", "여기서 열 수 없는 기록", twins.length);
+      placeChildren(node.box, twins.map((row) => {
+        const item = el("div", "home-row");
+        item.append(el("span", "home-row-title", row.title || "제목 없는 작업"),
+          el("span", "home-line", `${row.hostLabel || row.host} · 같은 번호의 다른 대화가 있어요.`));
+        return item;
+      }));
+      $("groups").append(node);
+    }
     const older = ui.found, status = $("find-status");
-    const text = older?.busy ? "이전 기록도 찾고 있어요…" : older?.error || `${shown.length + requests.length}개 찾았어요.${older?.full ? " 이전 기록은 최근 것부터 60개까지만 보여요." : ""}`;
+    const text = older?.busy ? "이전 기록도 찾고 있어요…" : older?.error || `${shown.length + requests.length + twins.length}개 찾았어요.${older?.next ? " 더 오래된 것이 있어요." : ""}`;
+    if (older && (older.next || older.error)) {
+      const more = ui.more ||= button("", "secondary home-more", () => { const run = ui.found; if (run && !run.busy) { readOlder(); render(); } });
+      setText(more, older.busy ? "찾는 중…" : older.error ? "다시 찾기" : "더 오래된 것 보기"); more.disabled = !!older.busy;
+      $("groups").append(more);
+    }
     setText(status, text); status.hidden = false;
   }
-  // Older work is not all in the list: its names are searched on the board.
+  // Older work is not all in the list: its names are searched on the board, a page at a time,
+  // and 더 보기 goes on to the last one.
   function searchOlder() {
+    const text = state.search.trim().slice(0, 100);
+    if ((ui.found?.text || "") === text) return;
     clearTimeout(ui.findTimer);
-    const text = state.search.trim();
-    if (ui.found?.text === text) return;
-    if (!text) { ui.found = null; keepOpenRow([]); return; }
-    const run = ui.found = { text, busy: true };
-    ui.findTimer = setTimeout(async () => {
-      try {
-        const data = await api(`/api/session/retained?q=${encodeURIComponent(text.slice(0, 100))}`);
-        if (ui.found !== run) return;
-        run.full = (data.sessions || []).length >= 60;
-        keepOpenRow(data.sessions || [], data.displayVersion);
-      } catch (err) {
-        if (ui.found === run && !err.unauthorized && !err.staleAuth) run.error = "이전 기록은 찾지 못했어요. 지금 목록에서 찾은 것만 보여요.";
-      } finally {
-        if (ui.found === run) { run.busy = false; if (state.authenticated) render(); }
-      }
-    }, FIND_WAIT_MS);
+    if (!text) { ui.found = null; placeFound([]); return; }
+    ui.found = { text, rows: [], places: new Map(), next: "", busy: true };
+    ui.findTimer = setTimeout(() => readOlder(), FIND_WAIT_MS);
   }
+  // `again` reads as many as were shown from the start: the board's list marks changed.
+  async function readOlder(again = false) {
+    const run = ui.found, wanted = again ? run?.rows.length || 0 : 0;
+    if (!run || again && run.busy) return;
+    const next = again ? { rows: [], places: new Map(), next: "" } : { rows: [...run.rows], places: run.places, next: run.next };
+    run.busy = true; run.error = "";
+    try {
+      let version;
+      do {
+        const place = `q:${next.next}:${run.text}`, data = await api(retainedPath(place));
+        if (ui.found !== run) return;
+        for (const row of data.sessions || []) { next.rows.push(row); next.places.set(rowKey(row), place); }
+        next.next = data.nextCursor || null; version = data.displayVersion;
+      } while (next.next && next.rows.length < wanted);
+      Object.assign(run, next);
+      placeFound(run.rows, version);
+    } catch (err) {
+      if (ui.found === run && !err.unauthorized && !err.staleAuth) run.error = "이전 기록을 다 찾지는 못했어요. 다시 찾아 주세요.";
+    } finally {
+      if (ui.found === run) { run.busy = false; if (state.authenticated) render(); }
+    }
+  }
+  const rowKey = (row) => JSON.stringify([row.host, row.agent, row.agent === "claude" && row.sessionId || row.id]);
   // The found rows join the list the way an older page does; an open one stays listed.
-  function keepOpenRow(rows, version = state.snapshot?.retainedDisplayVersion) {
-    const open = selectedSession(), before = state.retainedPage?.rows || [];
-    const kept = open ? before.filter((row) => row.host === open.host && row.agent === open.agent && row.id === open.id && !rows.some((item) => item.id === row.id)) : [];
+  function placeFound(rows, version = state.snapshot?.retainedDisplayVersion) {
+    const open = selectedSession(), before = state.retainedPage, places = ui.found?.places;
+    const kept = open ? (before?.rows || []).filter((row) => rowKey(row) === rowKey(open) && !rows.some((item) => rowKey(item) === rowKey(row))) : [];
     const all = [...rows, ...kept];
-    // "q:…" is the page's place: a changed list or a new window reads the same search again.
-    const after = ui.found ? `q:${ui.found.text.slice(0, 100)}` : state.retainedPage?.after;
-    state.retainedPage = all.length && after ? { after, back: [], rows: all, next: null, version } : null;
+    // A changed list reads the same search again; a new window reads the page its row is on.
+    const after = ui.found ? `q::${ui.found.text}` : open && before?.placeOf?.(open) || before?.after;
+    state.retainedPage = all.length && after ? { after, back: [], rows: all, next: null, version,
+      ...(ui.found ? { reload: () => readOlder(true), placeOf: (row) => places.get(rowKey(row)) } : {}) } : null;
   }
   function find(open = !ui.finding) {
     ui.finding = open;

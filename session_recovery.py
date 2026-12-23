@@ -614,22 +614,40 @@ class RetainedSessions:
 
     SEARCH_SIZE = 60
 
-    def search(self, text, sources=()):
-        """Visible records whose saved title has `text`, the most recently changed first, with
-        those of `sources` (named by the board itself). Titles only, never conversations."""
-        needle = " ".join(str(text or "").split()).lower()
+    @staticmethod
+    def _plain(text):
+        return " ".join(unicodedata.normalize("NFC", str(text or "")).casefold().split())
+
+    def search(self, text, sources=(), after=None):
+        """One page of every kept record whose saved title has `text`, or that are among
+        `sources` (named by the board itself), the most recently changed first, and the place
+        the next page starts at: following it reaches every one, a terminated one too (it is
+        found and read; running it again stays refused). Titles only, never
+        conversations; a record without one goes by what the screen calls it and its folder."""
+        needle = self._plain(text)
         if not 0 < len(needle) <= 100:
             raise RecoveryError("찾을 이름을 1~100자로 적어 주세요.", "invalid_retained_search", 400)
+        if after is not None and not re.fullmatch(r"[0-9]{1,18}-[1-9][0-9]{0,17}", str(after)):
+            raise RecoveryError("이전 목록의 위치를 확인해 주세요.", "invalid_retained_cursor", 400)
+        at, seq = map(int, after.split("-")) if after is not None else (2 ** 62, 0)
+        named = set()
+        for source in sources:
+            try:
+                named.add(_key(_identity(source)))
+            except RecoveryError:
+                continue
+        def has(locator, title, folder):
+            return locator in named or needle in self._plain(title or "제목 없는 작업 %s" % (folder or ""))
         with self._database() as db:
-            rows = db.execute("""SELECT value FROM sessions WHERE visible=1
-                                 AND instr(lower(coalesce(json_extract(value, '$.title'), '')), ?) > 0
-                                 ORDER BY coalesce(json_extract(value, '$.updatedAt'), json_extract(value, '$.openedAt'), 0) DESC
-                                 LIMIT ?""", (needle, self.SEARCH_SIZE)).fetchall()
-        found = {_key(row["source"]): row for row in self.visible_for_sources(sources)} if sources else {}
-        for value, in rows:
-            row = self._decode(value)
-            found.setdefault(_key(row["source"]), row)
-        return list(found.values())[:self.SEARCH_SIZE]
+            db.create_function("named_so", 3, has)
+            rows = db.execute("""SELECT at, seq, value FROM (SELECT seq, locator, value, CAST(coalesce(
+                                     json_extract(value, '$.updatedAt'), json_extract(value, '$.openedAt'), 0) AS INTEGER) AS at
+                                     FROM sessions)
+                                 WHERE (at < ? OR at = ? AND seq < ?)
+                                 AND named_so(locator, json_extract(value, '$.title'), json_extract(value, '$.source.cwd'))
+                                 ORDER BY at DESC, seq DESC LIMIT ?""", (at, at, seq, self.SEARCH_SIZE + 1)).fetchall()
+        page = rows[:self.SEARCH_SIZE]
+        return [self._decode(row[2]) for row in page], "%d-%d" % page[-1][:2] if len(rows) > len(page) else None
 
     def page(self, after=None, *, sweep=False):
         if after is not None and (not isinstance(after, str) or not re.fullmatch(r"[1-9][0-9]{0,18}", after)
