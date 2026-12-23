@@ -1,5 +1,8 @@
 """When every terminal is open: which one may end for a session being opened, and what is said when none may."""
 import json
+import secrets
+import shutil
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
@@ -50,7 +53,7 @@ class Terminals:
     def list(self):
         return [row for row in self.rows if row['id'] not in self.released]
 
-    def idle_runs(self, min_idle=terminal.RUN_IDLE):
+    def idle_runs(self, min_idle=terminal.RUN_IDLE, recorded=False):
         return [row for row in self.list() if row['idleSeconds'] >= min_idle]
 
     def idle_bot_runs(self):
@@ -61,7 +64,7 @@ class Terminals:
         screen = self.screens[identifier]
         return screen.pop(0) if isinstance(screen, list) else screen
 
-    def release_run(self, identifier, min_idle=terminal.RUN_IDLE):
+    def release_run(self, identifier, min_idle=terminal.RUN_IDLE, recorded=False):
         if identifier not in {row['id'] for row in self.idle_runs(min_idle)}:
             return None
         self.released.append(identifier)
@@ -144,7 +147,7 @@ class RoomTest(unittest.TestCase):
     def test_what_is_never_closed(self):
         now = time.time()
         cases = {
-            'recent': (dict(idle=29), {}, REST), 'draft': (dict(idle=90), {}, DRAFT),
+            'recent': (dict(idle=9), {}, REST), 'draft': (dict(idle=90), {}, DRAFT),
             'menu': (dict(idle=90), {}, '실행할까요?\n❯ 1. Yes\n  2. No\n'), 'turn': (dict(idle=90), {}, box(above='✻ Working… (12s · esc to interrupt)')),
             'background': (dict(idle=90), {}, box(below='  1 shell · ↓ to manage')),
             'typed while asked': (dict(idle=90), {}, [REST, DRAFT]),
@@ -183,6 +186,18 @@ class RoomTest(unittest.TestCase):
         self.terms.add(2, 60, screen=DIM)
         self.program(1, 2)
         self.assertEqual(self.open(), 2)
+
+    def test_with_none_unused_for_long_the_longest_unused_over_ten_minutes_goes(self):
+        for number, idle in enumerate((9, 12, 25, 14), 1):
+            self.terms.add(number, idle)
+        self.said.update({sid(n): {'messages': [{'role': 'assistant', 'text': '끝', 'ts': time.time() - 11 * MINUTE}]} for n in range(1, 5)})
+        self.program(1, 2, 3, 4)
+        for limit, number in ((4, 3), (3, 4), (2, 2)):
+            self.terms.limit = limit
+            self.assertEqual(self.open(), number)
+        self.terms.limit = 1
+        with self.assertRaises(terminal.TerminalsFull):
+            self.open()
 
     def test_one_the_user_wrote_into_is_his(self):
         self.terms.add(1, 300)
@@ -246,6 +261,63 @@ class RoomTest(unittest.TestCase):
             self.assertEqual(self.flow.close_idle_runs(), [])
         self.assertEqual([row['why'] for row in self.log()], ['answered'])
 
+
+
+@unittest.skipUnless(shutil.which('tmux'), 'tmux')
+class FullBoardRestartTest(unittest.TestCase):
+    """A real board with all 24 terminals open, right after it started again."""
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root, self.socket = Path(temp.name), 'sb-room-%s' % secrets.token_hex(4)
+        self.addCleanup(subprocess.run, ['tmux', '-L', self.socket, 'kill-server'], capture_output=True)
+        (self.root / 'screen').write_text('지난 답\n' * 60 + DIM.rstrip())  # an input box at the bottom; tmux drops a line's last spaces
+        self.first = self.board()
+        self.ids = [self.first.create('new-session:%d' % n, ['/bin/sh', '-c', 'cat %s; exec sleep 600' % (self.root / 'screen')], str(self.root),
+                                      {'PATH': '/usr/bin:/bin', 'TERM': 'xterm-256color'},
+                                      {'title': '작업 %d' % n, 'host': 'mac', 'mode': 'new-session', 'agent': 'claude', 'program': 'claude',
+                                       'nativeSource': native(n), 'linkConfidence': 'exact'})['id'] for n in range(24)]
+
+    def board(self):
+        made = terminal.TerminalManager(state_dir=self.root / 'terminals', socket_name=self.socket, max_terminals=24)
+        self.addCleanup(made.close)
+        return made
+
+    def restarted(self, minutes, unrecorded=()):
+        """The board started again: terminal n was last used minutes[n] ago, by the record."""
+        self.first.close()
+        now = int(time.time())
+        (self.root / 'terminals/activity.json').write_text(json.dumps({'version': 1, 'lastUsed': {
+            identifier: now - minutes.get(n, 1) * MINUTE for n, identifier in enumerate(self.ids) if n not in unrecorded}}))
+        terms = self.board()
+        flow = server.Workflow(SimpleNamespace(hosts=[HOST], state={'mac': {'ok': True}}, changed=lambda **_: None,
+                                               source=lambda ref: {'phase': 'idle'}), terms, self.root)
+        flow.session_openers = SessionOpeners(self.root)
+        flow.session_user_input = SessionUserInput(self.root)
+        for n in range(24):
+            if n != 5:  # The user's own.
+                flow.session_openers.set({k: native(n)[k] for k in ('host', 'agent', 'id', 'home', 'sessionId')}, '비서')
+        flow.transfers = SimpleNamespace(rpc=lambda _host, _call, data, timeout=None: {
+            'phase': 'idle', 'claudeStatus': 'idle', 'messages': [{'role': 'assistant', 'text': '끝', 'ts': time.time() - 11 * MINUTE}]})
+        patcher = patch.object(flow, 'remember_recovery', lambda _: None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return terms, flow
+
+    def test_right_after_a_restart_the_longest_unused_goes_and_the_limit_stays(self):
+        terms, flow = self.restarted({3: 12, 5: 500, 7: 25, 9: 400}, unrecorded={9})
+        self.assertEqual(sum(row['alive'] and not row['closed'] for row in terms.list()), 24)
+        for number in (7, 3):
+            with flow.reserve_room('new-session:next-%d' % number):
+                terms.create('new-session:next-%d' % number, ['/bin/sh', '-c', 'exec sleep 600'], str(self.root), {'PATH': '/usr/bin:/bin'}, {'mode': 'new-session'})
+            rows = {row['id']: row for row in terms.list()}
+            self.assertTrue(rows[self.ids[number]]['closed'])
+            self.assertEqual(sum(row['alive'] and not row['closed'] for row in rows.values()), 24)
+        with self.assertRaises(terminal.TerminalsFull):
+            with flow.reserve_room('new-session:last'):
+                pass
+        rows = {row['id']: row for row in terms.list()}
+        self.assertFalse(rows[self.ids[5]]['closed'] or rows[self.ids[9]]['closed'], "the user's own, and one with no use on record")
 
 if __name__ == '__main__':
     unittest.main()

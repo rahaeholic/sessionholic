@@ -744,6 +744,7 @@ class ActivityPersistenceTest(unittest.TestCase):
         self.assertGreaterEqual(manager._public(row)['idleSeconds'], 4 * 3600 - 1)
         with patch.object(manager, '_exists', return_value=True):
             self.assertEqual(manager.idle_runs(), [], 'a returning browser gets a bounded reconnect grace period')
+            self.assertEqual([item['id'] for item in manager.idle_runs(600, recorded=True)], [self.identifier], 'its last use is on record')
             with patch.object(terminal.time, 'monotonic', return_value=time.monotonic() + terminal.ACTIVITY_RECONNECT_GRACE + 1):
                 self.assertEqual([item['id'] for item in manager.idle_runs()], [self.identifier])
         manager._use(self.identifier)
@@ -755,6 +756,9 @@ class ActivityPersistenceTest(unittest.TestCase):
     def test_legacy_rows_seed_once_without_rewriting_the_terminal_registry(self):
         before = (self.root / 'sessions.json').read_bytes()
         manager = self.manager()
+        with patch.object(manager, '_exists', return_value=True):
+            manager.terminals[self.identifier].touched -= 3600
+            self.assertEqual(manager.idle_runs(600, recorded=True), [], 'no use on record: protected after a restart')
         self.assertGreaterEqual(self.saved(), int(time.time()) - 1)
         self.assertEqual((self.root / 'sessions.json').read_bytes(), before)
         self.assertEqual((self.root / 'activity.json').stat().st_mode & 0o777, 0o600)

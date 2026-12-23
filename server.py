@@ -2795,7 +2795,7 @@ class Workflow:
 
     # Making room for a session being opened (reserve_room): a window a program opened for the user
     # may end once unused this long. The whole look is bounded: the one asking waits for it.
-    PROGRAM_RUN_IDLE = 1800
+    PROGRAM_RUN_IDLE = 600  # the longest unused goes first; it opens again in seconds
     ROOM_SECONDS = 8
     RELEASE_LOG_BYTES = 1024 * 1024
 
@@ -2825,11 +2825,11 @@ class Workflow:
         wrote into himself is his."""
         from terminal import BOT_DONE_IDLE, BOT_KEY
         opened_by, his, found = self.opened_by(), self.user_wrote(), []
-        for row in self.terminals.idle_runs(min_idle=BOT_DONE_IDLE):
+        for row in self.terminals.idle_runs(min_idle=min(BOT_DONE_IDLE, self.PROGRAM_RUN_IDLE), recorded=True):
             if his(row):
                 continue
             if str(row.get("key") or "").startswith(BOT_KEY):
-                if self.gideon_result_recorded(row["key"]):
+                if row["idleSeconds"] >= BOT_DONE_IDLE and self.gideon_result_recorded(row["key"]):
                     found.append((0, row))
             elif opened_by(row.get("nativeSource")) and row["idleSeconds"] >= self.PROGRAM_RUN_IDLE:
                 found.append((1, row))
@@ -2887,7 +2887,7 @@ class Workflow:
                     or not self.run_at_rest(row, native, minimum)):
                 continue
             try:
-                ended = self.terminals.release_run(row["id"], min_idle=minimum)
+                ended = self.terminals.release_run(row["id"], min_idle=minimum, recorded=True)
             except (RuntimeError, OSError, ValueError, KeyError):
                 continue
             if ended is None:

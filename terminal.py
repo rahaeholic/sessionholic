@@ -256,6 +256,7 @@ class _Terminal:
         self.touched = time.monotonic()
         self.last_used_at = int(time.time())
         self.reconnect_until = 0
+        self.use_recorded = False  # its age came from activity.json, not from this start
 
     def interactive(self):
         with self.condition:
@@ -560,6 +561,7 @@ class TerminalManager:
         now, wall, seed = time.monotonic(), int(time.time()), False
         for identifier, item in self.terminals.items():
             stamp = data["lastUsed"].get(identifier)
+            item.use_recorded = stamp is not None
             if stamp is None:
                 stamp = wall; seed = True
             item.last_used_at = min(stamp, wall)
@@ -583,8 +585,10 @@ class TerminalManager:
             pass  # Housekeeping persistence never blocks a live input/read.
 
     @staticmethod
-    def _idle_seconds(terminal, now):
-        return 0 if now < terminal.reconnect_until else max(0, now - terminal.touched)
+    def _idle_seconds(terminal, now, recorded=False):
+        """`recorded`: a use on record before a restart is believed at once. A browser that kept
+        its terminal open until then left a stamp at most ACTIVITY_SAVE_INTERVAL old."""
+        return 0 if now < terminal.reconnect_until and not (recorded and terminal.use_recorded) else max(0, now - terminal.touched)
 
     @staticmethod
     def _public(terminal):
@@ -1549,7 +1553,7 @@ class TerminalManager:
         self._changed()
         return row
 
-    def idle_runs(self, min_idle=RUN_IDLE):
+    def idle_runs(self, min_idle=RUN_IDLE, recorded=False):
         """Rows of terminals that run their own CLI (RUN_MODES) unused for RUN_IDLE; the caller
         ends one only when its screen rests at an empty prompt and the session it names is not
         at work (release_run). A 새 세션 terminal counts once its program was read as Claude,
@@ -1563,7 +1567,7 @@ class TerminalManager:
                 metadata = terminal.record["metadata"]
                 if (metadata.get("mode") not in RUN_MODES or terminal.record.get("closed", False)
                         or terminal.record["key"] in self.reservations or self._unrecorded(terminal)
-                        or self._foreign(terminal) or self._idle_seconds(terminal, now) < min_idle
+                        or self._foreign(terminal) or self._idle_seconds(terminal, now, recorded) < min_idle
                         or (metadata.get("mode") == "new-session"
                             and metadata.get("program") not in ("claude", "codex", "ssh"))):
                     continue
@@ -1576,11 +1580,11 @@ class TerminalManager:
         one that early only when the bot's records hold its answer."""
         return [row for row in self.idle_runs(min_idle=BOT_DONE_IDLE) if str(row.get("key") or "").startswith(BOT_KEY)]
 
-    def release_run(self, terminal_id, min_idle=RUN_IDLE):
+    def release_run(self, terminal_id, min_idle=RUN_IDLE, recorded=False):
         """End one terminal idle_runs named, if it still is one (nobody used it meanwhile); its
         row (the caller ends its held run on a remote host), else None."""
         with self.lock:
-            if terminal_id not in {row["id"] for row in self.idle_runs(min_idle=min_idle)}:
+            if terminal_id not in {row["id"] for row in self.idle_runs(min_idle=min_idle, recorded=recorded)}:
                 return None
             terminal = self._get(terminal_id)
             self._end(terminal, "released")
