@@ -2821,9 +2821,15 @@ class Workflow:
     def reserve_room(self, key):
         """terminals.reserve for opening or reopening a session. When every terminal is open, one
         that is safe to open again later ends first (end_one_run); when none is, the error
-        says what holds them. The terminals the user opened never end this way."""
+        says what holds them. The terminals the user opened never end this way. Below the limit
+        too, nothing opens while this machine is nearly out of memory (hardware.memory_tight)."""
+        from hardware import memory_tight
         from terminal import TerminalsFull
         with self.room_lock:
+            used = memory_tight()
+            if used is not None:
+                raise TerminalsFull("메모리가 거의 차서(%d%% 사용) 새 터미널을 열지 않았습니다. 세션 목록의 '터미널'에서 쓰지 않는 "
+                                    "터미널을 닫거나 잠시 뒤 다시 실행해 주세요." % used)
             held = self.terminals.reserve(key)
             try:
                 held.__enter__()
@@ -6197,13 +6203,14 @@ def issue_login_link(httpd, ttl=ONCE_TTL):
 
 
 def main(argv=None):
+    from launcher_programs import MAX_TERMINALS as CEILING
     from terminal import MAX_TERMINALS
     parser = argparse.ArgumentParser(description=BRAND["title"])
     parser.add_argument("--port", type=int, default=8790)
     parser.add_argument("--bind", default="127.0.0.1")
     parser.add_argument("--hosts", default=str(DEFAULT_HOSTS))
     parser.add_argument("--interval", type=int, default=60, help="보이는 화면의 기기별 최소 수집 간격(초)")
-    parser.add_argument("--max-terminals", type=int, choices=range(1, 33), default=MAX_TERMINALS, help="동시에 유지할 보드 터미널 수(1~32)")
+    parser.add_argument("--max-terminals", type=int, choices=range(1, CEILING + 1), default=MAX_TERMINALS, help="동시에 유지할 보드 터미널 수(1~%d)" % CEILING)
     parser.add_argument("--local-only", action="store_true", help="이 기기만 수집·검증")
     parser.add_argument("--state-dir", type=Path, default=STATE_DIR)
     parser.add_argument("--no-live", action="store_true",

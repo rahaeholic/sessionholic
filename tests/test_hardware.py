@@ -87,6 +87,23 @@ class ReadingTest(unittest.TestCase):
         self.assertEqual(done.stdout.count(b"\n"), 1)
 
 
+class MemoryTightTest(unittest.TestCase):
+    def percent(self, active, level='1', total='1000000', vm=None):
+        vm = vm or 'Mach Virtual Memory Statistics: (page size of 1000 bytes)\nPages active: %d.\nPages wired down: 100.\nPages occupied by compressor: 100.\n' % active
+        with mock.patch.object(hardware.sys, 'platform', 'darwin'):
+            return hardware.memory_tight(lambda argv: vm if argv[0].endswith('vm_stat') else total if argv[-1] == 'hw.memsize' else level)
+
+    def test_only_a_nearly_full_machine_or_critical_pressure_blocks(self):
+        self.assertIsNone(self.percent(500))
+        self.assertIsNone(self.percent(690, level='2'))
+        self.assertEqual(self.percent(700), 90)
+        self.assertEqual(self.percent(500, level='4'), 70)
+
+    def test_an_unreadable_value_never_blocks(self):
+        self.assertIsNone(self.percent(900, total=''))
+        self.assertIsNone(self.percent(900, vm='?'))
+
+
 class MonitorTest(unittest.TestCase):
     def test_a_read_started_before_an_edit_cannot_restore_the_old_policy(self):
         host = {"name": "fixture", "label": "시험 기기"}

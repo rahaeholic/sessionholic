@@ -20,7 +20,7 @@ import uuid
 
 # The launcher's process starts a little after the board created the terminal (SSH setup).
 BEFORE, AFTER = 3, 15
-MAX_TERMINALS = 32
+MAX_TERMINALS = 64  # Also the most --max-terminals accepts: a terminal past it would name no program.
 PAIRING_LIMIT = 6  # terminals weighed together at most; more name none
 PS = "/bin/ps"
 LSTART = "%a %b %d %H:%M:%S %Y"

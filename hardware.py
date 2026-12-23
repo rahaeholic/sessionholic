@@ -50,6 +50,22 @@ def parse_vm_stat(text):
     return used * int(page.group(1)) if used else None
 
 
+MEMORY_TIGHT = 90  # percent in use from which one more terminal is not opened
+
+
+def memory_tight(command=run):
+    """Percent of memory in use when opening one more terminal here is unsafe (MEMORY_TIGHT, or
+    macOS itself reports critical pressure), else None. An unreadable value never blocks."""
+    if sys.platform != "darwin":
+        return None
+    total, level = (command(["/usr/sbin/sysctl", "-n", name]).strip() for name in ("hw.memsize", "kern.memorystatus_vm_pressure_level"))
+    used = parse_vm_stat(command(["/usr/bin/vm_stat"]))
+    if not total.isdigit() or not int(total) or used is None:
+        return None
+    percent = min(100, round(used * 100 / int(total)))
+    return percent if percent >= MEMORY_TIGHT or level == "4" else None
+
+
 def parse_pmset(text):
     """{percent, charging, power} from `pmset -g batt`, or None without a battery."""
     found = re.search(r"(\d{1,3})%;\s*([^;]+);", text)

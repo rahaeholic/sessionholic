@@ -260,6 +260,14 @@ class RoomTest(unittest.TestCase):
                 self.open()
         self.assertFalse(self.terms.released)
 
+    def test_nothing_opens_or_ends_while_memory_is_nearly_full(self):
+        from terminal import TerminalsFull
+        with patch('hardware.memory_tight', return_value=93), patch.object(self.flow, 'end_one_run') as ended:
+            with self.assertRaisesRegex(TerminalsFull, '메모리가 거의 차서.93% 사용'):
+                with self.flow.reserve_room('new-session:x'):
+                    self.fail('opened')
+        ended.assert_not_called()
+
     def test_what_holds_the_terminals_is_said(self):
         self.terms.add(1, 5)
         self.terms.add(2, 5)
