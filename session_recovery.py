@@ -612,6 +612,25 @@ class RetainedSessions:
             db.execute("DELETE FROM sessions WHERE locator=?", (key,))
             return True
 
+    SEARCH_SIZE = 60
+
+    def search(self, text, sources=()):
+        """Visible records whose saved title has `text`, the most recently changed first, with
+        those of `sources` (named by the board itself). Titles only, never conversations."""
+        needle = " ".join(str(text or "").split()).lower()
+        if not 0 < len(needle) <= 100:
+            raise RecoveryError("찾을 이름을 1~100자로 적어 주세요.", "invalid_retained_search", 400)
+        with self._database() as db:
+            rows = db.execute("""SELECT value FROM sessions WHERE visible=1
+                                 AND instr(lower(coalesce(json_extract(value, '$.title'), '')), ?) > 0
+                                 ORDER BY coalesce(json_extract(value, '$.updatedAt'), json_extract(value, '$.openedAt'), 0) DESC
+                                 LIMIT ?""", (needle, self.SEARCH_SIZE)).fetchall()
+        found = {_key(row["source"]): row for row in self.visible_for_sources(sources)} if sources else {}
+        for value, in rows:
+            row = self._decode(value)
+            found.setdefault(_key(row["source"]), row)
+        return list(found.values())[:self.SEARCH_SIZE]
+
     def page(self, after=None, *, sweep=False):
         if after is not None and (not isinstance(after, str) or not re.fullmatch(r"[1-9][0-9]{0,18}", after)
                                   or int(after) >= 2 ** 63):

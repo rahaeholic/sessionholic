@@ -4832,7 +4832,8 @@ class Handler(BaseHTTPRequestHandler):
                     from session_recovery import RecoveryError
                     try:
                         display_version = self.retained_display_version()
-                        rows, next_cursor = self.recovery_sessions(query.get("after"))
+                        rows, next_cursor = (self.find_retained(query["q"]), None) if "q" in query \
+                            else self.recovery_sessions(query.get("after"))
                     except RecoveryError as exc:
                         return self.send_json(exc.status, exc.payload)
                     return self.send_json(200, {"sessions": rows, "nextCursor": next_cursor,
@@ -4848,6 +4849,8 @@ class Handler(BaseHTTPRequestHandler):
                     result = self.server.board.read(query.get("host"), query.get("agent"), query.get("id"), query.get("home"))
                     self.observe_work(query, result)
                     return self.send_json(200, result)
+                if url.path == "/api/waiting-windows":
+                    return self.send_json(200, self.server.waiting_windows.list())
                 if url.path == "/api/usage" and self.server.usage is not None:
                     return self.send_json(200, self.server.usage.snapshot(refresh=True))
                 if url.path == "/api/hardware" and getattr(self.server, "hardware", None) is not None:
@@ -5113,6 +5116,24 @@ class Handler(BaseHTTPRequestHandler):
         """One indexed page of locators and display marks, without contacting hosts."""
         records, next_cursor = self.server.workflow.recoveries.page(after)
         return self.server.acp_chat.drop_owned(self.decorate_recoveries(records)), next_cursor
+
+    def find_retained(self, text):
+        """Kept conversations by name: the saved title, or the one the board shows for it."""
+        needle = " ".join(str(text or "").split()).lower()
+        named = []
+        if needle:
+            try:
+                named += [label["source"] for label in self.server.session_labels.named(needle)]
+                origins = self.retained_gideon_origins({})
+                tasks = origins.get("tasks") or {}
+                named += [row["source"] for row in origins.get("sessions") or []
+                          if needle in str(row.get("taskTitle") or (tasks.get(row.get("taskId")) or {}).get("title") or "").lower()]
+            except (GoalError, ValueError, RuntimeError, OSError, KeyError, AttributeError):
+                pass  # The saved titles are still searched.
+        records = self.server.workflow.recoveries.search(text, named[:self.FIND_NAMED])
+        return self.server.acp_chat.drop_owned(self.decorate_recoveries(records))
+
+    FIND_NAMED = 40
 
     def decorate_recoveries(self, records):
         hosts = {h["name"]: {"name": h["name"], "data": {"claude": [], "codex": []}}
@@ -5553,6 +5574,15 @@ class Handler(BaseHTTPRequestHandler):
                 if data.get("snapshot") is False:
                     return self.send_json(200, {"ok": True})
                 return self.send_snapshot()
+            if path == "/api/waiting-windows":
+                # Only the person at the screen answers these: a program names itself.
+                if self.headers.get("X-Board-Program"):
+                    return self.send_json(403, {"error": "이 물음은 화면에서 직접 눌러야 답할 수 있습니다."})
+                from waiting_windows import Changed
+                try:
+                    return self.send_json(200, self.server.waiting_windows.act(data))
+                except Changed as exc:
+                    return self.send_json(409, {"error": str(exc), "code": "window_changed", "dispatchState": "not_started"})
             if path == "/api/usage/refresh" and self.server.usage is not None:
                 return self.send_json(200, self.server.usage.snapshot(force=True))
             if path == "/api/hardware/refresh" and getattr(self.server, "hardware", None) is not None:
@@ -5950,6 +5980,8 @@ def make_server(bind, port, board, token, terminals=None, workflow=None, state_d
     server.session_removed = SessionRemoved(state_dir)
     server.session_opened = SessionOpened(state_dir)
     server.user_input_noted = {}
+    from waiting_windows import WaitingWindows
+    server.waiting_windows = WaitingWindows(server)
     server.snapshot_responses = SnapshotResponses()
     server.dictation_traces = DictationTraces(state_dir)
     server.cookie_name = COOKIE + "_" + str(server.server_address[1])

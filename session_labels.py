@@ -163,6 +163,11 @@ class SessionLabels(_KeptRead, Goals):
         except (GoalError, ValueError, TypeError, KeyError, UnicodeError, OverflowError, RecursionError):
             raise self._unavailable() from None
 
+    def named(self, text):
+        """Labels whose title has `text` (lower case)."""
+        with self._storage():
+            return [label for label in self._read()['labels'].values() if text in label['title'].lower()]
+
     @staticmethod
     def _titles(source, title):
         original = next((source[key] for key in ('manualNativeTitle', 'initialTitle', 'title', 'name')

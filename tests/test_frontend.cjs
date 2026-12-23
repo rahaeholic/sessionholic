@@ -6043,16 +6043,16 @@ test('입력창 다음의 주요 동작 줄은 같은 빠른 답장을 열고, �
   assert.equal(quick.disabled, true);
 });
 
-test('기기 상태와 사용량은 목록이 아니라 맨 위 헤더의 기기 칩 옆에 있다', () => {
+test('기기 연결과 하드웨어는 설정 안에 있고, 머리와 목록에는 없다', () => {
   const html = fs.readFileSync(path.join(__dirname, '../web/index.html'), 'utf8');
-  const header = html.slice(html.indexOf('<header class="top">'), html.indexOf('</header>'));
-  const list = html.slice(html.indexOf('<aside id="task-list-pane"'), html.indexOf('</aside>'));
-  for (const id of ['hosts', 'hardware', 'usage']) assert.ok(header.includes(`id="${id}"`), id + ' in the header');
-  for (const id of ['hardware', 'usage']) assert.ok(!list.includes(`id="${id}"`), id + ' not in the list');
-  // The same controls are reachable in the expanded device overview.
-  assert.ok(header.indexOf('class="top-status"') < header.indexOf('id="usage"'));
-  assert.ok(header.indexOf('id="usage"') < header.indexOf('id="hardware"'));
-  assert.ok(header.indexOf('id="hosts"') < header.indexOf('id="hardware"'), 'the expanded panel leads with all devices');
+  const part = (from, to) => html.slice(html.indexOf(from), html.indexOf(to, html.indexOf(from)));
+  const header = part('<header class="top">', '</header>'), list = part('<aside id="task-list-pane"', '</aside>');
+  const settings = part('<dialog\n      id="settings-dialog"', '</dialog>') || part('id="settings-dialog"', '</dialog>');
+  for (const id of ['hosts', 'hardware', 'usage', 'refresh']) {
+    assert.ok(settings.includes(`id="${id}"`), id + ' in the settings');
+    assert.ok(!header.includes(`id="${id}"`) && !list.includes(`id="${id}"`), id + ' nowhere else');
+  }
+  assert.ok(list.includes('id="home-down"'), 'a lost device is one line over the list');
   // A phone's header gives the brand label's room to them.
   const phone = cssBlock(fs.readFileSync(path.join(__dirname, '../web/style.css'), 'utf8'), '@media (max-width: 700px)');
   assert.equal(phone['display'], undefined);

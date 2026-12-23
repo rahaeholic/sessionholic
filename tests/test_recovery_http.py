@@ -775,5 +775,34 @@ class RecoveryHttpTest(unittest.TestCase):
         self.assert_no_execution()
 
 
+    def test_kept_work_is_found_by_its_saved_or_board_title(self):
+        def found(text):
+            code, body = self.request('GET', '/api/session/retained?' + urlencode({'q': text}))
+            self.assertEqual(code, 200)
+            self.assertIsNone(body['nextCursor'])
+            return [row['id'] for row in body['sessions']]
+        self.snapshot()
+        self.assertEqual(found('SAVED  work'), [SID])
+        self.assertEqual((found('100%'), found('_')), ([], []))
+        self.httpd.session_labels.set(self.native, '새 이름')
+        self.assertEqual(found('새 이름'), [SID])
+        self.assertEqual(self.request('GET', '/api/session/retained?' + urlencode({'q': 'x' * 101}))[0], 400)
+        self.assert_no_execution()
+
+    def test_waiting_windows_are_answered_only_by_a_person_at_the_screen(self):
+        calls = []
+        self.httpd.waiting_windows = SimpleNamespace(list=lambda: {'windows': []}, act=lambda data: calls.append(data) or {'status': 'closed'})
+        self.assertEqual(self.request('GET', '/api/waiting-windows'), (200, {'windows': []}))
+        self.assertIn(self.request('GET', '/api/waiting-windows', authorized=False)[0], (401, 403))
+        connection = http.client.HTTPConnection('127.0.0.1', self.port, timeout=5)
+        self.addCleanup(connection.close)
+        connection.request('POST', '/api/waiting-windows', '{"action": "close"}', {
+            'Authorization': 'Bearer fixture-recovery-token', 'Content-Type': 'application/json',
+            'X-CSRF-Token': self.httpd.csrf, 'X-Board-Program': 'fixture'})
+        self.assertEqual((connection.getresponse().status, calls), (403, []))
+        self.assertEqual(self.request('POST', '/api/waiting-windows', {'action': 'close'})[0], 200)
+        self.assertEqual(calls, [{'action': 'close'}])
+
+
 if __name__ == '__main__':
     unittest.main()

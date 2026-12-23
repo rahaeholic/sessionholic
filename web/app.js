@@ -1091,6 +1091,7 @@ const SHEETS = {
   "usage-dialog": { onDismiss: () => closeSheet("usage-dialog", "usage") },
   "hardware-dialog": { onDismiss: () => closeSheet("hardware-dialog", "hardware") },
   "filter-dialog": { onDismiss: () => closeSheet("filter-dialog", "filter-open") },
+  "windows-dialog": { onDismiss: () => closeSheet("windows-dialog") },
   "terminals-dialog": { onDismiss: () => closeSheet("terminals-dialog", "running-terminals") },
   "new-session-dialog": { onDismiss: () => closeNewSession() },
   "action-sheet": { detents: ["medium"], onDismiss: () => closeActionSheet() },
@@ -1108,7 +1109,7 @@ function sheet(id) {
 // their sheets rise from the pane's bottom edge. The first pane is part of this window, so a
 // sheet opened from it does the same over it. The board's own sheets stay centered.
 const WINDOW_SHEETS = new Set(["settings-dialog", "usage-dialog", "hardware-dialog", "filter-dialog",
-  "terminals-dialog", "new-session-dialog", "shortcuts-dialog"]);
+  "windows-dialog", "terminals-dialog", "new-session-dialog", "shortcuts-dialog"]);
 function paneSheet(dialog) {
   const press = state.pressOrigin;
   const origin = (dialog.id === "action-sheet" && state.actionTrigger) ||
@@ -1228,7 +1229,7 @@ function requestSessionOpen(url) {
   let after;
   try { after = new URL(url, globalThis.location?.origin || "http://board.invalid").searchParams.get("retainedAfter"); }
   catch { /* requestedSessionFrom already validated the session link. */ }
-  state.openRequest = { key, until: Date.now() + 120000, ...(after && /^[1-9][0-9]{0,18}$/.test(after) ? { after } : {}) };
+  state.openRequest = { key, until: Date.now() + 120000, ...(after && /^(?:[1-9][0-9]{0,18}|q:.{1,100})$/.test(after) ? { after } : {}) };
   openRequestedSession();
   return true;
 }
@@ -2163,10 +2164,10 @@ function groupOf(s, now = state.snapshot?.serverTime || Date.now() / 1000) {
 function sessionRecentAt(s) {
   return Math.max(Number(s.updatedAt) || 0, Number(s.openedAt) || 0, state.openedLocal?.get(s.key) || 0);
 }
-function matches(s, now, { phase = true, category = true, initiator = true } = {}) {
+function matches(s, now, { phase = true, category = true, initiator = true, old = state.showOld, bots = false } = {}) {
   // A bot picked in 시작 주체 lists the sessions it opened (its requests' own too) in any tab.
   const bot = botFilter();
-  if (!bot && botRequestForNative(sourceOf(s))) return false;
+  if (!bot && !bots && botRequestForNative(sourceOf(s))) return false;
   if (category && !bot && sessionCategoryOf(s) !== state.sessionCategory) return false;
   if (phase && state.phaseFilter && groupOf(s, now) !== state.phaseFilter) return false;
   for (const key of Object.keys(state.filters)) {
@@ -2183,9 +2184,9 @@ function matches(s, now, { phase = true, category = true, initiator = true } = {
   // An explicit removal takes precedence over status, search and the age filter.
   const removed = sessionRemoved(s);
   if (removed && !state.showRemoved) return false;
-  if (s.retained && sessionTidied(s) && !state.showOld && !removed) return false;
+  if (s.retained && sessionTidied(s) && !old && !removed) return false;
   if (
-    !state.showOld && !removed && !sessionPinned(s) &&
+    !old && !removed && !sessionPinned(s) &&
     groupOf(s, now) === "rest" &&
     (!s.retained && now - sessionRecentAt(s) > RECENT_SECONDS || (sessionTidied(s) && !state.search))
   )
@@ -2229,7 +2230,7 @@ async function loadRetainedPage(after, back = []) {
   state.retainedLoading = run; state.retainedError = "";
   renderRetainedPager();
   try {
-    const result = await api(`/api/session/retained?after=${encodeURIComponent(after)}`, { authEpoch });
+    const result = await api(`/api/session/retained?${String(after).startsWith("q:") ? `q=${encodeURIComponent(after.slice(2))}` : `after=${encodeURIComponent(after)}`}`, { authEpoch });
     if (state.retainedLoading !== run || authEpoch !== state.authEpoch) return;
     if (result.displayVersion !== state.snapshot?.retainedDisplayVersion) {
       state.retainedError = "목록 표시 상태가 바뀌었습니다. 다시 눌러 주세요.";
@@ -2267,6 +2268,7 @@ function previousRetainedPage() {
 
 function renderSessionList(sessions, now) {
   cardRelationIndex = window.SessionholicRelations?.buildRelationIndex(sessions) || null;
+  if (window.SessionholicHome?.render(sessions, now)) return;
   // 연 프로그램의 탭을 보던 중 그런 세션이 다 사라지면 탭도 사라진다: 일반 세션으로 돌아간다.
   if (state.sessionCategory === OPENER_CATEGORY && !openerLabel()) state.sessionCategory = "general";
   setClass($("task-list-pane"), "is-bot-category", state.sessionCategory === "bot");
@@ -2285,6 +2287,7 @@ function renderSessionList(sessions, now) {
 function renderEmptyPane() {
   if (!state.authenticated || state.selected || state.selectedBotRequest || state.sessionCategory === "bot" ||
       state.terminalVisible || state.launcherWorkspace) return;
+  if (window.SessionholicHome?.emptyPane()) return;
   const detail = $("detail");
   let empty = detail.children[0];
   if (empty?.id !== "empty-pane") {
@@ -2299,7 +2302,7 @@ function renderEmptyPane() {
     const browse = button("기존 세션 열기", "secondary", () => {
       if (!current()) return;
       if (window.SessionholicWorkspace?.browseSessions()) return;
-      backToList(); $("search")?.focus?.({ preventScroll: true });
+      backToList(); focusSearch();
     });
     browse.id = "empty-pane-browse";
     actions.append(start, browse);
@@ -2700,6 +2703,7 @@ async function loadUsage(force = false) {
     const data = force ? await api("/api/usage/refresh", { method: "POST", body: {} }) : await api("/api/usage");
     state.usage = data;
     renderUsage(data);
+    window.SessionholicHome?.usageRead();
     // Follow a refresh the server is running, without polling forever.
     if (data?.refreshing && (state.usageFollow = (state.usageFollow || 0) + 1) <= 15)
       setTimeout(() => loadUsage(false), 4000);
@@ -3536,6 +3540,7 @@ function sharedSessionSidebar() {
   return !workspace?.embedded && !!workspace?.managed?.();
 }
 function setSessionCategory(category, { renderView = true, clearSelection = true } = {}) {
+  if (window.SessionholicHome) return false; // One list: there is no tab to choose.
   if (!sessionCategories().some(([id]) => id === category) || state.launchBusy) return false;
   const changed = state.sessionCategory !== category;
   const selected = selectedSession();
@@ -3937,6 +3942,10 @@ function cardTitle(s) {
 // project · time) with a disclosure chevron and an explicit device badge.
 // Account details stay in its accessible name and conversation header. The row holds the card and
 // the action a left swipe reveals.
+// The list's rows wherever a section holds them (the first screen puts them in a box).
+function mountedCardRows(root) {
+  return [...(root?.children || [])].flatMap((node) => node.card ? [node] : mountedCardRows(node));
+}
 function card(s) {
   const row = el("div", "card-row");
   row.dataset.sessionKey = s.key;
@@ -3948,7 +3957,7 @@ function card(s) {
   action.setAttribute("aria-hidden", "true");
   const node = button("", "card", (event) => {
     if (state.swipeOpen === row) { closeSwipe(row); return; }
-    const mounted = [...$("groups").children].some((section) => [...(section.children || [])].includes(row));
+    const mounted = mountedCardRows($("groups")).includes(row);
     const current = allSessions().find((session) => session.key === row.dataset.sessionKey);
     if (state.authenticated && mounted && current && chatKey(sourceOf(current)) === row.dataset.sourceKey) {
       if (event?.shiftKey) {
@@ -4337,9 +4346,8 @@ function terminalEstimated(terminal) {
 // mounted cards and the open conversation's header follow without a full render.
 function renderTerminalMarks() {
   const sessions = new Map(allSessions().map((s) => [s.key, s]));
-  for (const section of $("groups")?.children || [])
-    for (const row of section.children || [])
-      if (row.card?.cardParts) markCardTerminal(row.card, sessions.get(row.dataset?.sessionKey));
+  for (const row of mountedCardRows($("groups")))
+    if (row.card?.cardParts) markCardTerminal(row.card, sessions.get(row.dataset?.sessionKey));
   const selected = sessions.get(state.selected) || listedAliasSession(state.selected);
   if (selected) renderDetailTerminal(selected);
   if (selected && state.detailFor === selected.key && !state.terminalVisible) syncSessionTerminal(selected);
@@ -8840,8 +8848,8 @@ function documentKeydown(event) {
     // Search is in the list, which a docked terminal may have moved aside.
     if (state.dockSolo) undock();
     const search = window.SessionholicGoals?.searchElement?.() || $("search");
-    search?.focus();
-    search?.select?.();
+    if (search === $("search")) focusSearch({ select: true });
+    else { search?.focus(); search?.select?.(); }
     return;
   }
   noteHardwareKey(event);
@@ -8895,7 +8903,7 @@ function listNavigationKeydown(event) {
     const s = target.dataset?.sessionKey ? allSessions().find((session) => session.key === target.dataset.sessionKey) : null;
     if (plain && (key === "ArrowDown" || key === "ArrowUp")) {
       const next = all[index + (key === "ArrowDown" ? 1 : -1)];
-      return take(() => { if (next) next.focus(); else if (key === "ArrowUp") $("search")?.focus(); });
+      return take(() => { if (next) next.focus(); else if (key === "ArrowUp") focusAboveList(); });
     }
     if (plain && ["Home", "End", "PageUp", "PageDown"].includes(key) && all.length) {
       const to = key === "Home" ? 0 : key === "End" ? all.length - 1 : index + (key === "PageDown" ? LIST_PAGE : -LIST_PAGE);
@@ -8907,7 +8915,7 @@ function listNavigationKeydown(event) {
     if (s && letter("r") && window.SessionholicLabels?.eligible?.(s)) return take(() => window.SessionholicLabels.open(s, target));
     if (s && letter("t") && !sessionOneShot(s) && !state.launchBusy) return take(() => openSessionTerminal(s));
   }
-  if (!editing && plain && (key === "/" || code === "Slash")) return take(() => { $("search")?.focus(); $("search")?.select?.(); });
+  if (!editing && plain && (key === "/" || code === "Slash")) return take(() => focusSearch({ select: true }));
   if (!editing && plain && (code === "BracketLeft" || code === "BracketRight" || key === "[" || key === "]"))
     return take(() => stepSessionCategory(code === "BracketRight" || key === "]" ? 1 : -1));
   const open = !!state.selected && !!$("session-layout") && !$("session-layout").hidden && (!phoneLayout() || state.detailShown);
@@ -8986,6 +8994,7 @@ function scrollConversation(key) {
 }
 // [ ] step through the tabs; the new tab's first card takes the focus (↑↓ go on from there).
 function stepSessionCategory(step) {
+  if (window.SessionholicHome) { window.SessionholicHome.stepSection(step); return; }
   const categories = sessionCategories().map(([id]) => id);
   const index = Math.max(0, categories.indexOf(state.sessionCategory));
   const category = categories[(index + step + categories.length) % categories.length];
@@ -9105,7 +9114,18 @@ function cardAfter(s) {
 }
 function focusCardKey(key) {
   const card = key && [...($("groups")?.querySelectorAll?.(".card") || [])].find((node) => node.dataset?.sessionKey === key);
-  (card || $("search"))?.focus?.({ preventScroll: true });
+  if (card) card.focus?.({ preventScroll: true });
+  else focusAboveList();
+}
+// The search field is folded behind 찾기 on the first screen (home.js).
+function focusSearch({ select: whole = false } = {}) {
+  window.SessionholicHome?.find(true);
+  $("search")?.focus?.({ preventScroll: true });
+  if (whole) $("search")?.select?.();
+}
+function focusAboveList() {
+  if (window.SessionholicHome && !window.SessionholicHome.finding()) $("find-open")?.focus?.({ preventScroll: true });
+  else $("search")?.focus?.({ preventScroll: true });
 }
 async function endSessionRun(context) {
   if (endSession !== context || context.busy || (!terminationRecord(context.s) &&
@@ -12326,8 +12346,8 @@ function renderHistorySearch() {
   $("groups").hidden = search.mode;
   $("search-body")?.setAttribute?.("aria-pressed", String(search.mode));
   if ($("search")) {
-    $("search").placeholder = search.mode ? "저장 대화 본문 검색 · 2글자 이상" : "세션·프로젝트 검색";
-    $("search").setAttribute("aria-label", search.mode ? "저장 대화 본문 검색" : "세션·프로젝트·기기 검색");
+    $("search").placeholder = search.mode ? "저장 대화 본문 검색 · 2글자 이상" : "작업 이름으로 찾기";
+    $("search").setAttribute("aria-label", search.mode ? "저장 대화 본문 검색" : "작업 이름으로 찾기");
   }
   if (!search.mode) return;
   $("body-search-start").disabled = search.busy || search.hits.size >= 500;
@@ -17352,7 +17372,7 @@ async function pollOnce(refresh = false, { capabilities = true } = {}) {
     savedPromptsAnnounced(snapshot.savedPrompts);
     // Keep the visible bot list current, even when it has reached the bounded
     // source window. This read is independent of chat input and never navigates.
-    if (firstAuthentication || state.sessionCategory === "bot") loadBotRequests({ background: !firstAuthentication });
+    if (firstAuthentication || state.sessionCategory === "bot" || window.SessionholicHome) loadBotRequests({ background: !firstAuthentication });
     $("login").hidden = true;
     $("app").hidden = false;
     notice();
@@ -18348,7 +18368,7 @@ function workspaceHooks() {
       if (mobileStartOnList() && !state.detailShown) { navigateView("detail"); setDetailShown(true); }
     },
     toggleView: toggleConversationView,
-    browseSessions: () => $("search")?.focus?.({ preventScroll: true }),
+    browseSessions: () => focusSearch(),
     answerSession: (key) => {
       const target = selectedSession();
       if (target?.key === key) { answerOnOpen(target); loadChatState(target, true); }
@@ -18687,7 +18707,7 @@ window.addEventListener("DOMContentLoaded", () => {
   $("home").addEventListener("click", () => {
     rememberConversationView();
     if (window.SessionholicGoals) window.SessionholicGoals.openTab("sessions", { clearSelection: true });
-    else backToList();
+    else if (!window.SessionholicHome?.goHome()) backToList();
   });
   $("refresh").addEventListener("click", manualRefresh);
   $("running-refresh").addEventListener("click", () => refreshTerminals());
