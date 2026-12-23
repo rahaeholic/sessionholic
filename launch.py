@@ -479,6 +479,7 @@ LAUNCH_PRESETS = {
     # 화면 선택지에는 없고, 사용자를 대신해 세션을 여는 외부 프로그램이 이 이름을 보낼 때만 쓰는 기본값.
     # 표시 이름이 비어 있어 터미널 제목에는 붙지 않는다.
     "duet": {"label": "", "preset": {"claude": {"model": "opus", "effort": "medium"}}},
+    "duet-fable": {"label": "", "preset": {"claude": {"model": "fable", "effort": "medium"}}},
 }
 
 

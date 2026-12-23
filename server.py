@@ -1348,7 +1348,7 @@ class Board:
                 return
         self.persist("conversations.json", saved_reads)
 
-    def request_refresh(self, host_name=None, force=False):
+    def request_refresh(self, host_name=None, force=False, full=True):
         if host_name is not None and not isinstance(host_name, str):
             raise ValueError("기기 이름 형식이 올바르지 않습니다.")
         if host_name is not None and host_name not in self.state:
@@ -1364,7 +1364,7 @@ class Board:
                 stream = self.streams.get(name)
                 if row["live"] and stream is not None and not stream.stopping:
                     # A resident watcher keeps this host current; a manual refresh asks it to read now.
-                    if force:
+                    if force and full:
                         asked.append(stream)
                     continue
                 delay = 5 if force else self.interval
@@ -1378,7 +1378,7 @@ class Board:
             if queued:
                 self.changed()
         asked = [stream for stream in asked if stream.send(b"refresh\n", wait=True)]
-        self.start_polls(queued, full=force)
+        self.start_polls(queued, full=force and full)
         return bool(queued or asked)
 
     def start_polls(self, queued, full=False):
@@ -5320,7 +5320,8 @@ class Handler(BaseHTTPRequestHandler):
                 host = data.get("host")
                 if host is not None and not isinstance(host, str):
                     raise ValueError("기기 이름 형식이 올바르지 않습니다.")
-                self.server.board.request_refresh(host, force=True)
+                # A caller waiting for a session it just opened asks for the quick read (full: false).
+                self.server.board.request_refresh(host, force=True, **({"full": False} if data.get("full") is False else {}))
                 if data.get("snapshot") is False:
                     return self.send_json(200, {"ok": True})
                 return self.send_snapshot()
@@ -5869,7 +5870,7 @@ def main(argv=None):
     meter = None
     if config["usage"] is not None:
         from usage import UsageMeter
-        meter = UsageMeter(config["usage"])
+        meter = UsageMeter(config["usage"], history=Path(args.state_dir) / "usage-history.jsonl" if args.state_dir else None)
     hardware = None
     if config["hardware"] is not None:
         from hardware_monitor import HardwareMonitor
@@ -5900,6 +5901,8 @@ def main(argv=None):
     collect_local_once(board)
     if not args.no_history_retention:
         httpd.session_history.start(lambda: history_candidates(httpd))
+    if meter is not None:
+        meter.start_sampling()
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

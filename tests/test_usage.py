@@ -240,6 +240,152 @@ class UsageRouteTest(unittest.TestCase):
             self.assertEqual(meter.helpers(), [home / 'helpers/codex-usage.py'])
 
 
+class AccountCards(unittest.TestCase):
+    """One card per account: what was read, what was not, the recorded pace and what needs attention."""
+
+    DAY = 86400
+    NOW = 1_800_000_000
+
+    def iso(self, at):
+        from datetime import datetime, timezone
+        return datetime.fromtimestamp(at, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+    def claude(self, used, days, **extra):
+        return {'schema_version': 1, 'status': 'ready', 'usage': {'windows': {'five_hour': None,
+                'seven_day': {'used_percentage': used, 'resets_at': self.iso(self.NOW + days * self.DAY)}}}, **extra}
+
+    def meter(self, folder, answers, **extra):
+        for name in ('codex-usage.py', 'claude-usage.py', 'personal.py', 'extra.py', 'python3'):
+            Path(folder, name).write_text('')
+        self.now = [float(self.NOW)]
+        cards = [{'id': 'one', 'kind': 'claude', 'source': 'claude:personal', 'name': '하나', 'use': '집'},
+                 {'id': 'two', 'kind': 'claude', 'source': 'claude:token', 'name': '둘'},
+                 {'id': 'cx', 'kind': 'codex', 'source': 'codex:alpha', 'name': '코덱스'},
+                 {'id': 'far', 'kind': 'codex', 'source': 'extra:far', 'name': '먼 곳'},
+                 {'id': 'api', 'kind': 'api', 'name': 'API', 'note': '못 읽어요'}]
+        meter = UsageMeter(config(folder, personalClaudeHelper='personal.py', accountsHelper='extra.py', accounts=cards, **extra),
+                           runner=lambda argv: answers.get(Path(argv[1]).name), clock=lambda: self.now[0], threaded=False,
+                           token_reader=lambda: answers.get('token'), history=Path(folder, 'history.jsonl'))
+        return meter
+
+    def answers(self):
+        details = {'plan': 'max', 'scoped': [{'label': '페이블', 'remaining': 11}], 'extra_usage': False,
+                   'breakdown': [{'key': 'claude_code', 'percent': 51}, {'key': 'claude_duet', 'percent': 14}, {'key': 'chat', 'percent': 1}]}
+        return {'codex-usage.py': {'schema_version': 1, 'accounts': [{**CODEX['accounts'][0], 'plan': 'plus',
+                    'windows': {'weekly': {'remaining': 74, 'resets_at': self.iso(self.NOW + 5 * self.DAY)}}}]},
+                'personal.py': self.claude(67, 4, details=details), 'token': self.claude(72, 0.9),
+                'extra.py': {'schema_version': 1, 'accounts': {'far': {'status': 'login_required'}}}}
+
+    def test_cards_add_to_the_answer_and_leave_the_providers_alone(self):
+        with tempfile.TemporaryDirectory() as folder:
+            answers = self.answers()
+            data = self.meter(folder, answers).snapshot(refresh=True)
+            self.assertEqual([p['id'] for p in data['providers']], ['codex', 'claude'])
+            self.assertEqual([r['name'] for r in data['providers'][0]['rows']], ['알파', '베타'])
+            one, two, cx, far, api = data['accounts']
+            self.assertEqual((one['weekly']['remaining'], one['plan'], one['scoped'][0]['remaining'], one['extraUsage']), (33, 'max', 11, False))
+            self.assertEqual(one['parts'], {'duet': 14, 'code': 51, 'other': 2})
+            self.assertEqual((two['weekly']['remaining'], two['parts'], two['scoped'], two['detailed']), (28, None, None, False))
+            self.assertEqual((cx['credits'], cx['plan'], cx['fiveHour']), ('1,250', 'plus', None))
+            self.assertEqual((far['status'], far['note'], far['weekly']), ('error', '로그인 필요', None))
+            self.assertEqual((api['status'], api['note'], api['weekly']), ('unsupported', '못 읽어요', None))
+
+    def test_a_board_without_cards_answers_as_before(self):
+        with tempfile.TemporaryDirectory() as folder:
+            meter = UsageMeter(config(folder), runner=lambda argv: None, threaded=False)
+            for name in ('codex-usage.py', 'python3'):
+                Path(folder, name).write_text('')
+            self.assertEqual(set(meter.snapshot()), {'available', 'refreshing', 'fetchedAt', 'error', 'providers'})
+
+    def test_a_failed_read_keeps_the_last_card_marked_stale(self):
+        with tempfile.TemporaryDirectory() as folder:
+            answers = self.answers()
+            meter = self.meter(folder, answers)
+            meter.snapshot(refresh=True)
+            answers['personal.py'] = None
+            self.now[0] += 400
+            one = meter.snapshot(refresh=True)['accounts'][0]
+            self.assertEqual((one['status'], one['weekly']['remaining'], one['at'], one['note']), ('stale', 33, self.NOW, '조회 실패'))
+
+    def test_pace_is_the_recorded_decrease_and_says_nothing_too_early(self):
+        from usage import pace
+        reset, now = self.NOW + 3 * self.DAY, self.NOW
+        def rows(*pairs, at=reset):
+            return [{'at': now - hours * 3600, 'weekly': weekly, 'reset': at} for hours, weekly in pairs]
+        self.assertIsNone(pace(rows((11, 60), (0, 40)), now))
+        self.assertEqual(pace(rows((24, 60), (12, 50), (0, 40)), now)['perDay'], 20.0)
+        self.assertEqual(pace(rows((90, 100), (24, 31), (0, 31)), now)['perDay'], 0.0, 'only the last 48 hours count')
+        across = rows((24, 10), (14, 6), at=now - 12 * 3600) + rows((6, 98), (0, 95), at=now + 6 * self.DAY)
+        self.assertEqual(pace(across, now)['perDay'], 9.0, '4 before the reset, 2 and 3 after it')
+
+    def test_states_and_the_two_alerts(self):
+        from usage import outlook
+        now, day = self.NOW, self.DAY
+        self.assertEqual(outlook(33, now + 4 * day, {'perDay': 30}, now), ('runout', now + int(1.1 * day)))
+        self.assertEqual(outlook(28, now + 0.9 * day, {'perDay': 3}, now)[0], 'gain')
+        self.assertEqual(outlook(28, now + 0.9 * day, None, now)[0], 'gain')
+        self.assertEqual(outlook(30, now + 4.5 * day, None, now)[0], 'save', 'less left than time, and no record yet')
+        self.assertEqual(outlook(74, now + 5 * day, {'perDay': 2}, now)[0], 'ok')
+        self.assertEqual(outlook(0, now + day, None, now)[0], 'empty')
+        self.assertEqual(outlook(50, now - 1, None, now), (None, None))
+        row = lambda i, state, out=None, reset='2027-01-01': {'id': i, 'state': state, 'runsOutAt': out, 'weekly': {'resetsAt': reset}}
+        alerts = UsageMeter.alerts([row('a', 'runout', 9), row('b', 'gain'), row('c', 'runout', 5), row('d', 'ok')])
+        self.assertEqual(alerts, [{'id': 'c', 'kind': 'runout'}, {'id': 'b', 'kind': 'gain'}])
+
+    def test_history_is_private_kept_across_restarts_and_never_repeats_a_cached_reading(self):
+        with tempfile.TemporaryDirectory() as folder:
+            answers = self.answers()
+            meter = self.meter(folder, answers)
+            meter.snapshot(refresh=True)
+            self.now[0] += 400  # the token reading is kept 15 minutes
+            meter.snapshot(refresh=True)
+            path = Path(folder, 'history.jsonl')
+            ids = [json.loads(line)['id'] for line in path.read_text().splitlines()]
+            self.assertEqual((ids.count('one'), ids.count('two')), (2, 1))
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            path.write_text(path.read_text() + 'broken\n{"id": "one"}\n')
+            self.assertEqual(len(self.meter(folder, answers).history['one']), 2)
+
+    def test_routes_show_the_last_choices_and_nothing_else_from_the_log(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder, 'routes.jsonl')
+            log.write_text(''.join(json.dumps({'at': i, 'target': '하나', 'model': 'm', 'reason': '이유', 'task': 'DO_NOT_EXPOSE'}) + '\n'
+                                   for i in range(1, 9)) + 'broken\n')
+            routes = self.meter(folder, self.answers(), routingLog=str(log)).snapshot()['routes']
+            self.assertEqual([r['at'] for r in routes], [8, 7, 6, 5, 4, 3])
+            self.assertNotIn('DO_NOT_EXPOSE', json.dumps(routes))
+            self.assertEqual(self.meter(folder, self.answers(), routingLog=str(log) + 'x').snapshot()['routes'], [])
+
+    def test_settings_check_the_cards(self):
+        base = {'provider': 'helper', 'resources': '~/helpers', 'python': '/usr/bin/python3', 'codex': '/fixture/codex',
+                'codexHelper': 'codex-usage.py', 'codexAccounts': [{'key': 'alpha', 'label': '알파'}]}
+        good = {'id': 'a', 'kind': 'codex', 'source': 'codex:alpha', 'name': '알파'}
+        home = Path('/fixture')
+        self.assertEqual(settings._usage({**base, 'accounts': [good], 'routingLog': '~/r.jsonl'}, home)['accounts'], [good])
+        for bad in ([], [good, good], [{**good, 'source': 'file:/etc'}], [{**good, 'kind': 'api'}], [{**good, 'kind': 'x'}],
+                    [{'id': 'b', 'kind': 'claude', 'name': '이름'}], [{**good, 'extra': 1}]):
+            with self.assertRaises(ValueError):
+                settings._usage({**base, 'accounts': bad}, home)
+
+
+class QuickRefresh(unittest.TestCase):
+    def test_a_quick_refresh_reads_at_once_without_the_full_scan(self):
+        host = {'name': 'fixture', 'label': 'Fixture', 'local': True}
+        board = server.Board([host], 120, runner=lambda *a: {})
+        now = [10_000.0]
+        board.clock = lambda: now[0]
+        polls = []
+        board.start_polls = lambda queued, full=False: (polls.append((len(queued), full)), [board.state[h['name']].update(refreshing=False) for h in queued],
+                                                        board.attempted.update({h['name']: now[0] for h in queued}))
+        board.request_refresh('fixture')
+        now[0] += 6
+        board.request_refresh('fixture')
+        board.request_refresh('fixture', force=True, full=False)
+        now[0] += 6
+        board.request_refresh('fixture', force=True)
+        self.assertEqual(polls, [(1, False), (0, False), (1, False), (1, True)])
+
+
 class ClaudeTokenTest(unittest.TestCase):
     """Claude on the host's long-lived token: one short CLI turn's rate_limit_event."""
 

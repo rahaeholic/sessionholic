@@ -19,7 +19,18 @@ env `CLAUDE_CODE_OAUTH_TOKEN`, the one every machine uses): the usage endpoint n
 settings, hooks, tools or saved session) returns the subscription windows in its
 `rate_limit_event`. Being a model turn, it runs at most every CLAUDE_TOKEN_EVERY seconds unless
 a refresh is asked for. Only when that fails does the helper (a claude.ai login) answer.
+
+With `accounts` in the settings the answer also has one card per account (`accounts`), what
+needs attention (`alerts`) and the last lines of `routingLog` (`routes`); `providers` stays as
+it was. A card names its `source`: `codex:<key>`, `claude:personal`, `claude:token` or
+`extra:<key>` (an entry of `accountsHelper`'s `accounts` object, each in the shape of its kind's
+helper). Helpers may add `credits` and `plan` to a Codex account and `details` to a Claude one:
+`{plan, scoped: [{label, remaining}], breakdown: [{key, percent}], extra_usage: bool}`. A value
+no helper gave stays null; nothing is estimated in its place. Weekly readings are kept in the
+state folder (`history`), and the pace is the decrease actually recorded there in the last 48
+hours, never an average assumed from the limit.
 """
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import copy
 import json
@@ -36,6 +47,52 @@ OUTPUT_LIMIT = 65536
 STATUS = {"login_required": "로그인 필요", "mismatch": "계정 불일치", "unavailable": "조회 실패",
           "auth_changed": "인증 변경됨", "skipped": "조회 보류", "not_supported": "구독 잔량 미제공"}
 CLAUDE_TOKEN_EVERY = 900
+HISTORY_KEEP = 30 * 86400
+PACE_WINDOW = 48 * 3600
+PACE_MIN = 12 * 3600  # a shorter record says too little about a day
+WEEK = 7 * 86400
+SOON = 86400  # "resets soon"
+PLENTY = 20  # percent still left that is worth using before a reset
+ROUTES_SHOWN = 6
+PARTS = {"claude_duet": "duet", "claude_code": "code"}
+
+
+def epoch(value):
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp() if isinstance(value, str) else None
+    except ValueError:
+        return None
+
+
+def pace(rows, now):
+    """Percent of the weekly limit used per day, from recorded readings of the last 48 hours:
+    the sum of the decreases, across a reset too. None when they span under 12 hours."""
+    rows = sorted((r for r in rows if 0 <= now - r["at"] <= PACE_WINDOW), key=lambda r: r["at"])
+    if len(rows) < 2 or rows[-1]["at"] - rows[0]["at"] < PACE_MIN:
+        return None
+    used = 0.0
+    for before, after in zip(rows, rows[1:]):
+        same = not before.get("reset") or not after.get("reset") or abs(after["reset"] - before["reset"]) < 43200
+        used += max(0.0, before["weekly"] - after["weekly"]) if same else max(0.0, 100 - after["weekly"])
+    span = rows[-1]["at"] - rows[0]["at"]
+    return {"perDay": round(used / (span / 86400), 1), "hours": round(span / 3600, 1), "since": int(rows[0]["at"]),
+            "from": rows[0]["weekly"], "to": rows[-1]["weekly"]}
+
+
+def outlook(left, reset, speed, now):
+    """(state, when it runs out): empty, runout, gain, save or ok; None without a weekly value."""
+    if left is None or not reset or reset <= now:
+        return None, None
+    days = (reset - now) / 86400
+    if left <= 0:
+        return "empty", None
+    if speed and speed["perDay"] > 0 and left / speed["perDay"] < days:
+        return "runout", int(now + left / speed["perDay"] * 86400)
+    if reset - now <= SOON and left - (speed["perDay"] * days if speed else 0) >= PLENTY:
+        return "gain", None
+    if left < 15 or (not speed and left + 5 < (reset - now) / WEEK * 100):
+        return "save", None
+    return "ok", None
 
 
 def token_usage(output):
@@ -60,13 +117,18 @@ def token_usage(output):
         found[field] = {"used_percentage": used * 100,
                         "resets_at": datetime.fromtimestamp(resets, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
                         if isinstance(resets, int) and not isinstance(resets, bool) and resets > 0 else None}
-    return {"schema_version": SCHEMA_VERSION, "status": "ready", "usage": {"windows": found}} if found else None
+    if not found:
+        return None
+    overage = {"rejected": False, "allowed": True}.get(info.get("overageStatus"))
+    return {"schema_version": SCHEMA_VERSION, "status": "ready", "usage": {"windows": found},
+            **({} if overage is None else {"extra_usage": overage})}
 
 
 class UsageMeter:
     """Remaining limits from configured helpers, read only while a board is open."""
 
-    def __init__(self, config, runner=None, clock=time.time, threaded=True, home=None, token_reader=None):
+    def __init__(self, config, runner=None, clock=time.time, threaded=True, home=None, token_reader=None,
+                 history=None):
         self.resources, self.python = Path(config["resources"]), Path(config["python"])
         self.path, self.home = config["path"], str(home if home is not None else Path.home())
         self.codex_helper, self.codex = config.get("codexHelper"), config.get("codex")
@@ -82,6 +144,25 @@ class UsageMeter:
         self.providers, self.fetched_at, self.error = [], None, None
         self.attempted, self.refreshing = 0.0, False
         self.claude_token_value, self.claude_token_at = None, 0.0
+        self.cards = tuple(config.get("accounts", ()))
+        self.accounts_helper = config.get("accountsHelper")
+        self.routing_log = config.get("routingLog")
+        self.sample_every = config.get("historyIntervalSeconds")
+        self.history_path = Path(history) if history else None
+        self.history = self.load_history() if self.cards else {}
+        self.sources = {}
+        self.stopped = threading.Event()
+
+    def start_sampling(self):
+        """With `historyIntervalSeconds`, one read that often even while no board is open:
+        the pace needs readings from hours nobody was looking."""
+        if self.cards and self.sample_every:
+            threading.Thread(target=self.sample, daemon=True, name="usage-history").start()
+
+    def sample(self):
+        while not self.stopped.wait(60):
+            if self.clock() - max(self.attempted, self.fetched_at or 0) >= self.sample_every:
+                self.snapshot(refresh=True)
 
     def helpers(self):
         return [self.resources / name for name in (self.codex_helper, self.personal_helper or self.claude_helper) if name]
@@ -110,8 +191,12 @@ class UsageMeter:
         if not self.available():
             return {"available": False, "error": "사용량 조회 도구를 확인해 주세요.", "providers": [],
                     "refreshing": False, "fetchedAt": None}
-        return {"available": True, "refreshing": self.refreshing, "fetchedAt": self.fetched_at,
-                "error": self.error, "providers": copy.deepcopy(self.providers)}
+        result = {"available": True, "refreshing": self.refreshing, "fetchedAt": self.fetched_at,
+                  "error": self.error, "providers": copy.deepcopy(self.providers)}
+        if self.cards:
+            accounts = [self.card(card) for card in self.cards]
+            result.update(accounts=accounts, alerts=self.alerts(accounts), routes=self.routes())
+        return result
 
     def run_helper(self, argv):
         try:
@@ -168,21 +253,27 @@ class UsageMeter:
 
     def collect(self, force=False):
         try:
-            results = []
-            if self.codex_helper and (self.resources / self.codex_helper).is_file():
-                codex = self.runner([str(self.python), str(self.resources / self.codex_helper), str(self.codex),
-                                     "--json", "--accounts"] + [key for key, _ in self.accounts])
+            results, sources = [], {}
+            with ThreadPoolExecutor(max_workers=4 if self.threaded else 1) as pool:
+                codex = pool.submit(self.runner, [str(self.python), str(self.resources / self.codex_helper), str(self.codex),
+                                                  "--json", "--accounts"] + [key for key, _ in self.accounts]) \
+                    if self.codex_helper and (self.resources / self.codex_helper).is_file() else None
+                # A failed company lookup must never fall through to a different login.
+                helper = self.resources / self.personal_helper if self.personal_helper else None
+                personal = pool.submit(self.runner, [str(self.python), str(helper), str(self.claude)]) \
+                    if helper and helper.is_file() else None
+                extra = pool.submit(self.runner, [str(self.python), str(self.resources / self.accounts_helper)]) \
+                    if self.accounts_helper and (self.resources / self.accounts_helper).is_file() else None
+                token = self.claude_by_token(force) if self.personal_helper else None
+                codex, personal, extra = (job.result() if job else None for job in (codex, personal, extra))
+            if self.codex_helper:
                 try:
                     results.append(self.codex_provider(codex))
                 except (ValueError, TypeError, AttributeError, OverflowError):
                     results.append(self.codex_provider(None))
-            elif self.codex_helper:
-                results.append(self.codex_provider(None))
             if self.personal_helper:
-                # A failed company lookup must never fall through to a different login.
-                helper = self.resources / self.personal_helper
-                personal = self.runner([str(self.python), str(helper), str(self.claude)]) if helper.is_file() else None
-                results.append(self.claude_accounts(personal, self.claude_by_token(force)))
+                results.append(self.claude_accounts(personal, token))
+                sources.update({"claude:personal": personal, "claude:token": token})
             elif self.claude_helper:
                 claude = None
                 if (self.resources / self.claude_helper).is_file():
@@ -190,6 +281,16 @@ class UsageMeter:
                     if claude is None:
                         claude = self.runner([str(self.python), str(self.resources / self.claude_helper), str(self.claude)])
                 results.append(self.safe_claude(claude))
+                sources["claude:token"] = claude
+            if self.cards:
+                rows = codex.get("accounts") if isinstance(codex, dict) else None
+                for row in rows if isinstance(rows, list) else ():
+                    if isinstance(row, dict) and isinstance(row.get("key"), str):
+                        sources["codex:" + row["key"]] = row
+                rows = extra.get("accounts") if isinstance(extra, dict) else None
+                for key, row in rows.items() if isinstance(rows, dict) else ():
+                    sources["extra:" + str(key)] = row
+                self.keep_sources(sources)
             previous = {item["id"]: item for item in self.providers}
             providers = []
             for item in results:
@@ -211,6 +312,138 @@ class UsageMeter:
         finally:
             with self.lock:
                 self.refreshing = False
+
+    # ---------- account cards ----------
+    def load_history(self):
+        found, now = {}, self.clock()
+        try:
+            lines = self.history_path.read_text().splitlines() if self.history_path else []
+        except (OSError, UnicodeError):
+            lines = []
+        for line in lines:
+            try:
+                row = json.loads(line)
+                if now - row["at"] <= HISTORY_KEEP and isinstance(row["weekly"], (int, float)):
+                    found.setdefault(row["id"], []).append({"at": row["at"], "weekly": row["weekly"], "reset": row.get("reset")})
+            except (ValueError, KeyError, TypeError):
+                continue
+        return found
+
+    def keep_sources(self, sources):
+        """The new reading of each card, or its last good one marked stale; weekly values go to the history."""
+        now, added = int(self.clock()), []
+        for card in self.cards:
+            name = card.get("source")
+            if not name:
+                continue
+            try:
+                value = self.reading(card["kind"], sources.get(name))
+            except (ValueError, TypeError, AttributeError, OverflowError):
+                value = {"status": "error", "note": "조회 실패"}
+            before = self.sources.get(card["id"])
+            if value["status"] != "ready" and before and before.get("weekly"):
+                self.sources[card["id"]] = {**before, "status": "stale", "note": value["note"]}
+                continue
+            value["at"] = int(self.claude_token_at) if name == "claude:token" and self.claude_token_at else now
+            self.sources[card["id"]] = value
+            weekly = (value.get("weekly") or {}).get("remaining")
+            rows = self.history.setdefault(card["id"], [])
+            if weekly is not None and (not rows or value["at"] > rows[-1]["at"]):
+                row = {"at": value["at"], "weekly": weekly, "reset": epoch(value["weekly"]["resetsAt"])}
+                rows.append(row)
+                added.append({"id": card["id"], **row})
+        if added and self.history_path:
+            try:
+                with self.history_path.open("a", encoding="utf-8") as out:
+                    out.write("".join(json.dumps(row) + "\n" for row in added))
+                self.history_path.chmod(0o600)
+            except OSError:
+                pass
+
+    def reading(self, kind, data):
+        """One account's helper answer as a card's values."""
+        if not isinstance(data, dict):
+            return {"status": "error", "note": "조회 실패"}
+        if data.get("status") != "ready":
+            return {"status": "error", "note": STATUS.get(data.get("status"), "조회 실패")}
+        codex = kind == "codex"
+        windows = (data.get("windows") if codex else (data.get("usage") or {}).get("windows")) or {}
+        details = data.get("details") if isinstance(data.get("details"), dict) else None
+
+        def window(field):
+            value = windows.get(field) or {}
+            left = self.remaining(value.get("remaining") if codex else value.get("used_percentage"))
+            if left is None:
+                return None
+            return {"remaining": left if codex else 100 - left, "resetsAt": self.reset(value.get("resets_at"))}
+
+        out = {"status": "ready", "note": None, "weekly": window("weekly" if codex else "seven_day"), "fiveHour": window("five_hour"),
+               "credits": self.credits(data.get("credits")) if codex else None, "detailed": codex or details is not None,
+               "plan": data.get("plan") if codex else (details or {}).get("plan")}
+        out["extraUsage"] = data.get("extra_usage") if isinstance(data.get("extra_usage"), bool) else None
+        if details is not None:
+            out["scoped"] = [{"label": str(row["label"])[:30], "remaining": self.remaining(row.get("remaining"))}
+                             for row in (details.get("scoped") or [])[:4] if isinstance(row, dict) and row.get("label")]
+            out["extraUsage"] = details.get("extra_usage") if isinstance(details.get("extra_usage"), bool) else None
+            rows = details.get("breakdown")
+            if isinstance(rows, list) and out["weekly"]:
+                parts = {"duet": 0, "code": 0}
+                for row in rows:
+                    name = PARTS.get(row.get("key")) if isinstance(row, dict) else None
+                    if name:
+                        parts[name] += self.remaining(row.get("percent")) or 0
+                parts["other"] = max(0, 100 - out["weekly"]["remaining"] - sum(parts.values()))
+                out["parts"] = parts
+        return out
+
+    def card(self, card):
+        base = {"id": card["id"], "kind": card["kind"], "name": card["name"], "use": card.get("use"), "plan": card.get("plan"),
+                "status": "unsupported", "note": card.get("note"), "at": None, "weekly": None, "fiveHour": None, "parts": None,
+                "scoped": None, "extraUsage": None, "credits": None, "detailed": False, "pace": None, "state": None, "runsOutAt": None}
+        if not card.get("source"):
+            return base
+        value = self.sources.get(card["id"])
+        if value is None:
+            return {**base, "status": "waiting", "note": "아직 읽지 않았어요"}
+        plan = card.get("plan") or (value.get("plan") if isinstance(value.get("plan"), str) else None)
+        result = {**base, **copy.deepcopy(value), "plan": plan}
+        now, weekly = self.clock(), value.get("weekly") or {}
+        result["pace"] = pace(self.history.get(card["id"], ()), now)
+        result["state"], result["runsOutAt"] = outlook(weekly.get("remaining"), epoch(weekly.get("resetsAt")), result["pace"], now)
+        return result
+
+    @staticmethod
+    def alerts(accounts):
+        """At most two: the first to run out before its reset, then plenty left just before one."""
+        out = sorted((a for a in accounts if a["state"] == "runout"), key=lambda a: a["runsOutAt"])
+        out += sorted((a for a in accounts if a["state"] == "gain"), key=lambda a: a["weekly"]["resetsAt"])
+        # One of each kind before a second of the same.
+        kinds = [next((a for a in out if a["state"] == kind), None) for kind in ("runout", "gain")]
+        first = [a for a in kinds if a]
+        return [{"id": a["id"], "kind": a["state"]} for a in (first + [a for a in out if a not in first])[:2]]
+
+    def routes(self):
+        """The last choices an outside program logged (`routingLog`, one JSON object a line), newest first."""
+        if not self.routing_log:
+            return []
+        try:
+            with open(self.routing_log, "rb") as log:
+                log.seek(0, 2)
+                log.seek(max(0, log.tell() - OUTPUT_LIMIT))
+                lines = log.read().decode("utf-8", "replace").splitlines()
+        except OSError:
+            return []
+        rows = []
+        for line in reversed(lines):
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict) and isinstance(row.get("at"), (int, float)) and not isinstance(row["at"], bool):
+                rows.append({"at": int(row["at"]), **{key: row[key][:200] for key in ("target", "model", "reason") if isinstance(row.get(key), str)}})
+                if len(rows) == ROUTES_SHOWN:
+                    break
+        return rows
 
     @staticmethod
     def remaining(value):

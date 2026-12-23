@@ -37,6 +37,7 @@ HOME_PREFIX = re.compile(r"\.codex(?:-[A-Za-z0-9_-]{0,60}/?)?\Z")
 TMUX_OPTION = re.compile(r"@[A-Za-z0-9_-]{1,40}\Z")
 ACCOUNT = re.compile(r"[A-Za-z0-9_-]{1,32}\Z")
 HELPER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}\Z")
+CARD_SOURCE = re.compile(r"(?:claude:(?:personal|token)|(?:codex|extra):[A-Za-z0-9_-]{1,32})\Z")
 # Optional sections; each may appear only in version 2.
 SECTIONS = ("profileRules", "boundary", "legacy", "codexHomes", "agentRouter", "tmux",
             "transfer", "attachments", "usage", "launcher", "hardware", "suggestedReplies")
@@ -307,7 +308,8 @@ def _launcher(value, home):
 
 def _usage(value, home):
     usage = _fields(value, ("provider", "resources", "python", "path", "codex", "codexHelper", "codexAccounts",
-                            "claude", "claudeHelper", "personalClaudeHelper", "claudeLabels", "intervalSeconds", "manualIntervalSeconds"))
+                            "claude", "claudeHelper", "personalClaudeHelper", "claudeLabels", "intervalSeconds", "manualIntervalSeconds",
+                            "accounts", "accountsHelper", "historyIntervalSeconds", "routingLog"))
     if usage.get("provider") != "helper":
         _error()
     result = {"provider": "helper", "resources": _location(usage.get("resources"), home),
@@ -349,6 +351,26 @@ def _usage(value, home):
         result["claudeLabels"] = list(labels)
     if not codex and not claude:
         _error()
+    if "accountsHelper" in usage:
+        result["accountsHelper"] = _helper(usage["accountsHelper"])
+    if "historyIntervalSeconds" in usage:
+        result["historyIntervalSeconds"] = _seconds(usage["historyIntervalSeconds"], 900, 86400)
+    if "routingLog" in usage:
+        result["routingLog"] = _location(usage["routingLog"], home)
+    if "accounts" in usage:
+        cards = usage["accounts"]
+        if not isinstance(cards, list) or not 0 < len(cards) <= 16:
+            _error()
+        for card in cards:
+            _fields(card, ("id", "kind", "source", "name", "use", "plan", "note"))
+            if (not isinstance(card.get("id"), str) or not ACCOUNT.fullmatch(card["id"]) or card.get("kind") not in ("claude", "codex", "api")
+                    or not _text(card.get("name"), 60) or any(key in card and not _text(card[key], 200) for key in ("use", "plan", "note"))
+                    or ("source" in card) == (card["kind"] == "api")
+                    or ("source" in card and (not isinstance(card["source"], str) or not CARD_SOURCE.fullmatch(card["source"])))):
+                _error()
+        if len({card["id"] for card in cards}) != len(cards):
+            _error()
+        result["accounts"] = [dict(card) for card in cards]
     return result
 
 

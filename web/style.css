@@ -6602,6 +6602,153 @@ body.edge-settling :is(.app, .app > *, .list-pane, .detail-pane, .terminal-scree
 .dialog-body .usage-foot {
   padding: 0 2px;
 }
+/* Usage by account: one card each, side by side where there is room. */
+.usage-alerts,
+.usage-account,
+.usage-routes {
+  border-radius: var(--radius);
+  background: var(--fill-soft);
+}
+.usage-alerts { padding: 2px 14px; }
+.usage-alerts p {
+  margin: 0;
+  padding: 10px 0;
+}
+.usage-alerts p + p { border-top: 1px solid var(--sep); }
+.usage-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.usage-group h3 {
+  margin: 6px 2px 0;
+  font-size: var(--fs-head);
+}
+.usage-group > .usage-note { margin: 0 2px; }
+.usage-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
+  gap: 12px;
+}
+.usage-account {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 14px;
+}
+.usage-account p,
+.usage-account h4 { margin: 0; }
+.usage-account h4 { font-size: var(--fs-body); }
+.usage-account-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.usage-account-state {
+  flex-shrink: 0;
+  padding: 3px 9px;
+  border-radius: 99px;
+  background: var(--surface);
+  color: var(--label-2);
+  font-size: var(--fs-cap);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.usage-account-state.red { color: var(--red); }
+.usage-account-state.orange { color: var(--orange); }
+.usage-account-state.green { color: var(--green-text); }
+.usage-account-state.accent { background: var(--accent-tint); color: var(--accent-strong); }
+.usage-account-left strong {
+  margin-right: 2px;
+  font-size: 2.125rem;
+  letter-spacing: -0.02em;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.usage-account-bar {
+  position: relative;
+  display: flex;
+  gap: 2px;
+  height: 12px;
+  border-radius: 6px;
+  background: var(--fill-soft);
+}
+.usage-account-bar span { height: 100%; }
+.usage-account-bar span:first-child { border-radius: 6px 0 0 6px; }
+.usage-account-bar span:last-of-type { border-radius: 0 6px 6px 0; }
+.usage-account-bar span:only-of-type { border-radius: 6px; }
+.usage-account-bar i {
+  position: absolute;
+  top: -4px;
+  bottom: -4px;
+  width: 3px;
+  margin-left: -1px;
+  border-radius: 2px;
+  background: var(--label);
+  box-shadow: 0 0 0 2px var(--surface);
+}
+.usage-account :is(.left, .duet, .code, .other) { --part: var(--usage-green); }
+.usage-account .left.orange { --part: var(--usage-orange-bar); }
+.usage-account .left.red { --part: var(--red); }
+.usage-account .duet { --part: var(--accent); }
+.usage-account .code { --part: color-mix(in srgb, var(--label-3) 55%, transparent); }
+.usage-account .other { --part: color-mix(in srgb, var(--label-3) 25%, transparent); }
+.usage-account-bar span { background: var(--part); }
+.usage-account-key {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  color: var(--label-2);
+  font-size: var(--fs-cap);
+}
+.usage-account-key span::before {
+  content: "";
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin-right: 5px;
+  border-radius: 3px;
+  background: var(--part);
+}
+.usage-account-facts {
+  margin: 0;
+  font-size: var(--fs-sub);
+}
+.usage-account-facts div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 0;
+  border-top: 1px solid var(--sep);
+}
+.usage-account-facts div:last-child { padding-bottom: 0; }
+.usage-account-facts dt { flex-shrink: 0; color: var(--label-2); }
+.usage-account-facts dd {
+  margin: 0;
+  font-weight: 600;
+  text-align: right;
+}
+.usage-account-facts dd.red { color: var(--red); }
+.usage-account-facts dd.muted { color: var(--label-2); font-weight: 400; }
+.usage-routes {
+  margin: 0;
+  padding: 2px 14px;
+  list-style: none;
+  font-size: var(--fs-sub);
+}
+.usage-routes li {
+  display: grid;
+  grid-template-columns: 84px minmax(0, 1fr);
+  gap: 10px;
+  padding: 9px 0;
+}
+.usage-routes li + li { border-top: 1px solid var(--sep); }
+@media (min-width: 900px) {
+  dialog.plan-dialog#usage-dialog[data-by-account="true"] { width: min(1120px, calc(100% - 48px)); max-width: none; }
+}
 .hardware-agents {
   margin-top: 6px;
   border-top: 1px solid var(--sep);

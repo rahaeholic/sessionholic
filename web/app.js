@@ -2484,6 +2484,139 @@ function usageForecast(provider, row, window, at) {
   const exhausted = at + elapsed * left / spent;
   return exhausted < reset ? `현재 속도라면 ${kstShort(new Date(exhausted * 1000).toISOString())} 소진 예상` : "";
 }
+// One card per account (`accounts` in /api/usage): the weekly share left, where the rest went,
+// and what the other limits say. A value the board could not read says so; none is guessed.
+function kstDate(ms) {
+  const date = new Date(ms + 9 * 3600 * 1000);
+  return { day: Math.floor((ms + 9 * 3600 * 1000) / 86400000), hour: date.getUTCHours(),
+    label: `${date.getUTCMonth() + 1}/${date.getUTCDate()}`, week: "일월화수목금토"[date.getUTCDay()],
+    time: `${String(date.getUTCHours()).padStart(2, "0")}:${String(date.getUTCMinutes()).padStart(2, "0")}` };
+}
+function kstDayName(ms, now = Date.now()) {
+  const at = kstDate(ms), away = at.day - kstDate(now).day;
+  return away === 0 ? "오늘" : away === 1 ? "내일" : away === -1 ? "어제" : `${at.label} ${at.week}`;
+}
+function usageLeftTime(ms) {
+  const hours = Math.max(0, Math.floor(ms / 3600000)), days = Math.floor(hours / 24);
+  return days ? `${days}일${hours % 24 ? ` ${hours % 24}시간` : ""}` : hours ? `${hours}시간` : `${Math.max(1, Math.round(ms / 60000))}분`;
+}
+function usageAccountState(account, now) {
+  if (account.kind === "api") return ["종량제", ""];
+  if (account.status === "waiting") return ["읽는 중", ""];
+  if (!account.weekly) return ["못 읽음", ""];
+  if (account.status === "stale") return ["이전 값", ""];
+  if (account.state === "runout") {
+    const away = kstDate(account.runsOutAt * 1000).day - kstDate(now).day;
+    return away <= 0 ? ["오늘 소진 예상", "red"] : away === 1 ? ["내일 소진 예상", "red"] : ["아껴 쓰기", "orange"];
+  }
+  return { empty: ["다 썼어요", "red"], gain: ["오늘 쓰면 이득", "accent"], save: ["아껴 쓰기", "orange"], ok: ["여유", "green"] }[account.state] || ["", ""];
+}
+function usageAlert(alert, account, now) {
+  if (!account?.weekly) return null;
+  const line = el("p", null), reset = Date.parse(account.weekly.resetsAt), pace = account.pace;
+  if (alert.kind === "runout") {
+    const out = account.runsOutAt * 1000;
+    line.append(el("strong", null, `${account.name}: 이 속도면 ${kstDayName(out, now)} ${kstDate(out).hour < 12 ? "오전" : "오후"}에 바닥나요.`),
+      " ", el("span", null, `${kstDayName(pace.since * 1000, now)} ${kstDate(pace.since * 1000).time}에 ${Math.round(pace.from)}%였는데 지금 ${account.weekly.remaining}%예요. 초기화는 ${kstDayName(reset, now)} ${kstDate(reset).time}이에요.`));
+  } else {
+    line.append(el("strong", null, `${account.name}: ${account.weekly.remaining}% 남았고 ${kstDayName(reset, now)} ${kstDate(reset).time}에 초기화돼요.`),
+      " ", el("span", null, `${pace ? `하루에 ${pace.perDay}%씩 줄고 있어요. ` : ""}오늘 쓰면 이득이에요.`));
+  }
+  return line;
+}
+function usageAccountFacts(account, now) {
+  const five = account.fiveHour, fiveReset = Date.parse(five?.resetsAt || "");
+  const fiveText = five ? `${five.remaining}% 남음${five.remaining < 100 && Number.isFinite(fiveReset) ? ` · ${kstDate(fiveReset).time} 초기화` : ""}` : null;
+  if (account.kind === "codex") return [
+    ["크레딧 잔액", account.credits ?? "못 읽음", account.credits == null && "muted"],
+    ["5시간 한도", fiveText || "없는 요금제", !five ? "muted" : five.remaining < 15 && "red"]];
+  const scoped = Array.isArray(account.scoped) ? account.scoped.filter((row) => Number.isFinite(row.remaining)) : [];
+  const login = "못 읽음 · 로그인 필요";
+  return [
+    ...(scoped.length ? scoped.map((row) => [`${row.label} 몫`, `${row.remaining}% 남음`, row.remaining < 15 && "red"])
+      : [["페이블 몫", account.detailed ? "따로 없음" : login, "muted"]]),
+    ["5시간 한도", fiveText || (account.detailed ? "지금 없음" : "못 읽음 · 값이 안 와요"), !five ? "muted" : five.remaining < 15 && "red"],
+    ["듀엣 무료 크레딧", "못 읽음 · 값이 안 와요", "muted"],
+    ["추가 사용", account.extraUsage === true ? "켜짐" : account.extraUsage === false ? "꺼짐" : login, account.extraUsage !== true && "muted"]];
+}
+function usageAccountCard(account, now) {
+  const card = el("section", "usage-account"), [chip, tone] = usageAccountState(account, now);
+  const head = el("div", "usage-account-head"), name = el("div");
+  name.append(el("h4", null, account.name), el("p", "usage-note", [account.plan, account.use].filter(Boolean).join(" · ")));
+  head.append(name);
+  if (chip) head.append(el("span", `usage-account-state ${tone}`, chip));
+  card.append(head);
+  if (!account.weekly) {
+    card.append(el("p", account.kind === "api" ? null : "usage-note", account.note || "못 읽음"));
+    return card;
+  }
+  const left = account.weekly.remaining, reset = Date.parse(account.weekly.resetsAt);
+  const big = el("p", "usage-account-left");
+  big.append(el("strong", null, `${left}%`), " 주간 남음");
+  const bar = el("div", "usage-account-bar"), key = el("p", "usage-account-key");
+  const part = (className, label, percent) => {
+    if (percent > 0) { const fill = el("span", className); if (fill.style) fill.style.width = `${percent}%`; bar.append(fill); }
+    key.append(el("span", className, `${label} ${percent}%`));
+  };
+  part(`left ${usageTone(left)}`, "남음", left);
+  if (account.parts) {
+    part("duet", "듀엣", account.parts.duet);
+    part("code", "Claude Code", account.parts.code);
+    part("other", "기타", account.parts.other);
+  } else if (account.kind === "claude") part("code", "쓴 곳은 못 읽음", 100 - left);
+  bar.setAttribute("role", "img");
+  bar.setAttribute("aria-label", `${account.name} 주간 ${left}% 남음`);
+  card.append(big, bar);
+  if (account.kind === "claude") card.append(key);
+  if (reset > now) {
+    const mark = el("i");
+    if (mark.style) mark.style.left = `${Math.min(100, (reset - now) / 6048000)}%`;
+    bar.append(mark);
+    const at = kstDate(reset);
+    card.append(el("p", "usage-note", `${at.label} ${at.week} ${at.time} 초기화 · ${usageLeftTime(reset - now)} 남음`));
+  }
+  if (account.status === "stale") card.append(el("p", "usage-note", `${kstShort(new Date(account.at * 1000).toISOString())}에 읽은 값이에요. 새로 읽지 못했어요(${account.note || "조회 실패"}).`));
+  const facts = el("dl", "usage-account-facts");
+  for (const [label, value, look] of usageAccountFacts(account, now)) {
+    const row = el("div");
+    row.append(el("dt", null, label), el("dd", look || null, value));
+    facts.append(row);
+  }
+  card.append(facts);
+  return card;
+}
+function usageAccounts(data) {
+  const now = Date.now(), sections = [], accounts = data.accounts;
+  const alerts = (data.alerts || []).map((alert) => usageAlert(alert, accounts.find((item) => item.id === alert.id), now)).filter(Boolean);
+  if (alerts.length) {
+    const box = el("div", "usage-alerts");
+    box.append(...alerts);
+    sections.push(box);
+  }
+  const groups = [["Claude", accounts.filter((item) => item.kind === "claude")], ["OpenAI", accounts.filter((item) => item.kind !== "claude")]];
+  for (const [title, items] of groups) {
+    if (!items.length) continue;
+    const section = el("section", "usage-group"), grid = el("div", "usage-grid");
+    section.append(el("h3", null, title));
+    if (title === groups[0][0]) section.append(el("p", "usage-note", "막대의 세로선은 초기화까지 남은 시간이에요. 남은 양이 선보다 짧으면 모자랄 수 있어요."));
+    grid.append(...items.map((item) => usageAccountCard(item, now)));
+    section.append(grid);
+    sections.push(section);
+  }
+  if (Array.isArray(data.routes) && data.routes.length) {
+    const section = el("section", "usage-group"), list = el("ul", "usage-routes");
+    section.append(el("h3", null, "배정 기록"));
+    for (const route of data.routes) {
+      const item = el("li"), text = el("span");
+      text.append(el("strong", null, [route.target, route.model].filter(Boolean).join(" · ")), " ", el("span", null, route.reason || ""));
+      item.append(el("time", "usage-note", kstShort(new Date(route.at * 1000).toISOString())), text);
+      list.append(item);
+    }
+    section.append(list);
+    sections.push(section);
+  }
+  return sections;
+}
 function renderUsage(data) {
   const box = $("usage");
   if (!box) return;
@@ -2496,7 +2629,7 @@ function renderUsage(data) {
     return;
   }
   box.hidden = false;
-  const revision = JSON.stringify([providers, data.refreshing, data.fetchedAt, data.error]);
+  const revision = JSON.stringify([providers, data.refreshing, data.fetchedAt, data.error, data.accounts, data.routes]);
   if (box.dataset.revision === revision) return;
   box.dataset.revision = revision;
   const summary = $("usage-summary");
@@ -2511,7 +2644,9 @@ function renderUsage(data) {
   box.setAttribute("aria-label", `남은 사용량 ${providers.map((provider) =>
     `${provider.label || provider.short} ${Number.isFinite(provider.remaining) ? provider.remaining + "%" : "확인 불가"}`).join(", ")}. 계정별로 보기`);
   const body = $("usage-body");
-  const sections = providers.map((provider) => {
+  const byAccount = Array.isArray(data.accounts) && data.accounts.length > 0;
+  if ($("usage-dialog")) $("usage-dialog").dataset.byAccount = String(byAccount); // its width (style.css)
+  const sections = byAccount ? usageAccounts(data) : providers.map((provider) => {
     const section = el("section", "usage-provider");
     section.append(el("h3", null, provider.label || provider.short || "사용량"));
     if (provider.note) section.append(el("p", "usage-note", provider.note));

@@ -6919,6 +6919,32 @@ test('the usage strip shows remaining limits per provider and hides on boards wi
   assert.equal(missing.get('usage').hidden, true);
 });
 
+test('usage by account shows a card each, what was not read, at most two alerts and the last choices', () => {
+  const c = client(undefined, noChatTimers);
+  const now = Date.now(), iso = (hours) => new Date(now + hours * 3600000 + 60000).toISOString();
+  const empty = { plan: null, use: null, note: null, at: now / 1000, fiveHour: null, parts: null, scoped: null, extraUsage: null, credits: null, detailed: false, pace: null, state: null, runsOutAt: null };
+  const data = { available: true, fetchedAt: now / 1000, providers: [{ id: 'claude', short: 'CC', label: 'Claude', remaining: 33, status: 'ready', rows: [] }],
+    accounts: [
+      { ...empty, id: 'a', kind: 'claude', name: '하나', plan: 'Max', use: '집', status: 'ready', weekly: { remaining: 33, resetsAt: iso(95) }, detailed: true,
+        parts: { duet: 16, code: 51, other: 0 }, scoped: [{ label: '페이블', remaining: 11 }], extraUsage: false,
+        pace: { perDay: 32, hours: 22, since: now / 1000 - 79200, from: 64, to: 33 }, state: 'runout', runsOutAt: now / 1000 + 86400 },
+      { ...empty, id: 'b', kind: 'claude', name: '둘', status: 'ready', weekly: { remaining: 28, resetsAt: iso(22) }, state: 'gain' },
+      { ...empty, id: 'c', kind: 'codex', name: '코덱스', status: 'ready', weekly: { remaining: 74, resetsAt: iso(110) }, credits: '3,614', state: 'ok' },
+      { ...empty, id: 'd', kind: 'codex', name: '먼 곳', status: 'error', note: '로그인 필요', weekly: null },
+      { ...empty, id: 'e', kind: 'api', name: 'API', status: 'unsupported', note: '못 읽어요', weekly: null }],
+    alerts: [{ id: 'a', kind: 'runout' }, { id: 'b', kind: 'gain' }], routes: [{ at: now / 1000, target: '둘', model: '소넷', reason: '여유가 더 많아요.' }] };
+  c.renderUsage(data);
+  const body = textOf(c.get('usage-body'));
+  assert.match(body, /하나: 이 속도면 내일 (오전|오후)에 바닥나요\./);
+  assert.match(body, /둘: 28% 남았고 .*에 초기화돼요\./);
+  assert.match(body, /내일 소진 예상/); assert.match(body, /페이블 몫\s*11% 남음/); assert.match(body, /듀엣 16%/); assert.match(body, /3일 23시간 남음/);
+  assert.match(body, /쓴 곳은 못 읽음 72%/); assert.match(body, /못 읽음 · 로그인 필요/);
+  assert.match(body, /크레딧 잔액\s*3,614/); assert.match(body, /없는 요금제/);
+  assert.match(body, /먼 곳.*로그인 필요/); assert.match(body, /못 읽어요/); assert.match(body, /둘 · 소넷.*여유가 더 많아요/);
+  assert.doesNotMatch(body, /undefined|null|NaN/);
+  assert.match(textOf(c.get('usage-summary')), /CC\s*33%/, 'the chip stays as it was');
+});
+
 // --- UI foundation: theme, motion, sheets, typing, terminal, assets, live updates ---
 const settle = async (rounds = 3) => { for (let i = 0; i < rounds; i++) await new Promise((resolve) => setImmediate(resolve)); };
 const styleSheet = () => fs.readFileSync(path.join(__dirname, '../web/style.css'), 'utf8');
