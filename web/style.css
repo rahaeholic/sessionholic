@@ -2074,6 +2074,10 @@ button.host:focus-visible {
   font-size: var(--fs-cap);
   line-height: 1.35;
 }
+/* The program and account of a session, first on the row's last line everywhere; the words tell them apart, not the color. */
+.account-mark { display: inline-block; flex: 0 1 auto; box-sizing: border-box; min-width: 0; max-width: 100%; overflow: hidden; padding: 0 6px; border: 1px solid var(--sep-strong); border-radius: 6px; color: var(--codex); font-size: var(--fs-cap); font-weight: 600; line-height: 1.35; text-overflow: ellipsis; vertical-align: middle; white-space: nowrap; }
+.account-mark.claude { color: var(--claude); }
+.account-mark.unknown { border-style: dashed; color: var(--label-2); font-weight: 400; }
 /* The agent's name gives way before the time runs out of the card (narrow cards, large text). */
 .card-agent { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--codex); font-weight: 500; }
 .card-agent.claude { color: var(--claude); }
@@ -6421,7 +6425,7 @@ body.edge-settling :is(.app, .app > *, .list-pane, .detail-pane, .terminal-scree
 }
 /* 기기와 에이전트 이름은 폴더보다 먼저 줄지 않는다(조금만 줄어도 말줄임표가 붙는다). */
 .card-where > .card-device,
-.card-where > .card-agent {
+.card-where > .card-agent:not([hidden]) {
   flex: 0 0 auto;
   max-width: 42%;
 }

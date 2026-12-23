@@ -43,6 +43,7 @@ function home({ sessions = [], windows = [], accounts, phone = false, post, sear
     sessionRemoved: (s) => !!s.removed, sessionPinned: (s) => !!s.pinned, sessionUnread: () => false, titleOrder: (a, b) => a.title.localeCompare(b.title),
     sessionCategoryOf: (s) => s.category || 'general', originOf: (s) => s.origin, botNameOf: (s) => s.bot, sourceOf: (s) => ({ id: s.id }), chatKey: (s) => s.id,
     card: (s) => { const row = el('div', 'card-row'); row.card = el('button', 'card'); row.card.append(el('span', 'card-title', s.title)); row.dataset.sessionKey = s.key; row.dataset.sourceKey = s.id; row.append(row.card); return row; },
+    accountMark: () => el('span', 'account-mark'), sessionAccountMark: (s) => ({ text: `Claude ${s.account}`, known: true, agent: 'claude' }), writeAccountMark: (node, mark) => { node.textContent = mark.text; },
     updateCard() {}, cardBadge: () => ['열림'], cardLine: (text) => String(text || '').trim(), kstDayName: () => '오늘', kstDate: () => ({ time: '09:00', week: '일' }), ago: () => '방금',
     usageAccountState: (a) => a.apiCredit ? [a.note || '구독 혜택', ''] : ({ runout: ['내일 소진 예상', 'red'], ok: ['여유', 'green'] })[a.state] || ['못 읽음', ''], openUsage: () => calls.push('usage'),
     usageDeadlines: (data) => data?.deadlines || [], USAGE_CREDIT_STATUS: { login_required: '로그인 필요' }, usageMoney: (value) => `US$${value}`, usageCreditLimit: (limit) => limit && { left: limit.limit - limit.used, passed: false, time: '14:40' },
@@ -71,7 +72,7 @@ test('첫 화면은 답할 것, 돌고 있는 것, 고정, 최근 끝난 것 순
   h.draw(); await settle();
   assert.deepEqual(h.$('groups').children.map((node) => node.dataset.homeSection), ['ask', 'run', 'pinned', 'recent']);
   assert.match(h.text('ask'), /물음.*배포할까요\?/);
-  assert.match(h.text('run'), /일 .*Claude kim · 듀엣 작업/);
+  assert.match(h.text('run'), /일 .*Claude kim 듀엣 작업/);
   assert.doesNotMatch(h.$('groups').textContent, /옛것|지움/);
   assert.match(h.text('recent'), /최근 끝난 것 1개/);
   assert.equal(h.section('recent').querySelector('.card'), null, 'a closed fold holds no card for the arrow keys');

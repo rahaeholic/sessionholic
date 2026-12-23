@@ -22,14 +22,7 @@
     const origin = originOf(s);
     return origin === "human" ? "직접" : origin === "agent" ? s.initiatorName || "에이전트" : "";
   }
-  function accountText(s) {
-    // The account's own short name: a login's, else the row's as collected (a device default has none).
-    const row = s.listedIndex == null ? null : state.snapshot?.hosts?.find((host) => host.name === s.host)?.data?.[s.agent]?.[s.listedIndex];
-    const named = s.agent === "codex" && s.login?.email || (row ? row.account : s.account) || "";
-    const name = String(named).split("@")[0].replace(/^(?:personal|duet)-/, "").trim();
-    const agent = s.agent === "claude" ? "Claude" : s.agent === "codex" ? "Codex" : AGENTS[s.agent] || s.agent || "";
-    return [agent, /^(?:기본|기기 |현재 계정)|^m\d+$/.test(name) || / · /.test(name) ? "" : name].filter(Boolean).join(" ");
-  }
+  function accountText(s) { return sessionAccountMark(s).text; }
   function timeText(at, now) {
     const day = kstDayName(at * 1000, now * 1000), time = kstDate(at * 1000).time;
     return day === "오늘" ? time : `${day} ${time}`;
@@ -55,6 +48,8 @@
     if (!row || row.dataset.sourceKey !== chatKey(sourceOf(s))) {
       row = card(s);
       row.card.homeLine = el("span", "home-line");
+      row.card.homeAccount = accountMark(); row.card.homeText = el("span");
+      row.card.homeLine.append(row.card.homeAccount, row.card.homeText);
       row.card.homeAsk = el("span", "home-ask");
       row.card.append(row.card.homeAsk, row.card.homeLine);
       ui.rows.set(s.key, row);
@@ -62,11 +57,12 @@
     updateCard(row.card, s, now);
     const who = openedByText(s), unread = sessionUnread(s, now);
     const asked = kind === "ask" ? questionText(s) || "답을 기다리며 멈춰 있어요." : "";
-    const line = [accountText(s), who && (who === "직접" ? "직접 열었어요" : `${who} 작업`),
+    const line = [who && (who === "직접" ? "직접 열었어요" : `${who} 작업`),
       kind === "recent" ? `${timeText(s.updatedAt || now, now)}에 멈춤` : "",
       kind === "pinned" ? cardBadge(s)[0] : "", s.stale ? "마지막 확인 기준" : ""].filter(Boolean).join(" · ");
     setText(row.card.homeAsk, asked); row.card.homeAsk.hidden = !asked;
-    setText(row.card.homeLine, line);
+    writeAccountMark(row.card.homeAccount, sessionAccountMark(s));
+    setText(row.card.homeText, line);
     row.card.dataset.home = kind;
     setClass(row.card, "is-unread", unread && kind !== "ask");
     return row;
@@ -302,8 +298,13 @@
     box.replaceChildren(head, list);
     return box;
   }
-  // The first read finds the usage still out of the page.
-  function usageRead() { if (!drawUsage().hidden && !ui.usage.isConnected) render(); }
+  // The first read finds the usage still out of the page, and the rows without its account names.
+  function usageRead() {
+    const names = JSON.stringify((state.usage?.accounts || []).map((account) => [account.id, account.name]));
+    const renamed = names !== (ui.accountNames || "[]");
+    ui.accountNames = names;
+    if (!drawUsage().hidden && !ui.usage.isConnected || renamed) render();
+  }
   // Beside the list while no conversation is open; under the list otherwise (and on a phone).
   function emptyPane() {
     if (phoneLayout() || window.SessionholicWorkspace?.managed?.() || window.SessionholicWorkspace?.embedded) return false;
@@ -399,8 +400,10 @@
       const node = section("twins", "여기서 열 수 없는 기록", twins.length);
       placeChildren(node.box, twins.map((row) => {
         const item = el("div", "home-row");
-        item.append(el("span", "home-row-title", row.title || "제목 없는 작업"),
-          el("span", "home-line", `${row.hostLabel || row.host} · 같은 번호의 다른 대화가 있어요.`));
+        const line = el("span", "home-line"), mark = accountMark();
+        writeAccountMark(mark, sessionAccountMark(row));
+        line.append(mark, el("span", null, `${row.hostLabel || row.host} · 같은 번호의 다른 대화가 있어요.`));
+        item.append(el("span", "home-row-title", row.title || "제목 없는 작업"), line);
         return item;
       }));
       $("groups").append(node);

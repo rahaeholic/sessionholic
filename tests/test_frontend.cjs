@@ -4483,14 +4483,14 @@ test('recent cards give project and full task separate priority while retaining 
   c.renderGroups([s], 1100);
   const card = byClass(c.get('groups'), 'card')[0];
   assert.equal(card.tagName, 'BUTTON'); assert.equal(card.type, 'button');
-  // Three short lines: title with its time, preview, then status · device · agent · project. No chevron.
+  // Three short lines: title with its time, preview, then account · status · device · project. No chevron.
   assert.deepEqual(card.children.map((child) => child.className), ['card-title', 'card-time', 'card-snippet', 'card-meta']);
   assert.equal(byClass(card, 'card-title')[0].textContent, title.trim());
   assert.equal(byClass(card, 'card-snippet')[0].hidden, true);
   const meta = byClass(card, 'card-meta')[0];
   // Two groups on the status line: what it is doing, then where it runs.
   assert.deepEqual(meta.children.map((child) => child.className), ['card-status', 'card-where']);
-  assert.deepEqual(meta.children[0].children.map((child) => child.className.split(' ')[0]), ['card-unread', 'badge', 'card-attention', 'terminal-mark']);
+  assert.deepEqual(meta.children[0].children.map((child) => child.className.split(' ')[0]), ['account-mark', 'card-unread', 'badge', 'card-attention', 'terminal-mark']);
   assert.deepEqual(meta.children[1].children.map((child) => child.className.split(' ')[0]), ['card-device', 'card-agent', 'card-execution', 'card-project', 'card-initiator', 'stale-tag', 'removed-tag']);
   // A stale row asks to check its connection: only such cards move the "where" group to its own line.
   assert.match(card.className, /\bhas-attention\b/);
@@ -4502,16 +4502,57 @@ test('recent cards give project and full task separate priority while retaining 
   assert.match(card.attributes['aria-label'], /프로젝트:.*작업:.*작업 중.*Codex.*기기: Workstation.*계정 설정: Sample profile.*마지막 확인 기준/s);
   assert.equal(card.attributes['aria-pressed'], 'true');
   assert.equal(byClass(card, 'agent').length, 0);
-  assert.equal(byClass(card, 'card-agent')[0].textContent, 'Codex');
+  assert.equal(byClass(card, 'account-mark')[0].textContent, 'Codex Sample profile');
+  assert.equal(byClass(card, 'card-agent')[0].hidden, true, 'the mark already names the program');
   // The device is an icon and its name on the status line; "직접 시작" is the default and is not written.
   assert.equal(byClass(card, 'card-device-label')[0].textContent, 'Workstation');
   assert.equal(byClass(card, 'card-device-icon')[0].attributes['aria-hidden'], 'true');
   assert.equal(byClass(card, 'card-initiator')[0].textContent, '');
   assert.equal(byClass(card, 'card-initiator')[0].hidden, true);
-  assert.match(textOf(card), /Workstation.*Codex/);
-  assert.doesNotMatch(textOf(card), /Sample profile/);
+  assert.match(textOf(card), /Codex Sample profile.*Workstation/);
   assert.equal(calls, 0); assert.equal(c.state.chats.size, 0);
   assert.equal(s.title, title); assert.equal(s.cwd, '/Users/example/work/service');
+});
+
+test('account marks use the usage screen names, tell the two plans of one login apart, and never guess', () => {
+  const c = client(undefined, noChatTimers);
+  const text = (row) => { c.context.row = row; return vm.runInContext('sessionAccountMark(row).text', c.context); };
+  const claude = (extra) => text({ agent: 'claude', ...extra });
+  assert.equal(claude({ listedAccount: 'desk' }), 'Claude desk', 'named from the record until the usage is read');
+  c.state.usage = { accounts: [
+    { id: 'claude-desk', kind: 'claude', name: 'Claude desk' }, { id: 'claude-team', kind: 'claude', name: 'Claude desk 팀 좌석' },
+    { id: 'claude-solo', kind: 'claude', name: 'Claude solo' }, { id: 'codex-sample', kind: 'codex', name: 'Codex 샘플' }] };
+  assert.equal(claude({ listedAccount: 'desk', claudePlan: 'max' }), 'Claude desk Max');
+  assert.equal(claude({ listedAccount: 'desk', claudePlan: 'team' }), 'Claude desk 팀');
+  for (const claudePlan of ['unknown', undefined, null, 'other']) assert.equal(claude({ listedAccount: 'desk', claudePlan }), 'Claude desk');
+  assert.equal(claude({ listedAccount: 'solo', claudePlan: 'max' }), 'Claude solo', 'one plan needs no telling apart');
+  for (const listedAccount of ['', null, undefined, '기기 기본 Claude']) assert.equal(claude({ listedAccount }), 'Claude 계정 모름');
+  // The server's own shape: the default login's rows have no account name, only the plan it noted.
+  for (const [claudePlan, name] of [['max', 'Claude desk Max'], ['team', 'Claude desk 팀'], ['unknown', 'Claude desk']])
+    assert.equal(claude({ listedAccount: '', claudePlan }), name);
+  const codex = (extra) => text({ agent: 'codex', home: '.codex', listedAccount: '기본', ...extra });
+  assert.equal(codex({}), 'Codex 계정 모름');
+  assert.equal(codex({ login: { kind: 'chatgpt', email: 'info@sample.example' } }), 'Codex 샘플');
+  assert.equal(codex({ login: { kind: 'chatgpt', email: 'sample@other.example' }, listedAccount: 'spark' }), 'Codex 샘플');
+  assert.equal(codex({ login: { kind: 'chatgpt', email: 'kim@other.example' } }), 'Codex kim');
+  assert.equal(codex({ login: { kind: 'apiKey' } }), 'Codex API 키');
+  assert.equal(codex({ home: '.codex-personal-sample', listedAccount: 'personal-sample' }), 'Codex 샘플');
+  assert.equal(codex({ home: '.codex-sample', listedAccount: null }), 'Codex 샘플');
+  assert.equal(codex({ home: '.codex-spark', listedAccount: 'spark' }), 'Codex 계정 모름', 'a setting name is not an account');
+});
+
+test('a listed row keeps the account it was collected under, and home folders give way on cards only', () => {
+  const c = client(undefined, noChatTimers);
+  c.context.host = { name: 'desk', label: '책상', ok: true, data: {} };
+  c.context.row = { agent: 'claude', id: 'x', account: 'kim', cwd: '/Users/example', project: '~' };
+  const listed = vm.runInContext("listedSession(host, listedSession(host, row, 'desk|x'), 'desk|x')", c.context);
+  assert.equal(listed.listedAccount, 'kim');
+  assert.equal(listed.cwd, '/Users/example');
+  const place = (row, hint = '') => { c.context.row = row; c.context.hint = hint; return vm.runInContext('cardPlace(row, hint)', c.context); };
+  assert.equal(place({ project: '~', cwd: '/Users/example' }, '홈 폴더'), '');
+  assert.equal(place({ project: 'example', cwd: '/Users/example' }), '');
+  assert.equal(place({ project: '전역 설정', cwd: '~' }, '홈 폴더'), '전역 설정');
+  assert.equal(place({ project: 'example', cwd: '/Users/example/work/example' }), 'example');
 });
 
 test('folder hints count distinct nonempty paths within the same project', () => {
@@ -4542,12 +4583,12 @@ test('recent cards expose only disambiguating folder suffixes, handle home and m
   // The folder suffix follows the project in the meta line only when it disambiguates.
   assert.equal(byClass(cards[0], 'card-project')[0].textContent, 'Shared project · team-a / repo / src');
   assert.equal(byClass(cards[1], 'card-project')[0].textContent, 'Shared project · team-b / repo / src');
-  assert.match(cards[0].attributes['aria-label'], /작업 폴더: team-a \/ repo \/ src/);
+  assert.match(cards[0].attributes['aria-label'], /프로젝트: Shared project · team-a \/ repo \/ src/);
   for (const card of cards) {
     assert.doesNotMatch(textOf(card) + card.attributes['aria-label'], /source|other|\/Users|\/home/);
   }
   assert.equal(byClass(cards[2], 'card-project')[0].textContent, 'Sessionholic');
-  assert.equal(byClass(cards[3], 'card-project')[0].textContent, '홈 폴더');
+  assert.equal(byClass(cards[3], 'card-project')[0].textContent, '', 'the home folder is not written');
   assert.equal(byClass(cards[4], 'card-project')[0].textContent, '프로젝트 확인 필요');
   assert.equal(byClass(cards[4], 'card-title')[0].textContent, '제목 없는 작업');
   c.state.search = 'work/team-b/repo/src';

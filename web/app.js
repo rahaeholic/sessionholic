@@ -1801,7 +1801,7 @@ function listedSession(host, s, key, following) {
   // The list's own phase stands again once it changed since the conversation was read,
   // or, for a conversation no longer open, once the host was read again after it.
   return labeledSession({ ...row, ...sessionRuntime(row, key, host.fetchedAt, following),
-    account: sessionAccountLabel(row), hostLabel: host.label, fetchedAt: host.fetchedAt, key });
+    listedAccount: s.listedAccount ?? s.account, account: sessionAccountLabel(row), hostLabel: host.label, fetchedAt: host.fetchedAt, key });
 }
 function* listedClaudeAliases() {
   for (const host of state.snapshot?.hosts || [])
@@ -1951,7 +1951,8 @@ function allSessions() {
     }
     if (session.recoverySource && out.some((s) => s.boardSource && sameClaudeConversation(session, s))) continue;
     out.push(labeledSession({ ...session,
-      ...sessionRuntime(session, session.key, session.fetchedAt, following), account: sessionAccountLabel(session) }));
+      ...sessionRuntime(session, session.key, session.fetchedAt, following),
+      listedAccount: session.listedAccount ?? session.account, account: sessionAccountLabel(session) }));
     track(out.length - 1, 1);
   }
   return out;
@@ -3905,6 +3906,13 @@ function cardFolderParts(s) {
   else if (/^[A-Za-z]:$/.test(parts[0] || "") && parts[1]?.toLowerCase() === "users" && parts.length >= 3) parts = parts.slice(3);
   return parts.length ? parts : ["홈 폴더"];
 }
+// Where a list row's session runs: its project, never the home folder (the detail still names it).
+function cardPlace(s, folderHint = "") {
+  const parts = cardFolderParts(s), atHome = parts.length === 1 && parts[0] === "홈 폴더";
+  const user = cardLine(s.cwd).replace(/\\/g, "/").replace(/\/+$/, "").split("/").pop();
+  const project = cardProject(s), named = project !== "홈 폴더" && !(atHome && project === user);
+  return [named && project, !atHome && folderHint].filter(Boolean).join(" · ");
+}
 function cardFolderHints(shown) {
   const hints = new Map();
   const projects = new Map();
@@ -4106,9 +4114,9 @@ function cardTitle(s) {
   const rawTitle = cardLine(s.title);
   return !rawTitle || ["(제목 없음)", "(이름 없음)"].includes(rawTitle) ? "제목 없는 작업" : rawTitle;
 }
-// A card is three short lines (title, a one-line preview, status · agent ·
-// project · time) with a disclosure chevron and an explicit device badge.
-// Account details stay in its accessible name and conversation header. The row holds the card and
+// A card is three short lines (title, a one-line preview, account · status · device ·
+// project) with its time beside the title. The account mark always comes first on its line;
+// the signed-in address stays in the conversation header. The row holds the card and
 // the action a left swipe reveals.
 // The list's rows wherever a section holds them (the first screen puts them in a box).
 function mountedCardRows(root) {
@@ -4143,7 +4151,8 @@ function card(s) {
   const snippet = el("span", "card-snippet");
   const meta = el("span", "card-meta");
   const badge = el("span", "badge");
-  const agent = el("span", "card-agent");
+  const account = accountMark();
+  const agent = el("span", "card-agent", "ACP 채팅");
   const project = el("span", "card-project");
   const stale = el("span", "stale-tag", "이전 정보");
   const removed = el("span", "removed-tag", "지움");
@@ -4167,11 +4176,11 @@ function card(s) {
   // 상태 묶음과 자리 묶음: 확인할 일이 있는 카드만 자리 묶음이 다음 줄로 내려간다(style.css has-attention).
   const status = el("span", "card-status");
   const where = el("span", "card-where");
-  status.append(unread, badge, attention, terminal);
+  status.append(account, unread, badge, attention, terminal);
   where.append(device, agent, execution, project, initiator, stale, removed);
   meta.append(status, where);
   node.append(title, time, snippet, meta);
-  node.cardParts = { title, snippet, badge, attention, terminal, agent, execution, project, stale, removed, time, initiator, host, unread };
+  node.cardParts = { title, snippet, account, badge, attention, terminal, agent, execution, project, stale, removed, time, initiator, host, unread };
   node.cardRow = row;
   row.append(action, node);
   row.card = node;
@@ -4181,14 +4190,13 @@ function card(s) {
 function updateCard(node, s, now, folderHint = "") {
   const p = node.cardParts;
   const write = (target, value) => { if (target.textContent !== value) target.textContent = value; };
-  const project = cardProject(s);
+  const place = cardPlace(s, folderHint), mark = sessionAccountMark(s);
   const rawTitle = cardLine(s.title);
   const title = cardTitle(s);
   const snippet = cardLine(s.snippet);
   const waiting = s.phase === "needs_input" && !s.stale && s.runtimeKnown !== false;
   const question = waiting && typeof s.waitingFor === "string" ? cardLine(s.waitingFor) : "";
   const preview = question || (snippet && snippet !== rawTitle && snippet !== title ? snippet : "");
-  const agent = (AGENTS[s.agent] || s.agent || "에이전트") + (s.acp ? " · ACP 채팅" : "");
   const host = s.hostLabel || s.host || "기기 확인 필요";
   const account = cardLine(s.account);
   const [label, tone] = cardBadge(s);
@@ -4198,25 +4206,25 @@ function updateCard(node, s, now, folderHint = "") {
   const selectedKey = window.SessionholicWorkspace?.managed() ? window.SessionholicWorkspace.activeSessionKey() : state.selected;
   const pinned = sessionPinned(s), removed = sessionRemoved(s), oneShot = sessionOneShot(s);
   const initiator = initiatorLabel(s);
-  const revision = JSON.stringify([project, title, preview, s.agent, agent, host, account, label, tone, time, unread,
-    attention, selectedKey === s.key, pinned, removed, oneShot, initiator, s.stale, folderHint]);
+  const revision = JSON.stringify([place, title, preview, s.agent, !!s.acp, mark, host, account, label, tone, time, unread,
+    attention, selectedKey === s.key, pinned, removed, oneShot, initiator, s.stale]);
   if (node.cardRevision === revision) { markCardTerminal(node, s); return; }
   node.cardRevision = revision;
   node.draggable = true;
   node.className = `card${selectedKey === s.key ? " selected" : ""}${attention ? " has-attention" : ""}`;
   node.setAttribute("aria-pressed", String(selectedKey === s.key));
-  node.cardLabel = [unread ? "읽지 않음" : "", "프로젝트: " + project, "작업: " + title,
-    preview ? (question ? "답변 대기: " : "대화 미리보기: ") + preview : "", folderHint ? "작업 폴더: " + folderHint : "",
-    label, attention, agent, "기기: " + host, account ? "계정 설정: " + account : "", time,
+  node.cardLabel = [unread ? "읽지 않음" : "", place ? "프로젝트: " + place : "", "작업: " + title,
+    preview ? (question ? "답변 대기: " : "대화 미리보기: ") + preview : "",
+    label, attention, "계정: " + mark.text, s.acp ? "ACP 채팅" : "", "기기: " + host, account ? "계정 설정: " + account : "", time,
     s.stale ? "마지막 확인 기준" : "", removed ? "목록에서 지움" : ""].filter(Boolean).join(". ");
   markCardTerminal(node, s);
-  node.title = `${project}\n${title}\nShift+클릭: 새 창에서 보기`;
-  const place = folderHint ? `${project} · ${folderHint}` : project;
+  node.title = [place, title, "Shift+클릭: 새 창에서 보기"].filter(Boolean).join("\n");
   write(p.title, (pinned ? "★ " : "") + title); p.title.title = title;
   write(p.snippet, preview); p.snippet.hidden = !preview; p.snippet.title = preview;
   write(p.badge, label); p.badge.className = `badge ${tone}`;
   if (p.attention) { write(p.attention, attention); p.attention.hidden = !attention; }
-  write(p.agent, agent); p.agent.className = `card-agent ${s.agent}`;
+  writeAccountMark(p.account, mark);
+  p.agent.className = `card-agent ${s.agent}`; p.agent.hidden = !s.acp;
   write(p.project, place); p.project.title = place;
   write(p.time, time);
   write(p.host, host); p.host.title = `기기: ${host}`;
@@ -13138,6 +13146,42 @@ function sessionAccountLabel(s) {
   if (login) return login;
   const profile = capsAgent(s.host, s.agent)?.accounts?.find((account) => account.id === accountOf(s));
   return accountDisplay(profile, s.account);
+}
+// The program and account a list row's session runs on, named as the usage screen names them:
+// the account its Codex home is signed in to, else the one its record was collected under.
+// A login the board could not tell is written as unknown, never guessed.
+function sessionAccountMark(s) {
+  const agent = { claude: "Claude", codex: "Codex" }[s.agent] || AGENTS[s.agent] || s.agent || "에이전트";
+  const cards = (Array.isArray(state.usage?.accounts) ? state.usage.accounts : []).filter((card) => card.kind === s.agent);
+  const cardFor = (key) => key && cards.find((card) => card.id === `${s.agent}-${key.toLowerCase()}`)?.name;
+  const known = (text) => ({ text, agent: s.agent, known: true });
+  const login = s.agent === "codex" ? s.login : null;
+  if (typeof login?.email === "string" && login.email) {
+    const [user, domain = ""] = login.email.split("@");
+    return known(cardFor(user) || cardFor(domain.split(".")[0]) || `${agent} ${user}`);
+  }
+  if (login?.kind === "apiKey") return known(`${agent} API 키`);
+  const listed = String((s.listedAccount ?? s.account) || (s.agent === "codex" && s.home?.replace(/^\.codex-?/, "")) || "");
+  const name = listed.split("@")[0].replace(/^(?:personal|duet)-/, "").trim();
+  // With account cards on the board, a setting whose name is none of them is not an account's name.
+  // The board notes a plan (claudePlan, "unknown" too) only for the default login that holds both:
+  // the account whose name another card carries on. Other devices' default logins have no such note.
+  const both = typeof s.claudePlan === "string" && s.agent === "claude" &&
+    cards.find((card) => cards.some((other) => other.name.startsWith(`${card.name} `)))?.name;
+  const text = cardFor(name) || both || !cards.length && name && !/^(?:기본|기기 |현재 계정|\.)|^m\d+$| · /.test(name) && `${agent} ${name}`;
+  // One Claude login can hold two plans (its own Max and a team seat): the plan is written where the name alone does not tell.
+  const plan = s.agent === "claude" && { max: "Max", team: "팀" }[s.claudePlan];
+  if (text && plan && (!cards.length || cards.some((card) => card.name.startsWith(`${text} `)))) return known(`${text} ${plan}`);
+  return text ? known(text) : { text: `${agent} 계정 모름`, agent: s.agent, known: false };
+}
+function accountMark() {
+  return el("span", "account-mark");
+}
+function writeAccountMark(node, mark) {
+  if (node.textContent !== mark.text) node.textContent = mark.text;
+  const look = `account-mark ${mark.known ? mark.agent : "unknown"}`;
+  if (node.className !== look) node.className = look;
+  node.title = mark.known ? mark.text : "이 세션이 쓰는 계정을 보드가 확인하지 못했습니다.";
 }
 function accountRouteKey(s) {
   return JSON.stringify([s.host, s.agent, accountOf(s)]);

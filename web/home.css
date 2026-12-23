@@ -34,6 +34,7 @@ button.home-row:active { background: var(--card-press); }
 button.home-row:focus-visible, .home-find:focus-visible, .home-down:focus-visible { outline: 3px solid var(--focus-ring); outline-offset: -3px; }
 .home-row-title { display: block; margin: 0; font-size: 1rem; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
 .home-line { display: block; margin: 2px 0 0; color: var(--label-2); font-size: var(--fs-sub); line-height: 1.5; overflow-wrap: anywhere; }
+.home-line > .account-mark { margin-right: 6px; }
 .home-line[hidden], .home-ask[hidden] { display: none; }
 .home-ask { display: block; margin: 6px 0 0; color: var(--label); font-size: var(--fs-body); line-height: 1.5; overflow-wrap: anywhere; }
 .home-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
