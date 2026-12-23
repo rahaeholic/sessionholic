@@ -22,7 +22,7 @@ const preview = (extra = {}) => ({ targetProof: 'synthetic-proof', capabilities:
 const response = (data, status = 200) => ({ ok: status < 400, status, json: async () => data });
 function deferred() { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; }
 function client(fetchImpl, storage = new Map()) {
-  const nodes = new Map(), calls = [], counts = { refresh: 0, poll: 0, capabilities: 0, login: 0 };
+  const nodes = new Map(), calls = [], counts = { poll: 0, capabilities: 0, login: 0 };
   let request = 0, methods;
   function el(tag, className = '', textContent = '') {
     const value = { tagName: tag.toUpperCase(), className, textContent, children: [], events: {}, disabled: false, hidden: false, open: false,
@@ -39,7 +39,7 @@ function client(fetchImpl, storage = new Map()) {
   const state = { authenticated: true, authEpoch: 1, csrf: 'synthetic-csrf', pollBusy: false, terminalsRefreshing: false, runtimeObservations: new Map() };
   const context = vm.createContext({ console, state, el, AbortController, AbortSignal, setTimeout() {}, clearTimeout() {}, $: (id) => nodes.get(id),
     sessionStorage: { getItem: (key) => storage.get(key) || null, setItem: (key, value) => storage.set(key, value), removeItem: (key) => storage.delete(key) },
-    document: { body: el('body') }, window: { SessionholicGoals: { async refresh() { counts.refresh++; } } },
+    document: { body: el('body') }, window: {},
     button(text, className, callback) { const value = el('button', className, text); value.events.click = callback; return value; },
     cardTitle: (s) => s.title, sourceOf: undefined, botRequestForNative: () => null,
     sheet: (id) => ({ open() { nodes.get(id).open = true; } }), requestId: () => `synthetic-request-${++request}`,
@@ -48,7 +48,7 @@ function client(fetchImpl, storage = new Map()) {
     fetch: async (url, options) => { const call = { url, body: options.body && JSON.parse(options.body), options }; calls.push(call); return fetchImpl(call, calls); },
   });
   vm.runInContext(production, context);
-  methods = vm.runInContext('({manageSession,closeSessionControl,beginAuthEpoch,confirmSessionAction,executeSessionAction,archiveSessionWork,current:()=>sessionControl})', context);
+  methods = vm.runInContext('({manageSession,closeSessionControl,beginAuthEpoch,confirmSessionAction,executeSessionAction,current:()=>sessionControl})', context);
   return { ...methods, state, calls, counts, get: (id) => nodes.get(id) };
 }
 
@@ -89,7 +89,7 @@ test('실행 확인 전에는 제어하지 않고 중복 클릭·완료 후 재�
   await confirm.events.click();
   assert.equal(c.calls.length, 2); assert.equal(c.get('session-control-terminate').disabled, true);
   assert.match(c.get('session-control-status').textContent, /실행을 끝내고 터미널과 목록을 정리/);
-  assert.equal(c.counts.refresh, 1); assert.equal(c.counts.poll, 1);
+  assert.equal(c.counts.poll, 1);
 });
 
 test('응답 유실은 미확인으로 남기며 같은 관리 화면에서 자동·수동 재전송하지 않는다', async () => {
@@ -99,7 +99,7 @@ test('응답 유실은 미확인으로 남기며 같은 관리 화면에서 자�
   assert.equal(c.calls.filter((call) => call.url.endsWith('/action')).length, 1);
   assert.match(c.get('session-control-status').textContent, /확인하지 못했습니다/);
   assert.match(c.get('session-control-status').textContent, /자동으로 다시 보내지 않습니다/);
-  assert.equal(c.counts.poll, 0); assert.equal(c.counts.refresh, 0);
+  assert.equal(c.counts.poll, 0);
 });
 
 test('제어 POST의 CSRF 만료도 capability 재조회나 자동 재요청을 하지 않는다', async () => {
@@ -129,7 +129,7 @@ test('인증 세대 변경 뒤 늦은 제어 성공은 새 화면에 성공 표�
   const message = c.get('session-control-status').textContent;
   late.resolve(response({ confirmed: true })); await action;
   assert.equal(c.current().source.id, 'synthetic-two'); assert.equal(c.get('session-control-status').textContent, message);
-  assert.equal(c.counts.poll, 0); assert.equal(c.counts.refresh, 0);
+  assert.equal(c.counts.poll, 0);
 });
 
 test('401 인증 만료는 관리 화면을 닫고 오래된 제어 결과를 지운다', async () => {
@@ -137,17 +137,6 @@ test('401 인증 만료는 관리 화면을 닫고 오래된 제어 결과를 �
   await c.manageSession(source()); c.get('session-control-interrupt').events.click(); await c.get('session-control-confirm').events.click();
   assert.equal(c.state.authenticated, false); assert.equal(c.current(), null); assert.equal(c.get('session-control-dialog').open, false);
   assert.equal(c.calls.length, 2); assert.equal(c.counts.login, 1);
-});
-
-test('보관과 되돌리기는 작업 보관 API만 호출하며 실행 중단·종료를 전송하지 않는다', async () => {
-  const c = client(async ({ url }) => response(url.endsWith('/preview') ? preview({ capabilities: {} }) : { archived: true, executionChanged: false }));
-  await c.manageSession(source()); await c.get('session-control-archive').events.click();
-  assert.match(c.get('session-control-status').textContent, /실행은 계속/);
-  assert.equal(c.get('session-control-archive').textContent, '보관 되돌리기');
-  await c.get('session-control-archive').events.click();
-  assert.deepEqual(c.calls.map((call) => call.url), ['/api/session/preview', '/api/session/archive', '/api/session/archive']);
-  assert.deepEqual(c.calls.slice(1).map((call) => call.body.archived), [true, false]);
-  assert.equal(c.counts.refresh, 2); assert.equal(c.counts.poll, 0);
 });
 
 test('부분 정리는 같은 요청의 영수증만 조회하며 탭 재시작 뒤에도 원본 종료를 반복하지 않는다', async () => {

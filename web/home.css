@@ -45,7 +45,7 @@ button.home-row:focus-visible, .home-find:focus-visible, .home-down:focus-visibl
 
 /* A card here says its name, whose it is and what it waits for; its full line stays in 찾기. */
 .home-box .card { display: block; min-height: 0; padding: 14px 16px; }
-.home-box .card > :is(.card-time, .card-snippet, .card-goals, .card-meta) { display: none; }
+.home-box .card > :is(.card-time, .card-snippet, .card-meta) { display: none; }
 .home-box .card > .card-title { display: block; font-size: 1rem; font-weight: 600; line-height: 1.4; white-space: normal; overflow: visible; overflow-wrap: anywhere; }
 .home-box .card[data-home="run"] > .card-title::before, .home-box .card[data-home="recent"].is-unread > .card-title::before,
 .home-box .card[data-home="pinned"].is-unread > .card-title::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 8px; border-radius: 50%; background: var(--home-mid); vertical-align: 2px; }

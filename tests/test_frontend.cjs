@@ -385,13 +385,6 @@ test("an ended terminal offers its listed session again, through the plan sheet 
   assert.equal(c.state.reopenOnReturn, null);
   assert.equal(opened, 1);
   assert.equal(c.state.selected, s.key);
-  // The same from a terminal opened on the goals screen, whose history the goals view handles.
-  c.context.window.SessionholicGoals = { handleHistory: () => true };
-  c.state.terminal = ended; c.state.terminalVisible = true; c.state.terminalAlive = false;
-  c.context.window.history.state = { sessionholic: true, view: "terminal" };
-  c.reopenEndedTerminal();
-  c.windowEvents.popstate({ state: { sessionholic: true, view: "goals" } });
-  assert.equal(opened, 2);
 });
 
 test("input captures terminal ownership and cannot leak into a switched terminal", async () => {
@@ -4491,7 +4484,7 @@ test('recent cards give project and full task separate priority while retaining 
   const card = byClass(c.get('groups'), 'card')[0];
   assert.equal(card.tagName, 'BUTTON'); assert.equal(card.type, 'button');
   // Three short lines: title with its time, preview, then status · device · agent · project. No chevron.
-  assert.deepEqual(card.children.map((child) => child.className), ['card-title', 'card-time', 'card-snippet', 'card-goals', 'card-meta']);
+  assert.deepEqual(card.children.map((child) => child.className), ['card-title', 'card-time', 'card-snippet', 'card-meta']);
   assert.equal(byClass(card, 'card-title')[0].textContent, title.trim());
   assert.equal(byClass(card, 'card-snippet')[0].hidden, true);
   const meta = byClass(card, 'card-meta')[0];
@@ -5309,7 +5302,7 @@ test('a deploy of woni.js or style.css alone is a newer screen too, though app.j
   assert.equal(changed.state.updateAvailable, true);
   assert.equal(changed.get('update-banner').hidden, false);
   // The same files, a file this page never loaded, or a value that is not a version: nothing to offer.
-  for (const assets of [{ ...loaded }, { ...loaded, '/goals.js': 'ffff6666' }, { ...loaded, '/woni.js': 'not-a-sha' },
+  for (const assets of [{ ...loaded }, { ...loaded, '/obsolete.js': 'ffff6666' }, { ...loaded, '/woni.js': 'not-a-sha' },
     ['/woni.js'], null, 'dddd4444']) {
     const c = page(assets);
     await c.loadCapabilities(c.state.authEpoch, { refreshView: false });
@@ -7496,7 +7489,7 @@ test('a tapped text field on a touch screen shows its border and caret, not the 
 
 test('beside the list a conversation shows no back chevron; where the list stepped aside it keeps one', () => {
   const css = styleSheet();
-  const block = /@media \(min-width: 701px\) \{\s*body:not\(\.dock-solo\):not\(\.goal-has-conversation\) \.detail-head > \.back \{\s*display: none;\s*\}\s*body:not\(\.dock-solo\):not\(\.goal-has-conversation\) \.detail-head > \.detail-titles \{\s*grid-column: 1 \/ 3;\s*\}\s*\}/;
+  const block = /@media \(min-width: 701px\) \{\s*body:not\(\.dock-solo\) \.detail-head > \.back \{\s*display: none;\s*\}\s*body:not\(\.dock-solo\) \.detail-head > \.detail-titles \{\s*grid-column: 1 \/ 3;\s*\}\s*\}/;
   assert.match(css, block);
   // Later rules must not show it again on wide screens.
   const after = css.slice(css.search(block), css.indexOf('/* Mobile sessions share'));
@@ -8997,7 +8990,7 @@ test('a swipe offers 터미널 열기, or 연결 닫기 when the session has a b
   c.cancelTerminalClose();
   c.openCardMenu(row);
   assert.deepEqual(c.get('action-list').children.map((item) => item.textContent),
-    ['대화 열기', '새 창에서 보기', '같은 일에 묶기', '☆ 상단 고정 (즐겨찾기)', '즐겨찾기 카테고리', '세션 관리', '터미널로 돌아가기', '터미널 닫기', '실행 종료하고 정리', '목록에서 지우기']);
+    ['대화 열기', '새 창에서 보기', '☆ 상단 고정 (즐겨찾기)', '즐겨찾기 카테고리', '세션 관리', '터미널로 돌아가기', '터미널 닫기', '실행 종료하고 정리', '목록에서 지우기']);
   // A vertical drag is a scroll: no swipe, no menu.
   groups.events.pointerdown({ target, pointerId: 4, pointerType: 'touch', clientX: 300, clientY: 100 });
   groups.events.pointermove({ target, pointerId: 4, clientX: 296, clientY: 130, cancelable: true, preventDefault() {} });
@@ -11049,7 +11042,7 @@ test('an iPad list as wide as the PC\'s fits more sessions; a narrower one (upri
   assert.doesNotMatch(block[1], /@container session-list \(min-width: 300px\)/);
   assert.match(block[1], /@container session-list \(max-width: 299\.98px\) \{\s*\.card-title \{\s*-webkit-line-clamp: 2;/);
   assert.ok(css.indexOf(block[0]) > css.indexOf('.card-device { display: inline-flex;'), 'after the rules it refines');
-  assert.match(css, /\.card \{[^}]*grid-template-areas:\s*"title time"\s*"snippet snippet"\s*"goals goals"\s*"meta meta";/);
+  assert.match(css, /\.card \{[^}]*grid-template-areas:\s*"title time"\s*"snippet snippet"\s*"meta meta";/);
   assert.doesNotMatch(css, /card-chevron|card-provenance/);
 });
 
@@ -16800,81 +16793,6 @@ test('결과물 참조는 명시된 경로만 기존 초안에 더하고 파일�
   assert.deepEqual(calls, []);
 });
 
-test('이름 붙인 실행 설정은 현재 브라우저에만 저장하고 선택할 때 실행하지 않는다', () => {
-  const calls = [], storage = new Map();
-  const c = client(async (url) => { calls.push(url); return { ok: true, status: 200, json: async () => ({}) }; }, noChatTimers);
-  c.context.localStorage = { getItem: (key) => storage.get(key) || null, setItem: (key, value) => storage.set(key, value) };
-  c.state.capabilities = { hosts: [{ name: 'workstation', label: 'Workstation', platform: 'mac', online: true, newSession: { available: true } }] };
-  c.state.newSessionPreset = 'max'; c.state.terminals = [];
-  vm.runInContext('renderNewSessionProfiles', c.context)();
-  let box = c.get('new-session-profiles');
-  box.children[1].value = '검토'; box.children[2].value = 'workstation'; box.children[3].events.click();
-  box = c.get('new-session-profiles'); assert.equal(box.children[0].children.length, 1);
-  c.state.newSessionPreset = ''; box.children[0].children[0].children[0].events.click();
-  assert.equal(c.state.newSessionPreset, 'max'); assert.deepEqual(calls, []);
-  const record = [...storage.values()].find((value) => value.includes('workstation'));
-  assert.deepEqual(JSON.parse(record), [{ name: '검토', host: 'workstation', preset: 'max' }]);
-});
-
-test('대화 프로필은 기기·에이전트·작업 폴더에 묶여 저장되고 명시 적용할 때만 설정을 바꾼다', async () => {
-  const calls = [], storage = new Map();
-  const c = client(async (url, options) => {
-    const body = options.body && JSON.parse(options.body); calls.push({ url, body });
-    const result = url === '/api/chat/command' && body.command === 'models'
-      ? { models: [{ model: 'example-model', label: 'Example', efforts: ['low', 'high'], defaultEffort: 'low' }], current: { model: 'example-model', effort: 'low' } }
-      : url === '/api/chat/command' ? { status: 'configured', next: { model: 'example-model', effort: body.command === 'effort' ? body.value : 'low' } }
-      : { route: c.sourceOf(s), phase: 'idle', capability: { supported: true }, messages: [] };
-    return { ok: true, status: 200, json: async () => result };
-  }, noChatTimers);
-  c.context.localStorage = { getItem: (key) => storage.get(key) || null, setItem: (key, value) => storage.set(key, value), removeItem: (key) => storage.delete(key) };
-  const { s, entry } = selectChat(c); s.cwd = '/fixture/project'; c.buildChatComposer(s);
-  vm.runInContext('openConversationProfiles', c.context)(s, entry); await settle();
-  assert.deepEqual(calls.map((call) => call.body?.command), ['models']);
-  c.get('conversation-profile-name').value = '개발'; c.get('conversation-profile-effort').value = 'high';
-  c.get('conversation-profile-save').events.click();
-  const row = JSON.parse([...storage.entries()].find(([key]) => key.endsWith('ui:conversationProfiles'))[1])[0];
-  assert.deepEqual(row, { name: '개발', host: s.host, agent: s.agent, home: s.home, cwd: s.cwd, model: 'example-model', effort: 'high' });
-  assert.equal(calls.length, 1);
-  await c.get('conversation-profile-apply').events.click();
-  assert.deepEqual(calls.filter((call) => call.url === '/api/chat/command').map((call) => [call.body.command, call.body.value]),
-    [['models', undefined], ['model', 'example-model'], ['effort', 'high']]);
-  assert.equal(calls.some((call) => call.url === '/api/chat/send'), false);
-});
-
-test('대화 프로필은 명시한 첫 작업과 설정으로 새 대화를 한 번 시작한다', async () => {
-  const calls = [];
-  const c = client(async (url, options) => {
-    const body = options.body && JSON.parse(options.body); calls.push({ url, body });
-    const result = url === '/api/chat/command' ? { models: [{ model: 'example-model', efforts: ['high'] }], current: {} }
-      : url === '/api/chat/profile-session' ? { status: 'opened', terminal: { id: 'fixture-terminal' }, initialDelivery: 'accepted' }
-      : {};
-    return { ok: true, status: 200, json: async () => result };
-  }, noChatTimers);
-  c.context.localStorage = draftStorage();
-  const { s, entry } = selectChat(c); s.cwd = '/fixture/project'; c.buildChatComposer(s);
-  vm.runInContext('openConversationProfiles', c.context)(s, entry); await settle();
-  c.get('conversation-profile-prompt').value = '검토할 첫 작업';
-  await c.get('conversation-profile-start').events.click();
-  const request = calls.find((call) => call.url === '/api/chat/profile-session');
-  assert.equal(request.body.prompt, '검토할 첫 작업');
-  assert.equal(request.body.model, 'example-model'); assert.equal(request.body.effort, 'high');
-  assert.match(c.get('conversation-profile-note').textContent, /첫 작업의 진행 상태/);
-  assert.equal(calls.some((call) => call.url === '/api/chat/send'), false);
-});
-
-test('목표 분해는 제안 요청만 초안에 넣고 작업을 자동 실행하지 않는다', () => {
-  const calls = [];
-  const c = client(async (url) => { calls.push(url); return { ok: true, status: 200, json: async () => ({}) }; }, noChatTimers);
-  const { s, entry } = selectChat(c); c.buildChatComposer(s);
-  const input = c.get('chat-input'); input.value = entry.text = '이전 초안'; input.selectionStart = input.selectionEnd = input.value.length;
-  vm.runInContext('openTaskPlan', c.context)(s, entry, input);
-  assert.equal(c.get('task-plan-add').disabled, true);
-  c.get('task-plan-goal').value = '목표 달성'; c.get('task-plan-goal').events.input();
-  assert.match(c.get('task-plan-preview').textContent, /제안을 검토하기 전에는/);
-  c.get('task-plan-add').events.click();
-  assert.match(entry.text, /이전 초안/); assert.match(entry.text, /목표 달성/); assert.deepEqual(calls, []);
-});
-
 test('대화 분기는 선택한 완료 지점으로 한 번 요청하고 기존 초안을 보존한다', async () => {
   const calls = [], childId = '00000000-0000-4000-8000-000000000002';
   const c = client(async (url, options) => {
@@ -16944,165 +16862,6 @@ test('입력 초안이 없어도 확인 중인 분기 요청 번호를 복원한
   assert.equal(entry.commandRequest.requestId, 'fork-request-0001'); assert.equal(entry.commandRequest.status, 'unknown');
 });
 
-test('잠금 시 여러 대화 실행 기록도 기기 초안과 함께 지운다', () => {
-  const c = client(undefined, noChatTimers); c.context.localStorage = draftStorage();
-  c.context.localStorage.setItem('sessionholic:batch:v1:fixture', 'private');
-  vm.runInContext('clearSavedDrafts()', c.context);
-  assert.equal(c.context.localStorage.getItem('sessionholic:batch:v1:fixture'), null);
-});
-
-test('서버 실행은 검토 후 시작하고 창을 닫아도 저장된 상태를 다시 읽는다', async () => {
-  const calls = []; let saved = null;
-  const c = client(async (url, options) => {
-    const body = options.body && JSON.parse(options.body); calls.push({ url, body });
-    if (url === '/api/batch/start') saved = { ...body.record, running: true };
-    return { ok: true, status: 200, json: async () => ({ record: saved }) };
-  }, noChatTimers);
-  c.context.localStorage = draftStorage();
-  const { s, entry } = selectChat(c); s.cwd = '/fixture/one'; entry.text = '기존 초안';
-  const other = { ...s, id: 'other', cwd: '/fixture/two', key: s.key.replace(s.id, 'other') };
-  c.state.snapshot.hosts[0].data.codex.push(other); c.buildChatComposer(s);
-  const open = vm.runInContext('openBatchWork', c.context); open(s, entry); await settle();
-  const fields = byClass(c.get('batch-work-editor'), 'batch-task');
-  fields[0].children[0].value = c.conversationIdentity(s); fields[0].children[1].value = '첫 작업';
-  fields[1].children[0].value = c.conversationIdentity(other); fields[1].children[1].value = '둘째 작업';
-  c.get('batch-work-review').events.click();
-  assert.match(c.get('batch-work-note').textContent, /대상과 내용을 확인/);
-  assert.deepEqual(calls.map((call) => call.url), ['/api/batch/get']);
-  await c.get('batch-work-start').events.click();
-  assert.deepEqual(calls.map((call) => call.url), ['/api/batch/get', '/api/batch/start'], c.get('batch-work-note').textContent);
-  assert.equal(calls[1].body.record.tasks.length, 2);
-  assert.equal(entry.text, '기존 초안');
-  c.get('batch-work-dialog').close(); open(s, entry); await settle();
-  assert.match(c.get('batch-work-note').textContent, /브라우저를 닫아도 계속/);
-  assert.match(textOf(c.get('batch-work-preview')), /첫 작업.*둘째 작업/);
-  assert.equal(calls.some((call) => call.url === '/api/chat/send'), false);
-});
-
-test('여러 대화 작업은 검토 후 보내고 불명 전송은 확인할 때까지 나머지를 멈춘다', async () => {
-  const calls = [], store = draftStorage();
-  const c = client(async (url, options) => {
-    const body = options.body && JSON.parse(options.body); calls.push({ url, body });
-    if (url === '/api/chat/send') {
-      return { ok: true, status: 200, json: async () => ({ status: 'unknown', receipt: { requestId: body.requestId, confirmed: false } }) };
-    }
-    return { ok: true, status: 200, json: async () => ({ receipts: [{ requestId: body.requestId, status: 'accepted', confirmed: true }] }) };
-  }, noChatTimers);
-  c.context.localStorage = store;
-  c.context.navigator = { locks: { request: async (_name, _options, callback) => callback({}) } };
-  const { s, entry } = selectChat(c); s.cwd = '/fixture/one'; entry.text = '기존 초안';
-  const other = { ...s, id: 'other', cwd: '/fixture/two', key: s.key.replace(s.id, 'other'), title: '두 번째' };
-  c.state.snapshot.hosts[0].data.codex.push(other); c.buildChatComposer(s);
-  vm.runInContext('openLegacyBatchWork', c.context)(s, entry);
-  const fields = byClass(c.get('batch-work-editor'), 'batch-task');
-  fields[0].children[0].value = c.conversationIdentity(s); fields[0].children[1].value = '첫 작업';
-  fields[1].children[0].value = c.conversationIdentity(other); fields[1].children[1].value = '둘째 작업';
-  c.get('batch-work-review').events.click(); assert.equal(calls.length, 0);
-  assert.match(textOf(c.get('batch-work-preview')), /첫 작업.*둘째 작업/);
-  await c.get('batch-work-start').events.click();
-  assert.equal(calls.filter((call) => call.url === '/api/chat/send').length, 1);
-  assert.equal(calls[0].body.requireIdle, true);
-  assert.match(c.get('batch-work-note').textContent, /확인되지 않은 전송/);
-  assert.equal(entry.text, '기존 초안');
-  const request = calls[0].body.requestId;
-  c.get('batch-work-dialog').close(); vm.runInContext('openLegacyBatchWork', c.context)(s, entry);
-  await c.get('batch-work-check').events.click();
-  assert.equal(calls[1].url, '/api/chat/state'); assert.equal(calls[1].body.requestId, request);
-  await c.get('batch-work-resume').events.click();
-  const sends = calls.filter((call) => call.url === '/api/chat/send');
-  assert.equal(sends.length, 2); assert.equal(sends[1].body.text, '둘째 작업');
-  assert.notEqual(sends[1].body.requestId, request);
-});
-
-test('여러 대화 작업은 검토 후 대상 폴더가 바뀌면 보내지 않는다', async () => {
-  const calls = [], c = client(async (url) => { calls.push(url); return { ok: true, status: 200, json: async () => ({}) }; }, noChatTimers);
-  c.context.localStorage = draftStorage();
-  c.context.navigator = { locks: { request: async (_name, _options, callback) => callback({}) } };
-  const { s, entry } = selectChat(c); s.cwd = '/fixture/one';
-  const other = { ...s, id: 'other', cwd: '/fixture/two', key: s.key.replace(s.id, 'other') };
-  c.state.snapshot.hosts[0].data.codex.push(other); c.buildChatComposer(s);
-  vm.runInContext('openLegacyBatchWork', c.context)(s, entry);
-  const fields = byClass(c.get('batch-work-editor'), 'batch-task');
-  fields[0].children[0].value = c.conversationIdentity(other); fields[0].children[1].value = '다른 일';
-  fields[1].children[0].value = c.conversationIdentity(s); fields[1].children[1].value = '현재 일';
-  c.get('batch-work-review').events.click(); other.cwd = '/changed';
-  await c.get('batch-work-start').events.click();
-  assert.deepEqual(calls, []); assert.match(textOf(c.get('batch-work-preview')), /작업 폴더가 바뀌었습니다/);
-});
-
-test('여러 대화 작업은 창 간 잠금을 확보하지 못하면 시작하지 않는다', async () => {
-  const calls = [], c = client(async (url) => { calls.push(url); return { ok: true, status: 200, json: async () => ({}) }; }, noChatTimers);
-  c.context.localStorage = draftStorage();
-  c.context.navigator = { locks: { request: async (_name, _options, callback) => callback(null) } };
-  const { s, entry } = selectChat(c); s.cwd = '/fixture/one';
-  const other = { ...s, id: 'other', cwd: '/fixture/two', key: s.key.replace(s.id, 'other') };
-  c.state.snapshot.hosts[0].data.codex.push(other); c.buildChatComposer(s);
-  vm.runInContext('openLegacyBatchWork', c.context)(s, entry);
-  const fields = byClass(c.get('batch-work-editor'), 'batch-task');
-  fields[0].children[0].value = c.conversationIdentity(s); fields[0].children[1].value = '첫 작업';
-  fields[1].children[0].value = c.conversationIdentity(other); fields[1].children[1].value = '둘째 작업';
-  c.get('batch-work-review').events.click(); await c.get('batch-work-start').events.click();
-  assert.deepEqual(calls, []); assert.match(c.get('batch-work-note').textContent, /다른 창/);
-});
-
-test('여러 대화 작업은 대상에 다른 전송이 진행 중이면 보내지 않는다', async () => {
-  const calls = [], c = client(async (url) => { calls.push(url); return { ok: true, status: 200, json: async () => ({}) }; }, noChatTimers);
-  c.context.localStorage = draftStorage();
-  c.context.navigator = { locks: { request: async (_name, _options, callback) => callback({}) } };
-  const { s, entry } = selectChat(c); s.cwd = '/fixture/one';
-  const other = { ...s, id: 'other', cwd: '/fixture/two', key: s.key.replace(s.id, 'other') };
-  c.state.snapshot.hosts[0].data.codex.push(other); c.buildChatComposer(s);
-  vm.runInContext('openLegacyBatchWork', c.context)(s, entry);
-  const fields = byClass(c.get('batch-work-editor'), 'batch-task');
-  fields[0].children[0].value = c.conversationIdentity(s); fields[0].children[1].value = '첫 작업';
-  fields[1].children[0].value = c.conversationIdentity(other); fields[1].children[1].value = '둘째 작업';
-  c.get('batch-work-review').events.click(); entry.sending = true;
-  await c.get('batch-work-start').events.click();
-  assert.deepEqual(calls, []); assert.match(textOf(c.get('batch-work-preview')), /다른 입력이 진행 중/);
-});
-
-test('여러 대화 전송 중 인증 상태가 바뀌면 다음 작업을 보내지 않는다', async () => {
-  let finish;
-  const calls = [], c = client((url) => { calls.push(url); return new Promise((resolve) => { finish = resolve; }); }, noChatTimers);
-  c.context.localStorage = draftStorage();
-  c.context.navigator = { locks: { request: async (_name, _options, callback) => callback({}) } };
-  const { s, entry } = selectChat(c); s.cwd = '/fixture/one';
-  const other = { ...s, id: 'other', cwd: '/fixture/two', key: s.key.replace(s.id, 'other') };
-  c.state.snapshot.hosts[0].data.codex.push(other); c.buildChatComposer(s);
-  vm.runInContext('openLegacyBatchWork', c.context)(s, entry);
-  const fields = byClass(c.get('batch-work-editor'), 'batch-task');
-  fields[0].children[0].value = c.conversationIdentity(s); fields[0].children[1].value = '첫 작업';
-  fields[1].children[0].value = c.conversationIdentity(other); fields[1].children[1].value = '둘째 작업';
-  c.get('batch-work-review').events.click(); const pending = c.get('batch-work-start').events.click();
-  assert.deepEqual(calls, ['/api/chat/send']);
-  c.state.authenticated = false;
-  finish({ ok: true, status: 200, json: async () => ({ status: 'accepted', receipt: { confirmed: true } }) });
-  await pending; assert.deepEqual(calls, ['/api/chat/send']);
-  c.state.authenticated = true; c.get('batch-work-dialog').close();
-  vm.runInContext('openLegacyBatchWork', c.context)(s, entry);
-  assert.match(c.get('batch-work-note').textContent, /확인되지 않은 전송/);
-  assert.equal(c.get('batch-work-resume').hidden, true);
-});
-
-test('여러 대화 전송 중 창을 다시 열어도 이전 전송기가 다음 작업을 보내지 않는다', async () => {
-  let finish;
-  const calls = [], c = client((url) => { calls.push(url); return new Promise((resolve) => { finish = resolve; }); }, noChatTimers);
-  c.context.localStorage = draftStorage();
-  c.context.navigator = { locks: { request: async (_name, _options, callback) => callback({}) } };
-  const { s, entry } = selectChat(c); s.cwd = '/fixture/one';
-  const other = { ...s, id: 'other', cwd: '/fixture/two', key: s.key.replace(s.id, 'other') };
-  c.state.snapshot.hosts[0].data.codex.push(other); c.buildChatComposer(s);
-  const open = vm.runInContext('openLegacyBatchWork', c.context); open(s, entry);
-  const fields = byClass(c.get('batch-work-editor'), 'batch-task');
-  fields[0].children[0].value = c.conversationIdentity(s); fields[0].children[1].value = '첫 작업';
-  fields[1].children[0].value = c.conversationIdentity(other); fields[1].children[1].value = '둘째 작업';
-  c.get('batch-work-review').events.click(); const pending = c.get('batch-work-start').events.click();
-  c.get('batch-work-dialog').close(); open(s, entry);
-  finish({ ok: true, status: 200, json: async () => ({ status: 'accepted', receipt: { confirmed: true } }) });
-  await pending;
-  assert.deepEqual(calls, ['/api/chat/send']); assert.match(c.get('batch-work-note').textContent, /확인되지 않은 전송/);
-});
-
 test('부모 카드의 하위 작업 답변 표시는 정확히 연결된 최신 상태만 사용한다', () => {
   const c = client(undefined, noChatTimers), { s } = selectChat(c); loadContextModules(c);
   const child = { ...s, id: 'child', key: 'child', parentSessionId: s.id, phase: 'needs_input', runtimeKnown: true };
@@ -17112,90 +16871,6 @@ test('부모 카드의 하위 작업 답변 표시는 정확히 연결된 최신
   assert.equal(attention(s, index([s, { ...child, stale: true }])), '');
   assert.equal(attention(s, index([s, { ...child, host: 'other' }])), '');
   assert.equal(attention(s, index([s, s, child])), '');
-});
-
-test('세션 묶기는 선택한 정확한 세션만 기존 작업 저장소에 연결하며 실행하지 않는다', async () => {
-  const calls = [];
-  const c = client(async (url, options) => {
-    calls.push({ url, method: options.method, body: options.body && JSON.parse(options.body) });
-    return { ok: true, status: 200, json: async () => url === '/api/goals' && options.method === 'GET'
-      ? { goals: [] } : { goal: { id: 'a'.repeat(32) } } };
-  }, noChatTimers);
-  const { s } = selectChat(c);
-  const other = { ...s, id: 'source-two', key: s.key.replace(s.id, 'source-two'), title: '두 번째 대화' };
-  c.state.snapshot.hosts[0].data.codex.push(other);
-  const { openWorkGroup } = vm.runInContext('({openWorkGroup})', c.context);
-  openWorkGroup(s); await settle();
-  assert.equal(calls.length, 1); assert.equal(calls[0].method, 'GET');
-  c.get('work-group-name').value = '하나의 일';
-  const rows = byClass(c.get('work-group-sessions'), 'work-group-option');
-  const check = rows[1].children[0]; check.checked = true; check.events.change();
-  await c.get('work-group-save').events.click();
-  assert.equal(calls.length, 2); assert.equal(calls[1].url, '/api/goals');
-  assert.deepEqual(calls[1].body.sessions.map((item) => item.id), [s.id, other.id]);
-  assert.equal(calls[1].body.title, '하나의 일');
-  assert.equal(calls.some((call) => /send|launch|terminal/.test(call.url)), false);
-});
-
-test('묶음 결과는 사용자가 읽기를 눌렀을 때 정확히 연결된 대화만 모은다', async () => {
-  const calls = [], goalId = 'a'.repeat(32);
-  let goal;
-  const c = client(async (url, options) => {
-    calls.push({ url, method: options.method });
-    return { ok: true, status: 200, json: async () => url === '/api/goals' ? { goals: [goal] } :
-      { messages: [{ role: 'assistant', text: `결과: \`docs/${url.includes('other') ? 'other' : 'first'}.md\`\n\n검증: 보고된 검증` }] } };
-  }, noChatTimers);
-  const { s } = selectChat(c); loadContextModules(c);
-  const other = { ...s, id: 'other', key: s.key.replace(s.id, 'other'), title: '다른 대화' };
-  c.state.snapshot.hosts[0].data.codex.push(other);
-  goal = { id: goalId, title: '하나의 일', sessions: [
-    { host: s.host, agent: s.agent, home: s.home, id: s.id },
-    { host: other.host, agent: other.agent, home: other.home, id: other.id },
-    { host: other.host, agent: other.agent, home: '.codex-other', id: other.id },
-  ] };
-  vm.runInContext('openWorkGroup', c.context)(s); await settle();
-  const picker = c.get('work-group-picker'); picker.value = goalId; picker.events.change();
-  assert.equal(calls.length, 1, '목표 선택만으로 대화를 읽지 않는다');
-  await c.get('group-results-load').events.click();
-  assert.equal(calls.length, 3); assert.ok(calls.slice(1).every((call) => call.method === 'GET' && call.url.startsWith('/api/read?')));
-  const text = textOf(c.get('group-results-list'));
-  assert.match(text, /docs\/first.md/); assert.match(text, /docs\/other.md/);
-  assert.match(text, /식별을 확인하지 못해/); assert.match(text, /파일 존재와 검증 성공은 별도 확인/);
-});
-
-test('묶음 결과 조회 중 다른 작업으로 바꾸면 늦은 결과를 표시하지 않는다', async () => {
-  let finish;
-  const c = client(async (url) => url === '/api/goals'
-    ? { ok: true, status: 200, json: async () => ({ goals }) }
-    : new Promise((resolve) => { finish = resolve; }), noChatTimers);
-  const { s } = selectChat(c); loadContextModules(c);
-  const ref = { host: s.host, agent: s.agent, home: s.home, id: s.id };
-  const goals = [{ id: 'a'.repeat(32), title: '첫 작업', sessions: [ref] },
-    { id: 'b'.repeat(32), title: '둘째 작업', sessions: [ref] }];
-  vm.runInContext('openWorkGroup', c.context)(s); await settle();
-  const picker = c.get('work-group-picker'); picker.value = goals[0].id; picker.events.change();
-  const pending = c.get('group-results-load').events.click();
-  picker.value = goals[1].id; picker.events.change();
-  finish({ ok: true, status: 200, json: async () => ({ messages: [{ role: 'assistant', text: '`docs/private.md`' }] }) });
-  await pending; assert.doesNotMatch(textOf(c.get('group-results-list')), /private/);
-});
-
-test('작업 완료는 사용자가 조건과 근거를 입력하기 전에는 저장하지 않는다', async () => {
-  const calls = [];
-  const c = client(async (url, options) => {
-    calls.push({ url, method: options.method, body: options.body && JSON.parse(options.body) });
-    return { ok: true, status: 200, json: async () => options.method === 'GET' ? { goals: [] } : { goal: { id: 'a'.repeat(32) } } };
-  }, noChatTimers);
-  const { s } = selectChat(c);
-  c.state.snapshot.hosts[0].data.codex.push({ ...s, id: 'other', key: s.key.replace(s.id, 'other') });
-  vm.runInContext('openWorkGroup', c.context)(s); await settle();
-  c.get('work-group-name').value = '검토';
-  const check = byClass(c.get('work-group-sessions'), 'work-group-option')[1].children[0]; check.checked = true; check.events.change();
-  c.get('work-group-status').value = 'done';
-  await c.get('work-group-save').events.click(); assert.equal(calls.length, 1);
-  c.get('work-group-completionCriteria').value = '기준'; c.get('work-group-evidence').value = '확인한 내용';
-  await c.get('work-group-save').events.click();
-  assert.equal(calls[1].body.status, 'done'); assert.equal(calls[1].body.evidence, '확인한 내용');
 });
 
 test('위임 요청은 내용 확인 후 정확한 부모로 한 번 보내고 기존 초안·첨부는 보존한다', async () => {
@@ -20500,4 +20175,12 @@ test('unlisted search hits use only a matching read-only record, without changin
   await api.openHistoryHit(hit);
   assert.match(textOf(hit.row), /saved answer/);
   assert.equal(c.state.selected, selected);
+});
+
+test('목표·일괄 전송·저장 프로필을 제거해도 본문 검색과 대화 명령은 남는다', () => {
+  const html = fs.readFileSync(path.join(__dirname, '../web/index.html'), 'utf8');
+  assert.doesNotMatch(source + html, /SessionholicGoals|chat-batch|chat-profiles|new-session-profiles|task-plan-dialog|work-group-dialog|goal-undo/);
+  assert.doesNotMatch(source, /\/api\/(?:goals|work\b|batch\/|chat\/profile-|session\/archive)/);
+  for (const route of ['/api/history/search', '/api/history/message', '/api/chat/command', '/api/new-session'])
+    assert.ok(source.includes(route), route);
 });
