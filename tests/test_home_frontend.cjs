@@ -44,7 +44,7 @@ function home({ sessions = [], windows = [], accounts, phone = false, post, sear
     sessionCategoryOf: (s) => s.category || 'general', originOf: (s) => s.origin, botNameOf: (s) => s.bot, sourceOf: (s) => ({ id: s.id }), chatKey: (s) => s.id,
     card: (s) => { const row = el('div', 'card-row'); row.card = el('button', 'card'); row.card.append(el('span', 'card-title', s.title)); row.dataset.sessionKey = s.key; row.dataset.sourceKey = s.id; row.append(row.card); return row; },
     updateCard() {}, cardBadge: () => ['열림'], cardLine: (text) => String(text || '').trim(), kstDayName: () => '오늘', kstDate: () => ({ time: '09:00', week: '일' }), ago: () => '방금',
-    usageAccountState: (a) => ({ runout: ['내일 소진 예상', 'red'], ok: ['여유', 'green'] })[a.state] || ['못 읽음', ''], openUsage: () => calls.push('usage'),
+    usageAccountState: (a) => a.apiCredit ? [a.note || '구독 혜택', ''] : ({ runout: ['내일 소진 예상', 'red'], ok: ['여유', 'green'] })[a.state] || ['못 읽음', ''], openUsage: () => calls.push('usage'),
     usageDeadlines: (data) => data?.deadlines || [], USAGE_CREDIT_STATUS: { login_required: '로그인 필요' }, usageMoney: (value) => `US$${value}`, usageCreditLimit: (limit) => limit && { left: limit.limit - limit.used, passed: false, time: '14:40' },
     phoneLayout: () => phone, selectedSession: () => undefined, networkOffline: () => false, sheet: (id) => ({ open: () => { $(id).open = true; } }), closeSheet: (id) => { $(id).open = false; },
     openTerminal: (row) => calls.push(['terminal', row.id]), refreshTerminals: async () => {}, toast: (text) => calls.push(['toast', text]), openSettings() {},
@@ -140,6 +140,16 @@ test('남은 사용량은 계정마다 한 줄이고 누르면 사용량 화면�
     usage.querySelector('button').click();
     assert.deepEqual(h.calls, ['usage']);
   }
+});
+
+test('API는 월 무료 잔액과 로그인 상태를 구분한다', () => {
+  const line = (apiCredit, note) => {
+    const h = home({ accounts: [{ name: 'API', kind: 'api', apiCredit, note }] });
+    h.draw();
+    return h.$('detail').textContent;
+  };
+  assert.match(line({ status: 'ready', left_usd: 8.25 }), /무료 US\$8\.25 남음/);
+  assert.match(line({ status: 'login_required' }, '로그인 필요'), /로그인 필요/);
 });
 
 test('듀엣 크레딧은 그 계정 줄에 남은 금액과, 24시간 한도를 다 썼으면 언제까지 못 쓰는지 적는다', () => {

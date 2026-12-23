@@ -256,6 +256,7 @@ class _Terminal:
         self.touched = time.monotonic()
         self.last_used_at = int(time.time())
         self.reconnect_until = 0
+        self.work_at = 0  # host message time, never the time a reader saw it
         self.use_recorded = False  # its age came from activity.json, not from this start
 
     def interactive(self):
@@ -584,17 +585,33 @@ class TerminalManager:
         except (OSError, ValueError, RuntimeError):
             pass  # Housekeeping persistence never blocks a live input/read.
 
+    def observe_work(self, terminal_id, messages):
+        """Cache only the newest instruction/reply timestamp, independent of view activity."""
+        stamp = max((m["ts"] for m in messages if isinstance(m, dict)
+                     and m.get("role") in ("user", "assistant") and type(m.get("ts")) in (int, float)
+                     and 0 < m["ts"] <= time.time()), default=0)
+        with self.lock:
+            item = self.terminals.get(terminal_id)
+            if item and item.record["metadata"].get("mode") in RUN_MODES:
+                item.work_at = max(item.work_at, stamp)
+
+    @staticmethod
+    def _work_idle(terminal, now):
+        age = now - terminal.touched
+        if terminal.work_at:
+            age = min(age, time.time() - terminal.work_at)
+        return max(0, age)
+
     @staticmethod
     def _idle_seconds(terminal, now, recorded=False):
         """`recorded`: a use on record before a restart is believed at once. A browser that kept
         its terminal open until then left a stamp at most ACTIVITY_SAVE_INTERVAL old."""
-        return 0 if now < terminal.reconnect_until and not (recorded and terminal.use_recorded) else max(0, now - terminal.touched)
+        return 0 if now < terminal.reconnect_until and not (recorded and terminal.use_recorded) else TerminalManager._work_idle(terminal, now)
 
     @staticmethod
     def _public(terminal):
-        # Seconds since a browser last read, typed into or resized it (the board's own screen
-        # reads count): what 터미널 정리 says of a terminal left over.
-        idle = max(0, int(time.monotonic() - terminal.touched)) if isinstance(terminal.touched, (int, float)) else None
+        # A reply can finish well after the last input. Passive observation never resets the clock.
+        idle = int(TerminalManager._work_idle(terminal, time.monotonic())) if isinstance(terminal.touched, (int, float)) else None
         return {**copy.deepcopy(terminal.record["metadata"]), "id": terminal.record["id"], "key": terminal.record["key"],
                 "metadata": copy.deepcopy(terminal.record["metadata"]), "alive": terminal.alive,
                 "closed": terminal.record.get("closed", False), "closedReason": terminal.record.get("closedReason"),
@@ -610,9 +627,14 @@ class TerminalManager:
             raise KeyError("터미널을 찾을 수 없습니다.")
         return terminal
 
-    def _use(self, terminal_id):
+    def _use(self, terminal_id, *, viewing=False):
         """A terminal a browser reads, types into or resizes; marks it recently used."""
         terminal = self._get(terminal_id)
+        if viewing:
+            meta = terminal.record["metadata"]
+            if meta.get("mode") in RUN_MODES and (meta.get("mode") != "new-session" or
+                                                  meta.get("program") in ("claude", "codex", "ssh")):
+                return terminal
         now = time.monotonic()
         first_after_idle = now - terminal.touched >= ACTIVITY_SAVE_INTERVAL
         terminal.touched = now
@@ -817,7 +839,7 @@ class TerminalManager:
         if not isinstance(fresh, bool):
             raise ValueError("화면 재연결 요청이 올바르지 않습니다.")
         with self.lock:
-            terminal = self._use(terminal_id)
+            terminal = self._use(terminal_id, viewing=True)
             self._attach(terminal)
         with terminal.condition:
             stale = (epoch is not None and epoch != terminal.epoch
@@ -1050,7 +1072,7 @@ class TerminalManager:
     def capture(self, terminal_id, styled=False, touch=True, claude_input=False):
         """Visible screen text of the live pane (no history). `styled` keeps its colour and
         attribute codes (SGR), which tell a prompt's grey placeholder from typed text. A look by
-        the board's own sweep (`touch` False) does not count as the terminal being used."""
+        the board with touch=False does not count as input."""
         with self.lock:
             terminal = self._use(terminal_id) if touch else self._get(terminal_id)
         if terminal.record.get("closed", False) or not terminal.alive:
@@ -1587,6 +1609,8 @@ class TerminalManager:
             if terminal_id not in {row["id"] for row in self.idle_runs(min_idle=min_idle, recorded=recorded)}:
                 return None
             terminal = self._get(terminal_id)
+            if recorded and terminal.record["metadata"].get("userInput"):
+                return None
             self._end(terminal, "released")
             row = self._public(terminal)
         self._changed()

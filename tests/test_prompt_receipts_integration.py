@@ -117,7 +117,7 @@ class FixtureTerminals:
     def list(self):
         return copy.deepcopy(self.rows)
 
-    def capture(self, terminal_id, styled=False):
+    def capture(self, terminal_id, styled=False, touch=True):
         self.captures.append(terminal_id)
         screen = self.screens.pop(0) if self.screens else '> '
         return screen if styled else chat.SGR.sub('', screen)

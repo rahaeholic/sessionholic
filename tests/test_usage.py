@@ -239,6 +239,21 @@ class UsageRouteTest(unittest.TestCase):
         self.assertEqual((ask(**{'X-Board-Program': 'robot'}), meter.credit.opened), (403, 0))
         self.assertEqual((ask(), meter.credit.opened), (200, 1))
 
+    def test_device_login_requires_a_board_origin_and_never_enters_usage(self):
+        meter = UsageMeter(config('/nonexistent'))
+        httpd = self.serve(meter)
+        meter.device = type("Fake", (), {"begin": lambda self: {"challenge": "fixture"}})()
+        headers = {'Authorization': 'Bearer ' + TOKEN, 'X-CSRF-Token': httpd.csrf, 'Content-Type': 'application/json'}
+        ask = lambda **extra: self.request(httpd, 'POST', '/api/usage/device-login', {**headers, **extra}, b'{}')
+        self.assertEqual(ask()[0].status, 403)
+        headers["Origin"] = "http://127.0.0.1"
+        self.assertEqual(ask(**{'X-Board-Program': 'robot'})[0].status, 403)
+        response, body = ask()
+        self.assertEqual(response.status, 200)
+        self.assertIn("no-store", response.getheader("Cache-Control"))
+        self.assertIn(b"challenge", body)
+        self.assertNotIn(b"challenge", self.request(httpd, 'GET', '/api/usage', headers)[1])
+
     def test_settings_section_builds_the_meter(self):
         with tempfile.TemporaryDirectory(dir='/tmp') as folder:
             home = Path(folder).resolve()

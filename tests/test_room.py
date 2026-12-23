@@ -230,6 +230,36 @@ class RoomTest(unittest.TestCase):
         self.polled = lambda: (keep(), state.update(ok=True))
         self.assertEqual(self.open(), 1)
 
+    def test_room_requires_a_finished_reply_for_either_agent(self):
+        old, recent = time.time() - 1200, time.time() - 15
+        answer = dict(role='assistant', text='done', ts=old)
+        for agent in ('codex', 'claude'):
+            self.terms.__init__()
+            self.terms.add(71, 90, agent=agent)
+            ref = native(71, agent)
+            self.flow.session_openers.set({k: ref[k] for k in ('host', 'agent', 'id', 'home')}, '비서')
+            for data in (dict(messages=[dict(answer, ts=recent)]),
+                         dict(messages=[dict(answer, role='user')]),
+                         dict(messages=[dict(answer, phase='commentary')]),
+                         dict(messages=[dict(answer, turnStatus='interrupted')]),
+                         dict(messages=[dict(role='user', ts=recent), answer]),
+                         dict(activeFlags=['waitingOnApproval']), dict(pendingWork=True),
+                         dict(followUp=True), dict(backgroundShellRunning=True),
+                         dict(queuedPrompts=[dict(ts=recent)])):
+                self.said[sid(71)] = data
+                with self.subTest(agent=agent, data=data), self.assertRaises(terminal.TerminalsFull):
+                    self.open()
+            self.said[sid(71)] = dict(messages=[answer])
+            self.assertEqual(self.open(), 71)
+
+    def test_new_pin_during_host_read_blocks_release(self):
+        self.terms.add(80, 90)
+        self.program(80)
+        with patch.object(self.flow, 'pinned_sources', side_effect=[[], [native(80)], [native(80)]]):
+            with self.assertRaises(terminal.TerminalsFull):
+                self.open()
+        self.assertFalse(self.terms.released)
+
     def test_what_holds_the_terminals_is_said(self):
         self.terms.add(1, 5)
         self.terms.add(2, 5)

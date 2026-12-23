@@ -49,9 +49,36 @@ def limit_of(value):
     return {"used": used, "limit": limit, "resetsAt": resets if _epoch(resets) else None}
 
 
+def screen(data):
+    if not isinstance(data, dict):
+        return {}
+    result = {k: data[k] for k in ("duet", "code", "fable") if type(data.get(k)) is int and 0 <= data[k] <= 100}
+    rows = data.get("resets")
+    if isinstance(rows, list) and len(rows) <= 10 and all(
+            isinstance(r, dict) and r.get("type") in ("weekly", "fable", "all") and _epoch(r.get("until"))
+            and type(r.get("count")) is int and 0 <= r["count"] <= 99 for r in rows):
+        result["resets"] = [{k: r[k] for k in ("type", "count", "until")} for r in rows]
+    return {"screen": result} if result else {}
+
+
+def attach(account, credit):
+    account["freeCredit"] = credit
+    if credit.get("otherAccount") or credit.get("old") or credit.get("status") != "ready":
+        credit.pop("screen", None)
+        return
+    data = credit.get("screen", {})
+    if "fable" in data and not any(x["label"] == "페이블" for x in account.get("scoped") or []):
+        account["scoped"] = (account.get("scoped") or []) + [{"label": "페이블", "remaining": data["fable"]}]
+    if "duet" in data and "code" in data and account.get("weekly") and not account.get("parts"):
+        other = 100 - account["weekly"]["remaining"] - data["duet"] - data["code"]
+        if other >= -1:
+            account["parts"] = {"duet": data["duet"], "code": data["code"], "other": max(0, other)}
+
+
 class CreditMeter:
     def __init__(self, config, path=None, runner=None, clock=time.time, threaded=True, home=None):
         self.argv = [str(config["python"]), str(Path(config["resources"]) / config["creditHelper"])]
+        self.profile = []
         self.account, self.interval = config["creditAccount"], config["creditIntervalSeconds"]
         self.env_path, self.home = config["path"], str(home if home is not None else Path.home())
         self.path = Path(path) if path else None
@@ -66,8 +93,8 @@ class CreditMeter:
         try:
             data = json.loads(self.path.read_text()) if self.path else {}
             week, at = limit_of(data.get("week")), data.get("at")
-            if week and isinstance(at, int):
-                self.value = {"at": at, "week": week, "day": limit_of(data.get("day"))}
+            if (week or screen(data.get("screen"))) and isinstance(at, int):
+                self.value = {**screen(data.get("screen")), "at": at, "week": week, "day": limit_of(data.get("day"))}
             if data.get("status") in STATUSES and isinstance(data.get("tried"), int) and isinstance(data.get("fails"), int):
                 self.status, self.tried, self.fails = data["status"], data["tried"], data["fails"]
         except (OSError, ValueError, AttributeError):
@@ -121,7 +148,7 @@ class CreditMeter:
 
     def run(self, mode):
         try:
-            data = self.runner(self.argv + [mode], READ_TIMEOUT if mode == "read" else LOGIN_TIMEOUT)
+            data = self.runner(self.argv + [mode] + self.profile, READ_TIMEOUT if mode == "read" else LOGIN_TIMEOUT)
         except Exception:
             data = None
         with self.lock:
@@ -139,12 +166,12 @@ class CreditMeter:
         week = limit_of(data.get("week")) if status == "ready" else None
         if status == "closed":
             return  # Nobody signed in: what was known before still stands.
-        if status == "ready" and not week:
+        if status == "ready" and not week and not screen(data.get("screen")):
             status = "unavailable"
         self.status, self.tried = status, now
-        if week:
+        if status == "ready":
             at = _epoch(data.get("captured_at"))
-            self.value = {"at": int(at) if at and at <= now else now, "week": week, "day": limit_of(data.get("day"))}
+            self.value = {**screen(data.get("screen")), "at": int(at) if at and at <= now else now, "week": week, "day": limit_of(data.get("day"))}
         self.fails = 0 if status == "ready" else self.fails + 1
 
     def public(self, weekly=None):
@@ -165,3 +192,34 @@ class CreditMeter:
             return json.loads(done.stdout.decode("utf-8")) if len(done.stdout) <= 4096 else None
         except (OSError, subprocess.TimeoutExpired, UnicodeError, ValueError):
             return None
+
+
+class OrganizationMeter(CreditMeter):
+    """Validate web readings against the independent weekly allowance before saving."""
+    reference = staticmethod(lambda key: {})
+
+    def __init__(self, config, path=None, **options):
+        super().__init__(config, path, **options)
+        self.team = CreditMeter({**config, "creditAccount": "claude-team"},
+                                self.path.with_name("usage-credit-team.json") if self.path else None, **options)
+
+    def checked(self, data, label, key):
+        if not isinstance(data, dict) or data.get("status") != "ready":
+            return data if isinstance(data, dict) else {}
+        card = self.reference(key)
+        weekly = card.get("weekly") or {}
+        reset, actual = _epoch(weekly.get("resetsAt")), _epoch(data.get("resets_at"))
+        if (data.get("organization") != label or card.get("status") != "ready"
+                or not reset or reset <= self.clock() or actual != reset
+                or type(data.get("remaining")) is not int or type(weekly.get("remaining")) not in (int, float)
+                or abs(weekly["remaining"] - data["remaining"]) > 3):
+            return {"status": "unavailable"}
+        return data
+
+    def take(self, data, mode):
+        if data.get("status") == "closed":
+            return
+        super().take(self.checked(data, "personal", self.account), mode)
+        with self.team.lock:
+            self.team.take(self.checked(data.get("team"), "team", self.team.account), mode)
+            self.team.save()

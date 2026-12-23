@@ -1490,7 +1490,7 @@ function beginAuthEpoch() {
 // deduplicates by requestId, are sent once more with a fresh token. A chat send
 // never is: it waits for a new press (sendChat).
 const CSRF_RETRY = new Set(["/api/chat/state", "/api/chat/prompt", "/api/chat/connect", "/api/plan", "/api/launch",
-  "/api/new-session", "/api/app-server", "/api/refresh", "/api/usage/refresh", "/api/usage/credit-login", "/api/hardware/refresh", "/api/cli-status/refresh",
+  "/api/new-session", "/api/app-server", "/api/refresh", "/api/usage/refresh", "/api/usage/device-login", "/api/usage/credit-login", "/api/hardware/refresh", "/api/cli-status/refresh",
   "/api/hardware/agent-policy",
   "/api/push/subscribe", "/api/push/unsubscribe", "/api/session/seen", "/api/session/tidy", "/api/session/remove",
   "/api/session/opened", "/api/chat/warm", "/api/diagnostics/dictation", "/api/dictation/chunk",
@@ -2508,8 +2508,10 @@ function usageLeftTime(ms) {
   return days ? `${days}일${hours % 24 ? ` ${hours % 24}시간` : ""}` : hours ? `${hours}시간` : `${Math.max(1, Math.round(ms / 60000))}분`;
 }
 function usageAccountState(account, now) {
+  if (account.apiCredit) return [account.apiCredit.old ? "이전 값" : account.note || "구독 혜택", account.apiCredit.old ? "orange" : ""];
   if (account.kind === "api") return ["종량제", ""];
   if (account.status === "waiting") return ["읽는 중", ""];
+  if (account.deviceLogin && account.note === "로그인 필요") return ["로그인 필요", ""];
   if (!account.weekly) return ["못 읽음", ""];
   if (account.status === "stale") return ["이전 값", ""];
   if (account.state === "runout") {
@@ -2554,7 +2556,59 @@ function usageCreditFacts(credit, now) {
       : `다 썼어요${day.time ? ` · ${day.time}부터 다시 써요` : ""}`, !day || day.passed ? "muted" : !day.left && "red"]];
 }
 // When the credit was read, what stands in the way, and the window to sign in with.
-function usageCreditNotes(credit, now) {
+// The challenge lives only in the open sheet. Never put it in state.usage or a URL.
+function deviceLoginRow(account) {
+  const existing = document.getElementById("usage-device-grant");
+  if (account.signingIn && existing) return existing;
+  const row = el("div", "usage-credit-login");
+  const hint = el("span", "usage-note", account.signingIn ? "기기 승인 대기 중" :
+    account.loginFailed ? "승인이 끝나지 않았어요. 기기 코드 로그인을 확인해 주세요." : "휴대폰에서도 승인할 수 있어요.");
+  hint.setAttribute("role", "status");
+  row.append(hint);
+  if (account.signingIn) return row;
+  const start = button("로그인", "secondary", async () => {
+    const dialog = $("usage-dialog");
+    start.disabled = true;
+    hint.textContent = "기기 코드 받는 중…";
+    let closed = false;
+    const clear = () => {
+      closed = true;
+      row.replaceChildren();
+      $("usage").dataset.revision = "";
+      window.removeEventListener("pagehide", clear);
+    };
+    dialog.addEventListener("close", clear, { once: true });
+    window.addEventListener("pagehide", clear, { once: true });
+    try {
+      const grant = await api("/api/usage/device-login", {method: "POST", body: {}});
+      if (closed || !dialog.open) return;
+      if (grant.state !== "pending") throw new Error();
+      row.id = "usage-device-grant";
+      const link = el("a", null, "승인 페이지 열기 ↗");
+      link.href = grant.url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      const address = el("p", "usage-note", grant.url);
+      address.style.overflowWrap = "anywhere";
+      hint.replaceChildren(link, address, el("strong", null, grant.challenge),
+        el("p", null, account.name + " 계정으로 승인하세요. 코드는 공유하지 마세요."));
+      row.replaceChildren(hint);
+      const target = dialog.querySelector("[data-device-login]");
+      if (target && target !== row) target.replaceWith(row);
+      const expire = setTimeout(() => row.replaceChildren(), 900000);
+      dialog.addEventListener("close", () => clearTimeout(expire), { once: true });
+      await loadUsage();
+      followCreditLogin();
+    } catch {
+      hint.textContent = "코드를 받지 못했어요. 잠시 후 다시 시도해 주세요.";
+      start.disabled = false;
+    }
+  });
+  row.dataset.deviceLogin = "";
+  row.append(start);
+  return row;
+}
+function usageCreditNotes(credit, now, account) {
   if (!credit) return [];
   const notes = [], asks = ["login_required", "check_needed", "unavailable"].includes(credit.status);
   if (credit.at) {
@@ -2566,18 +2620,18 @@ function usageCreditNotes(credit, now) {
   if (credit.opening) notes.push(el("p", "usage-note", "이 하던일이 도는 맥 화면에 로그인 창을 띄웠어요. 로그인하면 창이 스스로 닫혀요."));
   else if (asks || credit.otherAccount) {
     const row = el("div", "usage-credit-login");
-    row.append(el("span", "usage-note", { login_required: "크레딧을 읽으려면 한 번 로그인해 주세요.", check_needed: "사람인지 확인하는 화면이 떠서 멈췄어요.",
+    row.append(el("span", "usage-note", { login_required: "로그인 필요 · 이 맥에 로그인 창이 열려요.", check_needed: "사람인지 확인하는 화면이 떠서 멈췄어요.",
       unavailable: "크레딧을 새로 읽지 못했어요. 잠시 뒤 다시 읽어요." }[credit.status] || "계정을 바꾸려면 창을 열어 주세요."),
-      button(credit.status === "login_required" ? "로그인" : "창 열기", "secondary", openCreditLogin));
+      button(credit.status === "login_required" ? "로그인" : "창 열기", "secondary", (event) => openCreditLogin(event, account)));
     notes.push(row);
   }
   return notes;
 }
-async function openCreditLogin(event) {
+async function openCreditLogin(event, account) {
   const pressed = event?.currentTarget;
   if (pressed) pressed.disabled = true;
   try {
-    const data = await api("/api/usage/credit-login", { method: "POST", body: {} });
+    const data = await api("/api/usage/credit-login", { method: "POST", body: {account} });
     state.usage = data;
     renderUsage(data);
     followCreditLogin();
@@ -2590,7 +2644,7 @@ async function openCreditLogin(event) {
 function followCreditLogin() {
   clearTimeout(state.creditFollow);
   state.creditFollow = setTimeout(async () => {
-    if (!$("usage-dialog")?.open || !state.usage?.accounts?.some((account) => account.freeCredit?.opening)) return;
+    if (!$("usage-dialog")?.open || !state.usage?.accounts?.some((account) => account.freeCredit?.opening || account.apiCredit?.opening || account.signingIn)) return;
     await loadUsage();
     followCreditLogin();
   }, 5000);
@@ -2603,6 +2657,7 @@ function usageDeadlineLine(item) {
   const line = el("p", null), at = item.text.indexOf(": ") + 2;
   if (item.alert) line.append(el("strong", null, item.text));
   else line.append(el("strong", null, item.text.slice(0, at)), el("span", null, item.text.slice(at)));
+  if (item.source && item.note) line.append(el("span", "usage-note", " · " + item.note));
   return line;
 }
 function usageDeadlineFact(item) {
@@ -2615,7 +2670,7 @@ function usageAccountFacts(account, now) {
     ["크레딧 잔액", account.credits ?? "못 읽음", account.credits == null && "muted"],
     ["5시간 한도", fiveText || "없는 요금제", !five ? "muted" : five.remaining < 15 && "red"]];
   const scoped = Array.isArray(account.scoped) ? account.scoped.filter((row) => Number.isFinite(row.remaining)) : [];
-  const login = "못 읽음 · 로그인 필요";
+  const login = account.freeCredit?.status === "ready" ? "화면 미확인" : "못 읽음 · 로그인 필요";
   return [
     ...(scoped.length ? scoped.map((row) => [`${row.label} 몫`, `${row.remaining}% 남음`, row.remaining < 15 && "red"])
       : [["페이블 몫", account.detailed ? "따로 없음" : login, "muted"]]),
@@ -2630,8 +2685,34 @@ function usageAccountCard(account, now, deadlines = []) {
   head.append(name);
   if (chip) head.append(el("span", `usage-account-state ${tone}`, chip));
   card.append(head);
+  if (account.apiCredit) {
+    const benefit = account.apiCredit;
+    if (Number.isFinite(benefit.left_usd)) {
+      const left = el("p", "usage-account-left"), facts = el("dl", "usage-account-facts");
+      left.append(el("strong", null, usageMoney(benefit.left_usd)), " 무료 크레딧 남음");
+      const rows = [["이번 달 받음", usageMoney(benefit.granted_usd)], ["쓴 금액", usageMoney(benefit.used_usd)],
+        ["만료일", kstShort(benefit.expires_at).replace(/ 23:59$/, "")]];
+      if (benefit.other_usd > 0) rows.push(["기타 잔액", usageMoney(benefit.other_usd)]);
+      for (const [label, value] of rows) {
+        const row = el("div");
+        row.append(el("dt", null, label), el("dd", null, value));
+        facts.append(row);
+      }
+      card.append(left, facts, el("p", "usage-note", kstShort(benefit.read_at) + " 확인 · 6시간마다 갱신"));
+    }
+    const action = el("div", "usage-credit-login");
+    const login = button("로그인", "secondary", (event) => openCreditLogin(event, account.id));
+    login.disabled = benefit.opening;
+    login.setAttribute("aria-label", account.name + " 로그인");
+    action.append(el("span", "usage-note", benefit.opening ? "이 맥에서 로그인 대기 중" : account.note || "Personal"), login);
+    card.append(action);
+    return card;
+  }
   if (!account.weekly) {
-    card.append(el("p", account.kind === "api" ? null : "usage-note", account.note || "못 읽음"));
+    if (account.note !== chip) card.append(el("p", account.kind === "api" ? null : "usage-note", account.note || "못 읽음"));
+    if (account.deviceLogin) card.append(deviceLoginRow(account));
+    card.append(...usageCreditNotes(account.freeCredit, now, account.id));
+    for (const item of deadlines) card.append(usageDeadlineLine(item));
     return card;
   }
   const left = account.weekly.remaining, reset = Date.parse(account.weekly.resetsAt);
@@ -2667,7 +2748,8 @@ function usageAccountCard(account, now, deadlines = []) {
     row.append(el("dt", null, label), el("dd", look || null, value));
     facts.append(row);
   }
-  card.append(facts, ...usageCreditNotes(account.freeCredit, now));
+  card.append(facts, ...usageCreditNotes(account.freeCredit, now, account.id));
+  if (account.deviceLogin && (account.signingIn || account.status === "stale")) card.append(deviceLoginRow(account));
   return card;
 }
 function usageAccounts(data) {
@@ -2675,7 +2757,7 @@ function usageAccounts(data) {
   const deadlines = usageDeadlines(data);
   const alerts = [...deadlines.filter((item) => item.alert).map(usageDeadlineLine),
     ...(data.alerts || []).map((alert) => usageAlert(alert, accounts.find((item) => item.id === alert.id), now)).filter(Boolean),
-    ...deadlines.filter((item) => !item.alert && item.soon).map(usageDeadlineLine)];
+    ...deadlines.filter((item) => !item.alert && (item.soon || item.account === "openai-api")).map(usageDeadlineLine)];
   if (data.deadlinesReadable === false) alerts.push(el("p", "usage-note", "기한 목록 파일에 읽지 못한 줄이 있어요."));
   if (alerts.length) {
     const box = el("div", "usage-alerts");
@@ -2718,7 +2800,7 @@ function renderUsage(data) {
     return;
   }
   box.hidden = false;
-  const revision = JSON.stringify([providers, data.refreshing, data.fetchedAt, data.error, data.accounts, data.routes]);
+  const revision = JSON.stringify([providers, data.refreshing, data.fetchedAt, data.error, data.accounts, data.deadlines, data.routes]);
   if (box.dataset.revision === revision) return;
   box.dataset.revision = revision;
   const summary = $("usage-summary");
@@ -2776,6 +2858,8 @@ function renderUsage(data) {
 function openUsage() {
   if ($("usage")?.hidden) return;
   sheet("usage-dialog").open();
+  if (state.usage) renderUsage(state.usage);
+  followCreditLogin();
   // A sheet opened long after the last read asks for fresh numbers.
   if (Date.now() - (state.usageAt || 0) > 55000) loadUsage();
 }

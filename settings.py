@@ -310,7 +310,7 @@ def _usage(value, home):
     usage = _fields(value, ("provider", "resources", "python", "path", "codex", "codexHelper", "codexAccounts",
                             "claude", "claudeHelper", "personalClaudeHelper", "claudeLabels", "intervalSeconds", "manualIntervalSeconds",
                             "accounts", "accountsHelper", "historyIntervalSeconds", "routingLog",
-                            "creditHelper", "creditAccount", "creditIntervalSeconds", "deadlinesFile"))
+                            "creditHelper", "creditAccount", "creditIntervalSeconds", "deadlinesFile", "secondCreditAccount", "deviceAccount"))
     if usage.get("provider") != "helper":
         _error()
     result = {"provider": "helper", "resources": _location(usage.get("resources"), home),
@@ -381,6 +381,18 @@ def _usage(value, home):
             _error()
         result.update(creditHelper=_helper(usage["creditHelper"]), creditAccount=usage["creditAccount"],
                       creditIntervalSeconds=_seconds(usage.get("creditIntervalSeconds", 1800), 1800, 86400))
+    if "secondCreditAccount" in usage:
+        second = usage["secondCreditAccount"]
+        if not credit or second == result["creditAccount"] or second not in [
+                card["id"] for card in result["accounts"] if card["kind"] == "claude"]:
+            _error()
+        result["secondCreditAccount"] = second
+    if "deviceAccount" in usage:
+        key = usage["deviceAccount"]
+        if key not in [a["key"] for a in result.get("codexAccounts", [])] or not any(
+                c.get("source") == "codex:" + key and c["kind"] == "codex" for c in result.get("accounts", [])):
+            _error()
+        result["deviceAccount"] = key
     return result
 
 

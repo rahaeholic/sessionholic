@@ -282,7 +282,12 @@
     if (accounts.length) for (const account of accounts) {
       if (!account.weekly) {
         const row = button("", "home-row home-usage-none", openUsage);
-        row.append(el("span", "home-line", account.kind === "api" ? `${account.name}는 잔액을 읽지 못해요.` : `${account.name}: ${usageAccountState(account, now)[0]}`));
+        let line = `${account.name}: ${usageAccountState(account, now)[0]}`;
+        if (account.kind === "api" && !account.apiCredit) line = `${account.name}는 잔액을 읽지 못해요.`;
+        if (Number.isFinite(account.apiCredit?.left_usd)) {
+          line = `${account.name} · 무료 ${usageMoney(account.apiCredit.left_usd)} 남음${account.apiCredit.old ? " (이전 값)" : ""}`;
+        }
+        row.append(el("span", "home-line", line));
         list.append(row);
         continue;
       }

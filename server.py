@@ -2711,9 +2711,13 @@ class Workflow:
         # A bot's window whose answer its own records hold is over: it waits BOT_DONE_IDLE, not hours.
         bots = getattr(self.terminals, "idle_bot_runs", list)()
         his = self.user_wrote()
+        openers = self.opened_by() if getattr(self, "session_openers", None) else None
         answered = {row["id"]: row for row in bots if not his(row) and self.gideon_result_recorded(row["key"])}
         for row in [*answered.values(), *(row for row in idle() if row["id"] not in answered)]:
             native = row.get("nativeSource")
+            managed = openers is not None and not str(row.get("key") or "").startswith("gideon:")
+            if his(row) or managed and not openers(native):
+                continue
             name = row.get('host') or (native or {}).get('host')
             if any(h['name'] == name and h.get('platform') == 'windows' for h in self.board.hosts):
                 continue
@@ -2769,11 +2773,22 @@ class Workflow:
                     native, claude_idle, None if gideon else row.get("createdAt"))
                 if seen is None or seen.get("neverPrompted") and not claude_draft_absent(screen):
                     continue
+            if managed and claude and (not self.answered_and_idle(seen, claude_idle) or not claude_draft_absent(screen)):
+                continue
             resting.add(row["id"])
             if now - self.runs_at_rest.setdefault(row["id"], now) < self.RUN_REST_SECONDS:
                 continue
             if isinstance(native, dict) and not claude and not self.codex_rests_now(native, self.CODEX_LIST_WAIT):
                 continue
+            if managed:
+                if not claude:
+                    from terminal import RUN_IDLE
+                    if not self.run_at_rest(row, native, RUN_IDLE):
+                        continue
+                current = self.pinned_sources()
+                if (current is False or self.user_wrote()(row) or not self.opened_by()(native)
+                        or any(self.same_pinned(pin, native) for pin in current)):
+                    continue
             try:
                 ended = (self.terminals.release_run(row["id"], min_idle=claude_idle) if claude or row["id"] in answered
                          else self.terminals.release_run(row["id"]))
@@ -2886,6 +2901,11 @@ class Workflow:
             if (not isinstance(native, dict) or any(self.same_pinned(pin, native) for pin in pins)
                     or not self.run_at_rest(row, native, minimum)):
                 continue
+            # A pin or personal input may have arrived during the host read.
+            current = self.pinned_sources()
+            if (current is False or any(self.same_pinned(pin, native) for pin in current)
+                    or self.user_wrote()(row) or (order and not self.opened_by()(native))):
+                continue
             try:
                 ended = self.terminals.release_run(row["id"], min_idle=minimum, recorded=True)
             except (RuntimeError, OSError, ValueError, KeyError):
@@ -2930,7 +2950,50 @@ class Workflow:
         else:
             if not self.codex_rests_now(native):
                 return False
+            try:
+                seen = self.transfers.rpc(host, "chat", {"action": "read", "source": native}, timeout=self.ROOM_SECONDS)
+            except (RuntimeError, OSError, ValueError, KeyError):
+                return False
+        try:
+            listed = self.board.source(native)
+        except (KeyError, ValueError):
+            return False
+        if (listed.get("phase") not in ("idle", "done", "closed") or listed.get("backgroundShellRunning")
+                or not self.answered_and_idle(seen, minimum)):
+            return False
+        observe = getattr(self.terminals, "observe_work", None)
+        if observe:
+            observe(row["id"], seen["messages"])
         return resting()
+
+    @staticmethod
+    def answered_and_idle(seen, minimum):
+        """Only a finished reply with no later or still queued instruction can free a seat."""
+        if (not isinstance(seen, dict) or seen.get("phase") not in ("idle", "done", "closed")
+                or any(seen.get(k) for k in ("error", "activeFlags", "activeTurnId", "backgroundShellRunning",
+                                              "pendingWork", "followUp", "requiresInput", "workingSince"))):
+            return False
+        messages = seen.get("messages")
+        if not isinstance(messages, list) or not messages or not isinstance(messages[-1], dict):
+            return False
+        last = messages[-1]
+        if (last.get("role") != "assistant" or last.get("phase") == "commentary"
+                or last.get("turnStatus") not in (None, "completed")):
+            return False
+        end = last.get("ts")
+        if type(end) not in (int, float) or not 0 < end <= time.time() - minimum:
+            return False
+        turns = seen.get("turns") or []
+        if turns and (not isinstance(turns, list) or not isinstance(turns[-1], dict)
+                      or turns[-1].get("status") != "completed"
+                      or turns[-1].get("id") != last.get("turnId")):
+            return False
+        queued = seen.get("queuedPrompts") or []
+        return (isinstance(queued, list)
+                and all(isinstance(m, dict) and type(m.get("ts")) in (int, float)
+                        and 0 < m["ts"] <= end for m in queued)
+                and not any(isinstance(m, dict) and m.get("role") == "user"
+                            and type(m.get("ts")) in (int, float) and m["ts"] > end for m in messages))
 
     def held_by(self):
         """What the open terminals are, in a few words, for the one whose session found no room."""
@@ -2955,7 +3018,7 @@ class Workflow:
             elif str(row.get("key") or "").startswith(BOT_KEY):
                 what = "봇이 연 세션"
             elif opened_by(native):
-                what = opened_by(native) + " 세션(최근 썼거나 남은 일이 있음)"
+                what = opened_by(native) + " 세션(휴식 시간 또는 완료 상태 확인 필요)"
             else:
                 what = "직접 연 세션"
             count[what] = count.get(what, 0) + 1
@@ -5580,10 +5643,20 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json(409, {"error": str(exc), "code": "window_changed", "dispatchState": "not_started"})
             if path == "/api/usage/refresh" and self.server.usage is not None:
                 return self.send_json(200, self.server.usage.snapshot(force=True))
+            if path == "/api/usage/device-login" and getattr(self.server.usage, "device", None):
+                if self.headers.get("X-Board-Program") or not self.headers.get("Origin") or not self.origin_allowed():
+                    return self.send_json(403, {"error": "사용량 화면에서 직접 로그인해 주세요."})
+                return self.send_json(200, self.server.usage.device.begin())
             if path == "/api/usage/credit-login" and getattr(self.server.usage, "credit", None) is not None:
                 if self.headers.get("X-Board-Program"):
                     return self.send_json(403, {"error": "로그인 창은 화면에서 직접 열어 주세요."})
-                self.server.usage.credit.login()
+                credit = self.server.usage.credit
+                if data.get("account"):
+                    credit = next((c for c in (credit, self.server.usage.second_credit, getattr(self.server.usage, "api_credit", None))
+                                   if c and c.account == data["account"]), None)
+                    if not credit:
+                        return self.send_json(400, {"error": "계정을 확인해 주세요."})
+                credit.login()
                 return self.send_json(200, self.server.usage.snapshot())
             if path == "/api/hardware/refresh" and getattr(self.server, "hardware", None) is not None:
                 return self.send_json(200, self.server.hardware.snapshot(force=True))
@@ -6179,6 +6252,10 @@ def main(argv=None):
         meter.start_sampling()
         if meter.credit:
             meter.credit.start()
+        if meter.second_credit:
+            meter.second_credit.start()
+        if meter.api_credit:
+            meter.api_credit.start()
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

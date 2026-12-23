@@ -1097,9 +1097,12 @@ class Chat:
             terminal, terminal_failed = self._board_terminal(source), False
         except (RuntimeError, OSError, ValueError):
             terminal, terminal_failed = None, True
+        observe = getattr(self.workflow.terminals, "observe_work", None)
+        if terminal and observe and isinstance(messages, list):
+            observe(terminal["id"], messages)
         if claude and terminal:
             try:
-                live = terminal_model_settings(self._capture_terminal(terminal))
+                live = terminal_model_settings(self._capture_terminal(terminal, touch=False))
                 read = result.get('modelSettings') or {}
                 # The screen's "opus" does not replace the "claude-opus-5-5" a response recorded.
                 if live.get('model') and live['model'] in str(read.get('model') or '').lower():
@@ -1551,7 +1554,7 @@ class Chat:
 
     def _screen_prompt(self, terminal, source):
         try:
-            menu = parse_menu(self._capture_terminal(terminal))
+            menu = parse_menu(self._capture_terminal(terminal, touch=False))
         except (RuntimeError, ValueError, KeyError, OSError):
             return None
         return None if menu is None else self._present(menu, terminal, source)

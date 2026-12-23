@@ -1614,7 +1614,7 @@ class FakeTerminals:
         if self.paste_error:
             raise self.paste_error
         return {'ok': True}
-    def capture(self, terminal_id, styled=False):
+    def capture(self, terminal_id, styled=False, touch=True):
         self.log.append('capture')
         if self.capture_error:
             raise self.capture_error
@@ -1682,6 +1682,13 @@ class ChatClaudeTest(unittest.TestCase):
 
     def control(self, command, value=None, request='control-0001'):
         return self.chat.command({'source': CLAUDE_REF, 'command': command, 'value': value, 'requestId': request})
+
+    def test_state_reads_model_and_menu_without_marking_terminal_used(self):
+        self.terminal(kind="background")
+        with patch.object(self.terms, "capture", wraps=self.terms.capture) as capture:
+            self.chat.state({"source": CLAUDE_REF})
+        self.assertGreaterEqual(capture.call_count, 2)
+        self.assertTrue(all(c.kwargs.get("touch") is False for c in capture.call_args_list))
 
     def test_a_reference_to_a_session_sent_to_the_background_reads_and_sends_where_it_continues(self):
         old = '1' + CLAUDE_SID[1:]

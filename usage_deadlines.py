@@ -78,6 +78,40 @@ def when(at):
     return day if (at.hour, at.minute) == (23, 59) else f"{day} {at:%H:%M}"
 
 
+
+def with_screen(entries, accounts):
+    """A complete screen replaces the account's configured resets, including zero."""
+    out = list(entries)
+    for card in accounts:
+        benefit = card.get("apiCredit") or {}
+        if benefit.get("left_usd") and benefit.get("expires_at"):
+            row = entry(dict(account=card["id"], kind="credits", name="무료 크레딧", until=benefit["expires_at"]))
+            if row:
+                out.append({**row, "balance": f"${benefit['left_usd']:,.2f}", "screenAt": benefit["read_at"],
+                            "source": "screen", "note": "이전 값" if benefit.get("old") else "화면 확인"})
+        credit = card.get("freeCredit")
+        if not credit:
+            continue
+        fallback = [r for r in out if r["account"] == card["id"] and r["kind"] == "reset"]
+        out = [r for r in out if r not in fallback]
+        items = credit.get("screen", {}).get("resets")
+        if items is None or not credit.get("at"):
+            out.extend({**r, "note": "화면 미확인", "source": "config"} for r in fallback)
+            continue
+        checked = datetime.fromtimestamp(credit["at"], KST)
+        for item in items:
+            name = {"weekly": "주간 초기화 쿠폰", "all": "전체 초기화", "fable": "페이블 초기화"}[item["type"]]
+            row = entry(dict(account=card["id"], kind="reset", count=item["count"], name=name, until=item["until"]))
+            if not row:
+                continue
+            for old in fallback:
+                if old["name"] == name and old["until"] == row["until"]:
+                    row.update({k: old[k] for k in ("useBelow", "remindFrom") if k in old})
+            out.append({**row, "screenAt": checked.isoformat(), "source": "screen", "resetType": item["type"],
+                        "note": f"{checked.month}/{checked.day} {checked:%H:%M} 화면 확인"})
+    return out
+
+
 def public(entries, accounts, now, history=None):
     cards, out = {card["id"]: card for card in accounts}, []
     for row in sorted(entries, key=lambda row: row["until"]):
@@ -87,14 +121,16 @@ def public(entries, accounts, now, history=None):
         count = row.get("count", 0)
         if row.get("limit"):
             count = max(0, count - used((history or {}).get(row["account"], []), row["countedAt"].timestamp()))
-        left = f"{count}개" if row["kind"] == "reset" else card.get("credits")
+        left = f"{count}개" if row["kind"] == "reset" else row.get("balance", card.get("credits"))
         if left in ("0개", "0"):
             continue
         weekly, alert = card.get("weekly") or {}, None
         fresh = card["status"] == "ready" and (_time(weekly.get("resetsAt")) or row["until"]).timestamp() > now
         percent = weekly.get("remaining") if fresh else None
         end = when(row["until"])
-        if "useBelow" in row and percent is not None and percent < row["useBelow"]:
+        if "balance" in row:
+            text = f"{row['name']} 남은 {left} · {end} 만료"
+        elif "useBelow" in row and percent is not None and percent < row["useBelow"]:
             alert = "now"
             text = f"지금 {row['name']} 쓰기. 주간 {percent}% 남았고 {end}까지예요."
         elif row["remindFrom"] and row["remindFrom"].timestamp() <= now:
@@ -103,7 +139,8 @@ def public(entries, accounts, now, history=None):
             text = f"{'오늘 ' + format(row['until'].astimezone(KST), '%H:%M') if today else end} 전에 {row['name']} 쓰기."
         else:
             text = f"{row['name']} {left or '남은 양 못 읽음'}, {end}까지 써야 해요."
-        out.append({"account": row["account"], "accountName": card["name"], "kind": row["kind"], "name": row["name"], "left": left,
+        out.append({**{k: row[k] for k in ("source", "screenAt", "resetType") if k in row},
+                    "account": row["account"], "accountName": card["name"], "kind": row["kind"], "name": row["name"], "left": left,
                     "until": row["until"].astimezone(KST).isoformat(), "untilText": end, "note": row.get("note") or None,
                     "alert": alert, "soon": left_s <= SOON, "text": f"{card['name']}: {text}"})
     return sorted(out, key=lambda row: {"now": 0, "remind": 1}.get(row["alert"], 2))

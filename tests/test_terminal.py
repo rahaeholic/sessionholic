@@ -737,6 +737,29 @@ class ActivityPersistenceTest(unittest.TestCase):
     def saved(self):
         return json.loads((self.root / 'activity.json').read_text())['lastUsed'][self.identifier]
 
+    def test_read_and_capture_preserve_input_clock_and_reply_caps_idle(self):
+        now = int(time.time())
+        old = now - 3600
+        (self.root / 'activity.json').write_text(json.dumps({'version': 1, 'lastUsed': {self.identifier: old}}))
+        manager = self.manager()
+        item = manager.terminals[self.identifier]
+        before = item.touched, item.last_used_at
+        with patch.object(manager, '_attach'), patch.object(terminal.subprocess, 'run') as run:
+            run.return_value.returncode = 0
+            run.return_value.stdout = b'empty'
+            manager.capture(self.identifier, touch=False)
+            manager.read(self.identifier, wait=0)
+        self.assertEqual(before, (item.touched, item.last_used_at))
+        self.assertEqual(self.saved(), old)
+        messages = [{'role':'user','ts':old}, {'role':'assistant','ts':now-120}]
+        manager.observe_work(self.identifier, messages)
+        manager.observe_work(self.identifier, messages[:1])
+        self.assertIn(manager._public(item)['idleSeconds'], range(120, 125))
+        self.assertEqual(manager.idle_runs(600, recorded=True), [])
+        self.assertEqual(self.saved(),old)
+        manager._use(self.identifier)
+        self.assertLess(manager._public(item)['idleSeconds'], 2)
+
     def test_restart_preserves_idle_age_but_protects_reconnection_before_reaping(self):
         old = int(time.time()) - 4 * 3600
         (self.root / 'activity.json').write_text(json.dumps({'version': 1, 'lastUsed': {self.identifier: old}}))

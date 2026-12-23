@@ -162,7 +162,39 @@ class UsageMeter:
         self.history = self.load_history() if self.cards else {}
         self.sources = {}
         self.stopped = threading.Event()
-        self.credit = credit  # usage_credit.CreditMeter
+        self.credit, self.second_credit, self.device = credit, None, None
+        if credit and config.get("secondCreditAccount"):
+            from usage_credit import OrganizationMeter
+            self.second_credit = OrganizationMeter({**config, "creditAccount": config["secondCreditAccount"]},
+                                            credit.path.with_name("usage-credit-second.json") if credit.path else None,
+                                            home=self.home)
+            self.second_credit.profile = ["info"]
+            self.second_credit.reference = lambda key: self.sources.get(key, {})
+            if not self.second_credit.status:
+                self.second_credit.status = "login_required"
+                self.second_credit.tried = int(self.clock())
+        self.api_credit = None
+        if (credit and any(c["id"] == "openai-api" and c["kind"] == "api" for c in self.cards)
+                and (self.resources / "api_usage.py").is_file()):
+            from usage_api import ApiMeter, INTERVAL
+            self.api_credit = ApiMeter({**config, "creditAccount": "openai-api", "creditHelper": "api_usage.py",
+                                        "creditIntervalSeconds": INTERVAL},
+                                       credit.path.with_name("usage-api.json") if credit.path else None,
+                                       clock=self.clock, home=self.home)
+        if config.get("deviceAccount"):
+            from usage_device import DeviceLogin
+            self.device = DeviceLogin(self, config["deviceAccount"])
+
+    def after_login(self):
+        # Wait out a sample that may have started before credentials were saved.
+        while not self.stopped.wait(0.2):
+            with self.lock:
+                if not self.refreshing:
+                    self.refreshing, self.attempted = True, self.clock()
+                    break
+        else:
+            return
+        self.collect()
 
     def start_sampling(self):
         """With `historyIntervalSeconds`, one read that often even while no board is open:
@@ -207,12 +239,20 @@ class UsageMeter:
         if self.cards:
             accounts = [self.card(card) for card in self.cards]
             for account in accounts:
-                if self.credit and account["id"] == self.credit.account:
-                    account["freeCredit"] = self.credit.public(account["weekly"] if account["status"] == "ready" else None)
+                if self.api_credit and account["id"] == self.api_credit.account:
+                    self.api_credit.attach(account)
+                if self.second_credit and account["id"] == self.second_credit.team.account:
+                    from usage_credit import attach
+                    attach(account, self.second_credit.team.public())
+                for reader in (self.credit, self.second_credit):
+                    if reader and account["id"] == reader.account:
+                        from usage_credit import attach
+                        attach(account, reader.public(account["weekly"] if account["status"] == "ready" else None))
             result.update(accounts=accounts, alerts=self.alerts(accounts), routes=self.routes())
             if self.deadlines_file:
                 import usage_deadlines
                 entries, whole = usage_deadlines.load(self.deadlines_file)
+                entries = usage_deadlines.with_screen(entries, accounts)
                 result.update(deadlines=usage_deadlines.public(entries, accounts, self.clock(), self.history), deadlinesReadable=whole)
         return result
 
@@ -426,6 +466,10 @@ class UsageMeter:
         base = {"id": card["id"], "kind": card["kind"], "name": card["name"], "use": card.get("use"), "plan": card.get("plan"),
                 "status": "unsupported", "note": card.get("note"), "at": None, "weekly": None, "fiveHour": None, "parts": None,
                 "scoped": None, "extraUsage": None, "credits": None, "detailed": False, "pace": None, "state": None, "runsOutAt": None}
+        if self.device and card.get("source") == "codex:" + self.device.key:
+            base.update(deviceLogin=True, signingIn=self.device.running, loginFailed=self.device.failed)
+            if not (self.device.home / "auth.json").is_file():
+                return {**base, "status": "error", "note": "로그인 필요"}
         if not card.get("source"):
             return base
         value = self.sources.get(card["id"])

@@ -6734,7 +6734,11 @@ body.edge-settling :is(.app, .app > *, .list-pane, .detail-pane, .terminal-scree
 .usage-account-facts dd.muted { color: var(--label-2); font-weight: 400; }
 .usage-account .usage-note.usage-credit-old { color: var(--orange); }
 .usage-credit-login { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 8px; }
-.usage-credit-login button { flex-shrink: 0; min-height: var(--tap); }
+.usage-credit-login button { flex-shrink: 0; min-height: var(--tap); color: var(--accent-strong); }
+.usage-credit-login .usage-note { color: var(--label); min-width: 0; }
+.usage-credit-login :is(button, a):focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 2px; }
+#usage-device-grant a { color: var(--accent-strong); text-decoration: underline; }
+#usage-device-grant strong { display: block; margin-block: 8px; font-size: var(--fs-title); }
 .usage-routes {
   margin: 0;
   padding: 2px 14px;

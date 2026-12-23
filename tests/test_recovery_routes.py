@@ -218,7 +218,7 @@ class ExactRecoveryTest(unittest.TestCase):
         append('saved fixture')
         self.terms.create = reopen
         self.terms.paste = paste
-        self.terms.capture = lambda terminal_id: '──────────\n❯ \n──────────'
+        self.terms.capture = lambda terminal_id, **kwargs: '──────────\n❯ \n──────────'
         talk = chat.Chat(self.board, self.flow, root)
         with patch.object(self.flow.transfers, 'rpc', side_effect=rpc), \
              patch('server.shutil.which', return_value='/fixture/tmux'), \
