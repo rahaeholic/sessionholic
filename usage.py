@@ -213,7 +213,7 @@ class UsageMeter:
             if self.deadlines_file:
                 import usage_deadlines
                 entries, whole = usage_deadlines.load(self.deadlines_file)
-                result.update(deadlines=usage_deadlines.public(entries, accounts, self.clock()), deadlinesReadable=whole)
+                result.update(deadlines=usage_deadlines.public(entries, accounts, self.clock(), self.history), deadlinesReadable=whole)
         return result
 
     def run_helper(self, argv):

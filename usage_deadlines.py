@@ -4,11 +4,13 @@
 answer, so an entry that was used is taken out without a restart:
 
     [{account: <card id>, kind: "reset" | "credits", name, until: ISO time with an offset,
-      count, useBelow, remindFrom, note}]
+      count, limit: "weekly", countedAt, useBelow, remindFrom, note}]
 
 `credits` shows the card's own balance as what is left, `reset` its `count`. Nothing here presses
 or spends anything. `alert` is "now" when the weekly limit is under `useBelow` percent and "remind"
-from `remindFrom` on. An entry is gone once `until` passes, or with nothing left.
+from `remindFrom` on, or in a reset's last day without one. An entry is gone once `until` passes, or
+with nothing left. A `limit: "weekly"` reset counts as used when the card's recorded weekly value
+rose by more than USED_JUMP after `countedAt` and before the limit's own reset time.
 """
 from datetime import datetime, timedelta, timezone
 import json
@@ -16,7 +18,9 @@ from pathlib import Path
 
 KST = timezone(timedelta(hours=9))
 SOON = 14 * 86400
-FIELDS = {"account", "kind", "name", "until", "count", "useBelow", "remindFrom", "note"}
+LAST_DAY = timedelta(days=1)
+USED_JUMP = 60
+FIELDS = {"account", "kind", "name", "until", "count", "useBelow", "remindFrom", "note", "limit", "countedAt"}
 
 
 def _time(value):
@@ -39,8 +43,20 @@ def entry(row):
             or row["kind"] == "reset" and not (isinstance(row.get("count"), int) and _number(row["count"], 0, 99))
             or "useBelow" in row and not _number(row["useBelow"], 0, 100)):
         return None
-    until, remind = _time(row.get("until")), _time(row.get("remindFrom"))
-    return None if until is None or "remindFrom" in row and remind is None else {**row, "until": until, "remindFrom": remind}
+    if "limit" in row and (row["limit"] != "weekly" or row["kind"] != "reset" or "countedAt" not in row):
+        return None
+    times = {key: _time(row.get(key)) for key in ("until", "remindFrom", "countedAt")}
+    if times["until"] is None or any(key in row and at is None for key, at in times.items()):
+        return None
+    if row["kind"] == "reset" and times["remindFrom"] is None:
+        times["remindFrom"] = times["until"] - LAST_DAY
+    return {**row, **times}
+
+
+def used(rows, since):
+    """How often the weekly value jumped up other than at its own reset (usage history rows)."""
+    return sum(after["at"] > since and after["weekly"] - before["weekly"] > USED_JUMP
+               and bool(before.get("reset")) and after["at"] < before["reset"] - 600 for before, after in zip(rows, rows[1:]))
 
 
 def load(path):
@@ -62,13 +78,16 @@ def when(at):
     return day if (at.hour, at.minute) == (23, 59) else f"{day} {at:%H:%M}"
 
 
-def public(entries, accounts, now):
+def public(entries, accounts, now, history=None):
     cards, out = {card["id"]: card for card in accounts}, []
     for row in sorted(entries, key=lambda row: row["until"]):
         card, left_s = cards.get(row["account"]), row["until"].timestamp() - now
         if card is None or left_s <= 0:
             continue
-        left = f"{row['count']}개" if row["kind"] == "reset" else card.get("credits")
+        count = row.get("count", 0)
+        if row.get("limit"):
+            count = max(0, count - used((history or {}).get(row["account"], []), row["countedAt"].timestamp()))
+        left = f"{count}개" if row["kind"] == "reset" else card.get("credits")
         if left in ("0개", "0"):
             continue
         weekly, alert = card.get("weekly") or {}, None

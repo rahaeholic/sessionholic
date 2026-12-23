@@ -39,9 +39,30 @@ class Deadlines(unittest.TestCase):
         self.assertIsNone(self.show('2026-12-23T15:00:00', left=4, resets='2026-12-23T01:00:00Z')[0]['alert'], 'that week is over')
 
     def test_the_reminder_starts_at_its_time(self):
-        self.assertFalse([row for row in self.show('2026-12-25T11:59:00') if row['alert']])
-        out = self.show('2026-12-25T12:00:00')
+        self.assertFalse([row for row in self.show('2026-12-25T11:59:00', rows=(OTHER,)) if row['alert']])
+        out = self.show('2026-12-25T12:00:00', rows=(OTHER,))
         self.assertEqual((out[0]['account'], out[0]['alert'], out[0]['text']), ('b', 'remind', 'B: 오늘 16:59 전에 쿠폰 쓰기.'))
+
+    def test_a_reset_is_told_in_its_last_day_whatever_is_left(self):
+        self.assertIsNone(self.show('2026-12-24T16:58:00', left=90)[0]['alert'])
+        out = self.show('2026-12-24T16:59:00', left=90)
+        self.assertEqual((out[0]['account'], out[0]['alert'], out[0]['text']), ('a', 'remind', 'A: 12/25(금) 16:59 전에 쿠폰 쓰기.'))
+        self.assertIsNone(out[1]['alert'], 'an entry with its own time waits for it')
+        self.assertFalse([row for row in self.show('2026-12-31T12:00:00') if row['alert']], 'credits are not a coupon')
+
+    def test_a_jump_outside_the_reset_time_means_the_weekly_one_was_used(self):
+        weekly = {**WEEKLY, 'limit': 'weekly', 'countedAt': '2026-12-23T15:00:00+09:00'}
+        card = [{'id': 'a', 'name': 'A', 'status': 'ready', 'credits': None, 'weekly': {'remaining': 99, 'resetsAt': '2026-12-30T00:00:00Z'}}]
+        def names(*values, count=1, reset='2026-12-27T09:00:00'):
+            rows = [{'at': at(when), 'weekly': left, 'reset': at(reset)} for when, left in values]
+            return [(r['name'], r['left']) for r in ud.public([ud.entry(row) for row in ({**weekly, 'count': count}, FAR)], card, at('2026-12-24T12:00:00'), {'a': rows})]
+        kept, gone = [('쿠폰', '1개'), ('먼 쿠폰', '2개')], [('먼 쿠폰', '2개')]
+        self.assertEqual(names(('2026-12-24T01:00:00', 4), ('2026-12-24T01:10:00', 100)), gone, 'only the weekly one')
+        self.assertEqual(names(('2026-12-24T01:00:00', 4), ('2026-12-24T01:10:00', 100), count=2), kept)
+        self.assertEqual(names(('2026-12-24T01:00:00', 40), ('2026-12-24T01:10:00', 100)), kept, 'not more than 60')
+        self.assertEqual(names(('2026-12-24T07:50:00', 4), ('2026-12-24T08:05:00', 100), reset='2026-12-24T08:00:00'), kept, 'its own reset')
+        self.assertEqual(names(('2026-12-22T01:00:00', 4), ('2026-12-22T01:10:00', 100)), kept, 'before it was counted')
+        self.assertIsNone(ud.entry({**WEEKLY, 'limit': 'weekly'}), 'needs to say when it was counted')
 
     def test_over_or_used_up_is_gone(self):
         self.assertEqual([row['name'] for row in self.show('2026-12-25T16:59:00')], ['무료 크레딧', '먼 쿠폰'])
