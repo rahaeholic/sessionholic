@@ -38,7 +38,7 @@ from urllib.parse import parse_qs, urlparse, unquote
 import instance
 import settings
 from termination_jobs import Jobs as TerminationJobs, terminal_stamp
-from goals import GoalError, Goals
+from goals import GoalError
 from work_service import WorkService
 from session_labels import BoardPreferences, FavoriteCategories, SavedPrompts, SessionAutoClosed, SessionLabels, SessionOpened, SessionOpeners, SessionPinned, SessionRemoved, SessionSeen, SessionTidied, SessionUserInput, reference as label_reference
 
@@ -1782,7 +1782,6 @@ class Workflow:
     """Only server-discovered identities become native terminal launch commands."""
     def __init__(self, board, terminals, state_dir=STATE_DIR):
         self.board, self.terminals, self.state_dir = board, terminals, Path(state_dir)
-        self.goals = Goals(state_dir)
         # The board's pins (make_server shares its own store): close_idle_runs keeps their runs.
         self.session_pinned = SessionPinned(state_dir)
         self.plans, self.requests = {}, {}
@@ -3513,7 +3512,7 @@ class Workflow:
             self.plans[plan["id"]] = (plan, source, profile)
         return plan
 
-    def _link_handoff_goals(self, result):
+    def _link_handoff_work(self, result):
         """Native launch results identify both ends; time-based new-session links do not."""
         terminal = result.get("terminal") or {}
         mode = terminal.get("launchMode") or terminal.get("mode")
@@ -3522,16 +3521,12 @@ class Workflow:
             return result
         try:
             source = json.loads(terminal["sourceKey"])
-            count = self.goals.link_sessions(source, terminal["nativeSource"], actor_label=BRAND["shortName"])
             if getattr(self, "work", None) is not None:
                 self.work.link_sessions(source, terminal["nativeSource"])
-            if count:
-                result["goalLinksUpdated"] = count
-            result.pop("goalLinkWarning", None)
         except (GoalError, ValueError, TypeError):
             # The native launch may already be running: never report that it failed or
-            # encourage another launch just because optional goal metadata could not save.
-            result["goalLinkWarning"] = "세션은 준비됐지만 작업 연결을 저장하지 못했습니다. 작업 상세에서 세션을 연결해 주세요."
+            # encourage another launch just because the card's link could not be saved.
+            pass
         return result
 
     def launch(self, plan_id, request_id):
@@ -3541,7 +3536,7 @@ class Workflow:
         if done:
             if isinstance(result, LaunchFailure):
                 raise result
-            return self._link_handoff_goals(result)
+            return self._link_handoff_work(result)
         settled = False
         try:
             result = self._launch(plan_id, request_id)
@@ -3585,7 +3580,7 @@ class Workflow:
                              and self.same_native(item.get('nativeSource'), source)), None)
             if live:
                 # Settled once linked: a waiting repeat never changes it while it is answered.
-                result = self._link_handoff_goals({"terminal": live, "mode": plan["mode"], "reused": True})
+                result = self._link_handoff_work({"terminal": live, "mode": plan["mode"], "reused": True})
                 self._finish(request_id, plan_id, result)
                 return result
             if plan["mode"] == "reconnect":
@@ -3651,7 +3646,7 @@ class Workflow:
                     raise failure from exc
                 if spec.get("windowsSettle"):
                     self.settle_windows_terminal(host, source, terminal["id"])
-                result = self._link_handoff_goals({"terminal": terminal, "mode": plan["mode"]})
+                result = self._link_handoff_work({"terminal": terminal, "mode": plan["mode"]})
                 self._finish(request_id, plan_id, result)
                 return result
 
@@ -4509,19 +4504,6 @@ class Handler(BaseHTTPRequestHandler):
         return data
 
     # ---------- routes ----------
-    def observe_work(self, source, conversation):
-        # No work list on this board (it answers 410): nothing reads what would be observed,
-        # and each read would rewrite the whole work file.
-        if not getattr(self.server, "work_list", True):
-            return
-        if not isinstance(source, dict) or not all(source.get(k) for k in ("host", "agent", "id")):
-            return
-        try:
-            self.server.work.observe(source, conversation)
-        except (GoalError, OSError, ValueError):
-            # Optional organization cannot turn a successful conversation read into a failure.
-            self.server.work.health = {"state": "limited", "message": "작업 요약의 최신 내용을 저장하지 못했습니다."}
-
     def session_control(self, path, data):
         self.control_dispatched = False
         ref = data.get("source")
@@ -4802,8 +4784,6 @@ class Handler(BaseHTTPRequestHandler):
             if url.path.startswith("/api/acp-chat/"):
                 return self.server.acp_chat.get(self, url.path, query)
             try:
-                if url.path == "/api/goals":
-                    return self.send_json(200, self.server.goals.snapshot())
                 if url.path == "/api/preferences":
                     preferences = self.server.preferences.snapshot()
                     if getattr(self.server, "air15_dictation", False):
@@ -4830,12 +4810,6 @@ class Handler(BaseHTTPRequestHandler):
                         return self.send_json(200, self.history_questions(query))
                     finally:
                         self.server.questions_gate.release()
-                if url.path == "/api/work":
-                    if not getattr(self.server, "work_list", True):
-                        # Only a screen from before the work tab was retired asks for this: it is
-                        # told to reload instead of being sent the list (and the store read for it).
-                        return self.send_json(410, {"error": "작업 탭은 없어졌습니다. 화면을 새로고침해 주세요.", "code": "retired"})
-                    return self.send_json(200, self.server.work.snapshot())
                 if url.path == "/api/bot-requests":
                     return self.send_json(200, scrub_payload(self.server.bot_requests.snapshot()))
                 if url.path == "/api/woni":
@@ -4909,9 +4883,6 @@ class Handler(BaseHTTPRequestHandler):
                     retain = query.get("v") == "2"
                     result = self.server.push.pending_for(query.get("id"), retain=retain)
                     return self.send_json(200, {**result, **({"csrfToken": self.server.csrf} if retain else {})})
-                goal_match = re.fullmatch(r"/api/goals/([a-f0-9]{32})", url.path)
-                if goal_match:
-                    return self.send_json(200, self.server.goals.get(goal_match[1]))
                 if url.path == "/api/snapshot":
                     if query.get("refresh") == "1":
                         self.server.board.request_refresh(query.get('host'))
@@ -4935,7 +4906,6 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json(200, {"session": scrub_payload(source)})
                 if url.path == "/api/read":
                     result = self.server.board.read(query.get("host"), query.get("agent"), query.get("id"), query.get("home"))
-                    self.observe_work(query, result)
                     return self.send_json(200, result)
                 if url.path == "/api/waiting-windows":
                     return self.send_json(200, self.server.waiting_windows.list())
@@ -5599,9 +5569,6 @@ class Handler(BaseHTTPRequestHandler):
                 if self.headers.get("X-Board-Push") != "1":
                     return self.send_json(403, {"error": "이 보드의 알림에서만 확인할 수 있습니다."})
                 return self.send_json(200, self.server.push.acknowledge(data))
-            work_match = re.fullmatch(r"/api/work/([a-f0-9]{32})", path)
-            if work_match:
-                return self.send_json(200, self.server.work.update(work_match[1], data))
             if path in ("/api/session/preview", "/api/session/action", "/api/session/archive"):
                 return self.send_json(200, self.session_control(path, data))
             if path == "/api/preferences/quick-replies":
@@ -5640,11 +5607,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, self.session_pin(data))
             if path == "/api/diagnostics/dictation":
                 return self.send_json(200, self.server.dictation_traces.record(data, self.headers.get("User-Agent", "")))
-            if path == "/api/goals":
-                return self.send_json(201, self.server.goals.save(data))
-            goal_match = re.fullmatch(r"/api/goals/([a-f0-9]{32})", path)
-            if goal_match:
-                return self.send_json(200, self.server.goals.save(data, goal_match[1]))
             if path == "/logout":
                 jar = cookies.SimpleCookie(self.headers.get("Cookie") or "")
                 if self.server.cookie_name in jar:
@@ -5694,9 +5656,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/cli-status/refresh" and getattr(self.server, "cli_monitor", None) is not None:
                 return self.send_json(200, self.server.cli_monitor.snapshot(force=True))
             if path == "/api/chat/state":
-                result = self.server.chat.state(data)
-                self.observe_work(result.get("route") or data.get("source"), result)
-                return self.send_json(200, result)
+                return self.send_json(200, self.server.chat.state(data))
             if path == "/api/chat/suggestions":
                 return self.send_json(200, self.server.suggestions.request(data))
             if path == "/api/chat/warm":
@@ -5721,18 +5681,6 @@ class Handler(BaseHTTPRequestHandler):
                 result = self.server.chat.command(data)
                 self.follow_closely(data)
                 return self.send_json(200, result)
-            if path == "/api/chat/profile-session":
-                return self.send_json(200, self.server.chat.new_profile_session(data))
-            if path == "/api/chat/profile-clear":
-                return self.send_json(200, self.server.chat.clear_profile_unknown(data))
-            if path == "/api/batch/get":
-                return self.send_json(200, self.server.batch_jobs.get(data.get('source')))
-            if path == "/api/batch/start":
-                return self.send_json(200, self.server.batch_jobs.start(data.get('source'), data.get('record')))
-            if path == "/api/batch/control":
-                return self.send_json(200, self.server.batch_jobs.control(data.get('source'), data.get('action'), data.get('requestId')))
-            if path == "/api/batch/check":
-                return self.send_json(200, self.server.batch_jobs.check(data.get('source')))
             if path == "/api/plan":
                 return self.send_json(200, self.server.workflow.plan(data))
             if path == "/api/launch":
@@ -5834,7 +5782,7 @@ class Handler(BaseHTTPRequestHandler):
         except LaunchFailure as exc:
             return self.send_json(409, {"error": str(exc), "recovery": exc.recovery})
         except (ValueError, KeyError) as exc:
-            safe = {"dispatchState": "not_started"} if (path == "/api/chat/profile-session" or path == "/api/session/action" and not getattr(self, "control_dispatched", False)) else {}
+            safe = {"dispatchState": "not_started"} if (path == "/api/session/action" and not getattr(self, "control_dispatched", False)) else {}
             return self.send_json(400, {"error": str(exc) if isinstance(exc, ValueError) else "터미널을 찾지 못했어요.", **safe})
         except RuntimeError as exc:
             safe = {"dispatchState": "not_started"} if path == "/api/session/action" and not getattr(self, "control_dispatched", False) else {}
@@ -6019,18 +5967,12 @@ class BoardHTTPServer(ThreadingHTTPServer):
     request_queue_size = 128
 
     def server_close(self):
-        batch_jobs = getattr(self, "batch_jobs", None)
-        if batch_jobs is not None:
-            batch_jobs.close()
         jobs = getattr(self, "termination_jobs", None)
         if jobs is not None:
             jobs.close()
         history = getattr(self, "session_history", None)
         if history is not None:
             history.stop.set()
-        work = getattr(self, "work", None)
-        if work is not None:
-            work.close()
         push = getattr(self, "push", None)
         if push is not None:
             push.close()
@@ -6051,10 +5993,9 @@ class BoardHTTPServer(ThreadingHTTPServer):
 
 
 def make_server(bind, port, board, token, terminals=None, workflow=None, state_dir=STATE_DIR, max_terminals=None,
-                tailscale_user=None, usage=None, automatic_work=False, push=True, hardware=None, work_list=True, cli_monitor=None, termination_worker=False,
+                tailscale_user=None, usage=None, push=True, hardware=None, cli_monitor=None, termination_worker=False,
                 suggested_replies=False):
     """`usage` (usage.UsageMeter) serves /api/usage; without it the routes stay 404.
-    `work_list` False answers GET /api/work as retired (the screen no longer has the tab).
     `suggested_replies` turns on POST /api/chat/suggestions (suggestions.py); off, it answers "off"."""
     if bind not in ("127.0.0.1", "::1"):
         raise ValueError("서버는 loopback에서만 실행할 수 있습니다.")
@@ -6070,7 +6011,6 @@ def make_server(bind, port, board, token, terminals=None, workflow=None, state_d
     server.cli_monitor = cli_monitor
     from suggestions import Suggestions
     server.suggestions = Suggestions(Path(state_dir) / "suggestions.json", enabled=suggested_replies)
-    server.goals = Goals(state_dir)
     server.session_labels = SessionLabels(state_dir)
     server.preferences = BoardPreferences(state_dir)
     server.prompts = SavedPrompts(state_dir)
@@ -6128,15 +6068,13 @@ def make_server(bind, port, board, token, terminals=None, workflow=None, state_d
     if hasattr(server.terminals, "preserve_before_trim"):
         server.terminals.preserve_before_trim = server.workflow.preserve_terminal_locators
     server.workflow.capture_recoveries()
-    server.workflow.goals = server.goals
     server.workflow.session_pinned = server.session_pinned
     server.workflow.session_auto_closed = server.session_auto_closed
     server.workflow.session_openers = server.session_openers
     server.workflow.session_user_input = server.session_user_input
     from session_history import Histories
     server.session_history = Histories(state_dir, lambda source, args: history_rpc(server, source, args))
-    server.work = WorkService(board, server.goals, state_dir)
-    server.work_list = work_list
+    server.work = WorkService(board, state_dir)
     server.workflow.work = server.work
     from bot_requests import BotRequests
     server.bot_requests = BotRequests(board.hosts, CONFIG_DIR / "bot-sources.json", state_dir)
@@ -6160,8 +6098,6 @@ def make_server(bind, port, board, token, terminals=None, workflow=None, state_d
     from acp_chat import AcpChat
     server.acp_chat = AcpChat(board, server.terminals, server.workflow, state_dir, SECURITY_HEADERS)
     server.acp_chat.start_watch(lambda: board.changed(force=True))
-    from batch_jobs import BatchJobs
-    server.batch_jobs = BatchJobs(state_dir, server.chat)
     server.termination_jobs = TerminationJobs(state_dir, lambda job, initial: run_termination_job(server, job, initial))
     from events import EventHub
     # Also announces the terminal list: what the board's terminals report, and while
@@ -6186,11 +6122,8 @@ def make_server(bind, port, board, token, terminals=None, workflow=None, state_d
                               sessions=lambda: server.acp_chat.decorate(board.snapshot()))
     if push:
         server.push.start()
-    if automatic_work:
-        server.work.start()
     if termination_worker:
         server.termination_jobs.start()
-    server.batch_jobs.start_worker()
     return server
 
 
@@ -6215,9 +6148,7 @@ def main(argv=None):
     parser.add_argument("--state-dir", type=Path, default=STATE_DIR)
     parser.add_argument("--no-live", action="store_true",
                         help="상주 수집기를 쓰지 않고 화면 요청 때만 일회성으로 수집")
-    # The automatic work tab is retired: its off-screen conversation reads are opt-in.
-    parser.add_argument("--auto-work", action="store_true", help="화면 밖 자동 작업 관찰을 켬(기본 꺼짐)")
-    parser.add_argument("--no-auto-work", action="store_true", help="화면 밖 자동 작업 관찰을 끔(기본값, 이전 설정 호환)")
+    parser.add_argument("--no-auto-work", action="store_true", help=argparse.SUPPRESS)  # an old setup may still pass it
     parser.add_argument("--no-termination-worker", action="store_true", help="종료 결과 자동 재확인을 끔(검수용)")
     parser.add_argument("--no-history-retention", action="store_true", help="대화 자동 보존·정리 실행을 끔(검수용 서버 등)")
     parser.add_argument("--no-push", action="store_true", help="폰 알림을 끔(구독이 있어도 화면 밖 수집과 발송을 하지 않음)")
@@ -6267,8 +6198,8 @@ def main(argv=None):
     httpd = make_server(args.bind, args.port, board, token, state_dir=args.state_dir,
                         max_terminals=args.max_terminals, tailscale_user=tailscale_user, usage=meter, hardware=hardware,
                         cli_monitor=cli_monitor, termination_worker=not args.no_termination_worker,
-                        automatic_work=args.auto_work and not args.no_auto_work, push=not args.no_push,
-                        work_list=args.auto_work and not args.no_auto_work, suggested_replies=config["suggestedReplies"])
+                        push=not args.no_push,
+                        suggested_replies=config["suggestedReplies"])
     collecting = "화면을 열 때와 알림을 받는 기기가 있을 때 수집합니다." if not args.no_push else "화면을 열 때만 수집합니다."
     print(f"{LOG_PREFIX}: http://127.0.0.1:{args.port}/ · {collecting}"
           f" · board-start {httpd.boot_id} {httpd.boot_at:.6f}", file=sys.stderr, flush=True)

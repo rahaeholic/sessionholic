@@ -3,15 +3,15 @@ import http.client
 import json
 import unittest
 from unittest.mock import Mock
-import test_goals_http
+import http_fixture
 
-setUpModule = test_goals_http.setUpModule
+setUpModule = http_fixture.setUpModule
 
 
 class WoniHTTPTest(unittest.TestCase):
-    setUp = test_goals_http.GoalsHTTPTest.setUp
-    tearDown = test_goals_http.GoalsHTTPTest.tearDown
-    request = test_goals_http.GoalsHTTPTest.request
+    setUp = http_fixture.BoardHTTPTest.setUp
+    tearDown = http_fixture.BoardHTTPTest.tearDown
+    request = http_fixture.BoardHTTPTest.request
 
     def test_only_authenticated_csrf_checked_requests_can_send(self):
         self.httpd.woni = SimpleNamespace(host=Mock(return_value={'name': 'fixture'}),
@@ -146,9 +146,9 @@ class WoniHTTPTest(unittest.TestCase):
 
 
 class DictationHTTPTest(unittest.TestCase):
-    setUp = test_goals_http.GoalsHTTPTest.setUp
-    tearDown = test_goals_http.GoalsHTTPTest.tearDown
-    request = test_goals_http.GoalsHTTPTest.request
+    setUp = http_fixture.BoardHTTPTest.setUp
+    tearDown = http_fixture.BoardHTTPTest.tearDown
+    request = http_fixture.BoardHTTPTest.request
 
     def test_chunk(self):
         path = "/api/dictation/chunk"

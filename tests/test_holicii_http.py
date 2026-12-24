@@ -8,11 +8,11 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
 from urllib.parse import quote
-import test_goals_http
+import http_fixture
 from test_holicii_bridge import FakeUpstream, OTHER, REQUEST
 from holicii_bridge import HoliciiError
 
-setUpModule = test_goals_http.setUpModule
+setUpModule = http_fixture.setUpModule
 CHAT = "rchat_3f2c1d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
 UPLOAD_PATH = "/api/beuring/upload"
 PC_UPLOAD_PATH = "/v1/app/uploads"
@@ -21,9 +21,9 @@ FILE_BYTES = b"%PDF\x00\xff"
 
 
 class HoliciiHTTPTest(unittest.TestCase):
-    setUp = test_goals_http.GoalsHTTPTest.setUp
-    tearDown = test_goals_http.GoalsHTTPTest.tearDown
-    request = test_goals_http.GoalsHTTPTest.request
+    setUp = http_fixture.BoardHTTPTest.setUp
+    tearDown = http_fixture.BoardHTTPTest.tearDown
+    request = http_fixture.BoardHTTPTest.request
 
     def fake(self, result=None, side_effect=None):
         self.httpd.holicii = SimpleNamespace(enabled=Mock(return_value=True), call=Mock(return_value=result, side_effect=side_effect))
@@ -103,9 +103,9 @@ class HoliciiHTTPTest(unittest.TestCase):
 
 
 class BeuringHTTPTest(unittest.TestCase):
-    setUp = test_goals_http.GoalsHTTPTest.setUp
-    tearDown = test_goals_http.GoalsHTTPTest.tearDown
-    request = test_goals_http.GoalsHTTPTest.request
+    setUp = http_fixture.BoardHTTPTest.setUp
+    tearDown = http_fixture.BoardHTTPTest.tearDown
+    request = http_fixture.BoardHTTPTest.request
 
     def fake_pc(self):
         upstream = FakeUpstream()

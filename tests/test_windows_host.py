@@ -21,7 +21,7 @@ import server
 import terminal
 import transfer
 from transfer import Transfers
-import test_goals_http as http_fixture
+import http_fixture
 
 HOST = {'name': 'example-pc', 'label': '예제 PC', 'local': False, 'ssh': 'example-pc',
         'python': 'python.exe', 'platform': 'windows'}
@@ -1045,8 +1045,8 @@ class WindowsRoutingTest(unittest.TestCase):
 
 
 class WindowsHTTPTest(unittest.TestCase):
-    request = http_fixture.GoalsHTTPTest.request
-    tearDown = http_fixture.GoalsHTTPTest.tearDown
+    request = http_fixture.BoardHTTPTest.request
+    tearDown = http_fixture.BoardHTTPTest.tearDown
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

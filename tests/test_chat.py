@@ -1377,21 +1377,6 @@ class StateShareTest(unittest.TestCase):
 
 
 class ChatHttpTest(ChatTest):
-    def test_batch_start_and_profile_start_require_auth_and_csrf(self):
-        for path, owner, method in [('/api/batch/start', self.httpd.batch_jobs, 'start'),
-                                    ('/api/chat/profile-session', self.chat, 'new_profile_session')]:
-            with self.subTest(path=path), patch.object(owner, method, return_value={'ok': True}) as called:
-                def request(headers):
-                    client = http.client.HTTPConnection('127.0.0.1', self.port, timeout=3)
-                    client.request('POST', path, json.dumps({'source': REF}), {'Content-Type': 'application/json', **headers})
-                    response = client.getresponse(); response.read(); client.close(); return response.status
-                self.assertEqual(request({}), 401)
-                self.assertEqual(request({'Authorization': 'Bearer synthetic'}), 403)
-                self.assertEqual(request({'Authorization': 'Bearer synthetic', 'X-CSRF-Token': self.httpd.csrf,
-                                          'Origin': 'https://evil.example'}), 403)
-                called.assert_not_called()
-                self.assertEqual(request({'Authorization': 'Bearer synthetic', 'X-CSRF-Token': self.httpd.csrf}), 200)
-                called.assert_called_once()
     def test_connect_route_requires_auth_csrf_origin_and_has_no_message_body(self):
         calls = []
         self.chat.connect = lambda data: calls.append(data) or {'connected': True}
@@ -2444,37 +2429,6 @@ class ChatClaudeTest(unittest.TestCase):
             self.assertEqual(self.control('fork', request='fork-0003')['status'], 'unknown')
             self.assertEqual(self.control('fork', request='fork-0003')['status'], 'unknown')
         create.assert_called_once()
-
-    def test_profile_session_is_idempotent_and_uses_explicit_prompt(self):
-        from contextlib import nullcontext
-        spec = {'argv': ['/native/claude', 'first task'], 'cwd': str(self.project), 'env': {}, 'mode': 'profile'}
-        data = {'source': CLAUDE_REF, 'model': 'sonnet', 'effort': 'high', 'prompt': 'first task', 'requestId': 'profile-0001'}
-        with patch.object(self.chat, 'command', return_value={'models': [{'model': 'sonnet', 'efforts': ['high']}]}), \
-             patch('launch.build_profile_launch', return_value=(spec, {'agent': 'claude', 'home': '.claude'})) as build, \
-             patch('managed_launch.bind', return_value=spec), \
-             patch.object(self.terms, 'reserve', return_value=nullcontext(), create=True), \
-             patch.object(self.terms, 'create', return_value={'id': TERMINAL_ID}, create=True) as create:
-            first = self.chat.new_profile_session(data)
-            again = self.chat.new_profile_session(data)
-        self.assertEqual(first, again)
-        self.assertEqual(first['status'], 'opened')
-        self.assertEqual(build.call_args.args[1:], ('sonnet', 'high', 'first task'))
-        create.assert_called_once()
-
-    def test_unknown_profile_requires_explicit_clear_before_a_new_request(self):
-        from contextlib import nullcontext
-        data = {'source': CLAUDE_REF, 'model': 'sonnet', 'effort': 'high', 'prompt': 'first task', 'requestId': 'profile-0002'}
-        with patch.object(self.chat, 'command', return_value={'models': [{'model': 'sonnet', 'efforts': ['high']}]}), \
-             patch('launch.build_profile_launch', side_effect=OSError('fixture')) as build, \
-             patch.object(self.terms, 'reserve', return_value=nullcontext(), create=True):
-            first = self.chat.new_profile_session(data)
-            blocked = self.chat.new_profile_session({**data, 'requestId': 'profile-0003'})
-            self.assertEqual(first['status'], 'unknown')
-            self.assertEqual(blocked['requestId'], 'profile-0002')
-            build.assert_called_once()
-            self.chat.clear_profile_unknown({'source': CLAUDE_REF, 'requestId': 'profile-0002'})
-            self.chat.new_profile_session({**data, 'requestId': 'profile-0003'})
-            self.assertEqual(build.call_count, 2)
 
     def test_moved_claude_keeps_live_terminal_and_previous_attachments(self):
         self.board.hosts = [{**HOST, 'platform': 'windows'}]

@@ -2,17 +2,17 @@
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
-import test_goals_http
+import http_fixture
 
 
 # The same isolated configuration folder as the goal routes' tests.
-setUpModule = test_goals_http.setUpModule
+setUpModule = http_fixture.setUpModule
 
 
 class BotRequestsHTTPTest(unittest.TestCase):
-    setUpBase = test_goals_http.GoalsHTTPTest.setUp
-    tearDown = test_goals_http.GoalsHTTPTest.tearDown
-    request = test_goals_http.GoalsHTTPTest.request
+    setUpBase = http_fixture.BoardHTTPTest.setUp
+    tearDown = http_fixture.BoardHTTPTest.tearDown
+    request = http_fixture.BoardHTTPTest.request
 
     def setUp(self):
         self.setUpBase()
@@ -68,10 +68,9 @@ class BotRequestsHTTPTest(unittest.TestCase):
             for _ in range(2):
                 self.httpd.bot_conversation_gate.release()
 
-    def test_bot_codex_part_is_read_like_any_session_without_observing_work(self):
+    def test_bot_codex_part_is_read_like_any_session(self):
         handler = SimpleNamespace(server=self.httpd)
-        with patch.object(self.board, 'read', return_value={'messages': [{'role': 'user', 'text': '요청'}], 'olderOmitted': True}) as read, \
-                patch.object(self.httpd.work, 'observe', side_effect=AssertionError('work observed')):
+        with patch.object(self.board, 'read', return_value={'messages': [{'role': 'user', 'text': '요청'}], 'olderOmitted': True}) as read:
             from server import Handler
             messages = Handler.bot_native_messages(handler, self.host['name'], self.ref)
             self.assertEqual(messages, {'messages': [{'role': 'user', 'text': '요청'}], 'olderOmitted': True})

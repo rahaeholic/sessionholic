@@ -1,9 +1,8 @@
 """Private automatic work derived from observed sessions, with no native I/O.
 
 Only exact session identities and explicit parent/handoff evidence join work.
-Extracted text is an excerpt or an explicit report, never a model conclusion.
-A finished answer is a result; only a structured completion with criteria and
-supporting evidence completes work. User corrections survive every refresh.
+Cards change only when a session is archived or handed over; nothing reads
+conversations in the background. User corrections survive every sync.
 """
 import copy
 from datetime import datetime, timezone
@@ -22,14 +21,6 @@ import settings
 MAX_SESSIONS = 8000
 ACTIVITIES = ('attention', 'active', 'result', 'waiting', 'recent')
 IDENTITY = ('host', 'agent', 'home', 'id')
-LABELS = {
-    '제목': 'title', '작업명': 'title', 'title': 'title',
-    '현재': 'current', '진행 상황': 'current', '현재 작업': 'current', 'current': 'current',
-    '다음': 'next', '다음 단계': 'next', '다음 행동': 'next', 'next': 'next', 'next steps': 'next',
-    '대기 이유': 'waitingReason', '대기 사유': 'waitingReason', 'waiting reason': 'waitingReason',
-    '완료 조건': 'completionCriteria', '완료 기준': 'completionCriteria', 'completion criteria': 'completionCriteria',
-    '완료 근거': 'evidence', '검증 결과': 'evidence', 'evidence': 'evidence',
-}
 
 
 def _now():
@@ -64,56 +55,6 @@ def _title(value):
     text = _excerpt(value, 4000)
     line = next((line.strip(' #*-\t') for line in text.splitlines() if line.strip()), '')
     return line[:TEXT_LIMITS['title']]
-
-
-def _message_id(message):
-    explicit = message.get('id') or message.get('messageId')
-    return _excerpt(str(explicit), 200) if explicit is not None else _digest(message)[:24]
-
-
-def _question(text):
-    """A limited text cue, explicitly marked as inference by the caller."""
-    line = next((line.strip(' #*-\t') for line in reversed(text.splitlines()) if line.strip()), '')
-    if len(line) > 600:
-        return ''
-    if re.search(r'(?:알려|선택해|선택하여|답변해|승인해)\s*주세요[.!]?$', line):
-        return line
-    if line.endswith(('?', '？')) and re.search(
-            r'(?:할까요|될까요|괜찮|원하시|어떤|어떻게|무엇|어느|would you|could you|can you|which|what should)', line, re.I):
-        return line
-    return ''
-
-
-def _labels(text):
-    """Read labeled lines/sections, ignoring code blocks and quoted content."""
-    found, active, lines, fenced = {}, None, [], False
-    def flush():
-        if active and lines:
-            found[active] = _excerpt('\n'.join(lines), TEXT_LIMITS[active])
-    for raw in text.splitlines():
-        stripped = raw.strip()
-        if stripped.startswith(('```', '~~~')):
-            flush(); active, lines, fenced = None, [], not fenced
-            continue
-        if fenced or stripped.startswith('>'):
-            continue
-        cleaned = stripped.strip('#*- \t')
-        pair = re.match(r'^([^:：]{1,40})\s*[:：]\s*(.*)$', cleaned)
-        label = (pair.group(1) if pair else cleaned).strip(' *').lower()
-        field = LABELS.get(label)
-        if field:
-            flush(); active, lines = field, []
-            if pair and pair.group(2).strip(' *'):
-                lines.append(pair.group(2).strip(' *'))
-        elif active and stripped:
-            if stripped.startswith('#'):
-                flush(); active, lines = None, []
-            else:
-                lines.append(stripped)
-        elif active:
-            flush(); active, lines = None, []
-    flush()
-    return found
 
 
 class AutomaticWork(Goals):
@@ -450,194 +391,21 @@ class AutomaticWork(Goals):
             self._save_changes(data, before, '수집된 세션과 확인된 부모 관계 반영')
             return self._public(data)
 
-    def observe(self, source, conversation_state):
-        ref = _ref(source)
-        if not isinstance(conversation_state, dict):
-            raise GoalError('대화 상태를 확인해 주세요.')
-        messages = conversation_state.get('messages', [])
-        if not isinstance(messages, list):
-            raise GoalError('대화 메시지를 확인해 주세요.')
-        selected = [{key: message[key] for key in ('id', 'messageId', 'role', 'text', 'ts', 'phase', 'turnId', 'turnStatus', 'parentMessageId', 'work') if key in message}
-                    for message in messages[-1024:] if isinstance(message, dict)]
-        work = conversation_state.get('work')
-        digest = _digest({'messages': selected, 'phase': conversation_state.get('phase'),
-                          'prompt': conversation_state.get('prompt'), 'work': work})
-        with self._storage(write=True):
-            data = self._read(); before = copy.deepcopy(data)
-            old_node = data['sessions'].get(_key(ref))
-            node, goal = self._ensure(data, ref, source, old_node['segment'] if old_node else '')
-            if node['conversationDigest'] == digest:
-                return self._public(data)
-            readable_unknown = conversation_state.get('readOnly') is True and conversation_state.get('phase') == 'unknown'
-            if conversation_state.get('error') or (conversation_state.get('phase') in ('unavailable', 'unknown', 'notLoaded', 'offline') and not readable_unknown):
-                node['online'] = False
-                self._activity(data, goal)
-                self._save_changes(data, before, '대화 연결 상태 반영')
-                return self._public(data)
-            node['online'] = True
-            if readable_unknown or conversation_state.get('phase') in ('working', 'needs_input', 'idle', 'done', 'closed'):
-                node['phase'] = conversation_state['phase']
-                node['observedPhase'] = True
-            seen = set(node['seen'])
-            for message in selected:
-                fingerprint = _digest(message)
-                if fingerprint in seen:
-                    continue
-                role = message.get('role')
-                text = _excerpt(message.get('text'), 12000)
-                message_id = _message_id(message)
-                structured = message.get('work') if isinstance(message.get('work'), dict) else {}
-                # A new segment needs an explicit user command or explicit structured
-                # transition. Project/title similarity is never a transition signal.
-                transition = structured.get('transition') == 'new'
-                command = re.match(r'^(?:새 작업|새로운 작업|new task)\s*[:：]\s*(.+)', text, re.I)
-                if role == 'user' and command:
-                    transition = True; structured = {**structured, 'title': command.group(1)}
-                if transition and role in ('user', 'assistant') and node['lastMessageId']:
-                    old_goal, prior_seen = goal, list(node['seen'])
-                    node, goal = self._ensure(data, ref, {'title': structured.get('title') or _title(text)}, message_id)
-                    old_goal['sessions'] = [{**link, 'point': (link.get('point', '') + ' … message:' + message_id).strip()}
-                                            if _key(link) == _key(ref) else link for link in old_goal['sessions']]
-                    goal['automation']['previousWorkId'] = old_goal['id']
-                    node['manualGroup'] = True
-                    node['seen'] = prior_seen
-                    node['online'] = True
-                    node['phase'] = conversation_state.get('phase', 'idle')
-                    node['observedPhase'] = True
-                    seen = set(prior_seen)
-                node['seen'].append(fingerprint); seen.add(fingerprint)
-                node['seen'] = node['seen'][-1024:]
-                if role not in ('user', 'assistant'):
-                    continue
-                evidence = {'kind': 'user_request' if role == 'user' else 'explicit_report',
-                            'messageId': message_id, 'excerpt': text[:400], 'session': dict(ref)}
-                if isinstance(message.get('turnId'), str):
-                    evidence['turnId'] = _excerpt(message['turnId'], 200)
-                if role == 'user':
-                    node['lastFinal'], node['lastFinalId'] = '', ''
-                if role == 'user' and not node['firstRequestSeen']:
-                    node['firstRequestSeen'] = True
-                    # Worker requests are details of their parent work, not a new title.
-                    if goal['automation']['anchor'] == _key(ref) and not goal['automation']['segment']:
-                        self._set(goal, 'title', _title(text) or goal['title'], evidence)
-                if role != 'assistant' or not node.get('lastFinal') or message.get('phase') == 'final_answer':
-                    node['question'] = _question(text) if role == 'assistant' else ''
-                if role == 'assistant' and text:
-                    node['lastAssistantPhase'] = message.get('phase', '')
-                    if message.get('phase') == 'final_answer':
-                        node['lastFinal'], node['lastFinalId'] = text[:2000], message_id
-                    node['lastAssistant'], node['lastAssistantId'] = text[:2000], message_id
-                    self._set(goal, 'current', text[:2000], {**evidence, 'kind': 'assistant_excerpt'})
-                    for field, value in _labels(text).items():
-                        # A labeled title does not replace the initial work identity.
-                        if field != 'title':
-                            self._set(goal, field, value, evidence)
-                self._structured(goal, structured, evidence)
-                node['lastRole'], node['lastMessageId'] = role, message_id
-                goal['lastActivityAt'] = _now()
-            if isinstance(work, dict):
-                self._structured(goal, work, {'kind': 'structured_work', 'excerpt': _excerpt(work.get('evidence'), 400), 'session': dict(ref)})
-            prompt = conversation_state.get('prompt')
-            if node['phase'] == 'needs_input' and isinstance(prompt, dict):
-                reason = prompt.get('question') or prompt.get('title') or prompt.get('text')
-                if isinstance(reason, str) and reason.strip():
-                    self._set(goal, 'waitingReason', _excerpt(reason), {'kind': 'native_prompt', 'excerpt': _excerpt(reason, 400)})
-            result_text = node.get('lastFinal') or (node['lastAssistant'] if node.get('lastAssistantPhase') != 'commentary' else '')
-            result_id = node.get('lastFinalId') or node['lastAssistantId']
-            if node['phase'] in ('idle', 'done', 'closed') and node['lastRole'] == 'assistant' and result_text:
-                if goal['automation'].get('resultMessageId') != result_id or goal['latestResult'] != result_text:
-                    goal['latestResult'], goal['resultAt'] = result_text, _now()
-                    goal['automation']['resultMessageId'] = result_id
-            node['conversationDigest'] = digest
-            self._activity(data, goal)
-            self._save_changes(data, before, '새 대화의 요청·보고·결과 근거 반영')
-            return self._public(data)
-
-    def _structured(self, goal, work, evidence):
-        for field in TEXT_LIMITS:
-            if field in ('title', 'project') or not isinstance(work.get(field), str):
-                continue
-            self._set(goal, field, _excerpt(work[field], TEXT_LIMITS[field]), {**evidence, 'kind': 'structured_work'})
-        status = work.get('status')
-        if status == 'done' or work.get('completed') is True:
-            if goal['completionCriteria'] and goal['evidence']:
-                self._set(goal, 'status', 'done', {**evidence, 'kind': 'structured_completion'})
-        elif status in STATUSES and (status != 'waiting' or goal['waitingReason']):
-            self._set(goal, 'status', status, {**evidence, 'kind': 'structured_work'})
-
-    def update(self, goal_id, payload):
+    def archive(self, goal_id, archived, reason):
+        """Archive or restore one card. The user's choice survives every later sync."""
         self._id(goal_id)
-        allowed = FIELDS | {'revision', 'actor', 'reason', 'resetOverrides', 'action', 'targetId', 'targetRevision', 'session'}
-        if not isinstance(payload, dict) or set(payload) - allowed:
-            raise GoalError('작업 요청의 필드를 확인해 주세요.')
-        if type(payload.get('revision')) is not int:
-            raise GoalError('수정할 작업의 최신 버전이 필요합니다.', 'goal_revision_required')
-        actor = _actor(payload.get('actor', {'type': 'user', 'label': '사용자'}))
         with self._storage(write=True):
             data = self._read(); before = copy.deepcopy(data)
             goal = self._find(data, goal_id)
-            if goal['revision'] != payload['revision']:
-                raise GoalError('작업이 바뀌었습니다. 최신 내용을 확인해 주세요.', 'goal_conflict', 409, currentRevision=goal['revision'])
-            action = payload.get('action')
-            if action == 'merge':
-                self._id(payload.get('targetId'))
-                target = self._find(data, payload['targetId'])
-                if target['revision'] != payload.get('targetRevision'):
-                    raise GoalError('합칠 작업이 바뀌었습니다.', 'goal_conflict', 409, currentRevision=target['revision'])
-                if not self._merge(data, goal, target, explicit=True, relation={'kind': 'user_merge'}):
-                    raise GoalError('같은 작업이거나 연결 세션 한도를 넘었습니다.')
-                for node in data['sessions'].values():
-                    if node['goalId'] == target['id']:
-                        node['manualGroup'] = True
-                goal = target
-            elif action == 'split':
-                ref = _ref(payload.get('session'))
-                node = data['sessions'].get(_key(ref))
-                if node is None or node['goalId'] != goal_id or len(goal['sessions']) < 2:
-                    raise GoalError('이 작업에 연결된 세션을 선택해 주세요.')
-                segment = 'split-' + secrets.token_hex(8)
-                old_node = copy.deepcopy(node)
-                node, split = self._ensure(data, ref, {'title': goal['title']}, segment)
-                node.update({key: value for key, value in old_node.items() if key not in ('goalId', 'segment', 'manualGroup')})
-                node['manualGroup'] = True
-                goal['sessions'] = [link for link in goal['sessions'] if _key(link) != _key(ref)]
-                split['automation']['relation'] = {'kind': 'user_split', 'sourceWorkId': goal_id}
-                goal = split
-            elif action is not None:
-                raise GoalError('지원하지 않는 작업 변경입니다.')
-            reset = payload.get('resetOverrides', [])
-            if not isinstance(reset, list) or any(field not in FIELDS for field in reset):
-                raise GoalError('자동 갱신으로 되돌릴 필드를 확인해 주세요.')
-            goal['automation']['overrides'] = [field for field in goal['automation']['overrides'] if field not in reset]
-            for field in reset:
-                suggestion = goal['automation'].get('suggestions', {}).get(field)
-                if suggestion:
-                    goal[field] = copy.deepcopy(suggestion['value'])
-                    goal['automation']['fieldEvidence'][field] = copy.deepcopy(suggestion['evidence'])
-            for field in FIELDS & set(payload):
-                value = payload[field]
-                if field in TEXT_LIMITS:
-                    value = _text(value, TEXT_LIMITS[field], required=field == 'title')
-                elif field in ('pinned', 'archived'):
-                    if type(value) is not bool:
-                        raise GoalError('고정·보관 값을 확인해 주세요.')
-                elif field == 'status' and value not in STATUSES:
-                    raise GoalError('작업 상태를 확인해 주세요.')
-                elif field == 'sessions':
-                    # Membership changes need merge/split, not a dangling UI-only ref.
-                    if _sessions(value) != goal['sessions']:
-                        raise GoalError('세션 연결은 작업 합치기·분리하기로 변경해 주세요.')
-                if goal[field] != value:
-                    goal[field] = value
-                    if field not in goal['automation']['overrides']:
-                        goal['automation']['overrides'].append(field)
-                    goal['automation']['fieldEvidence'][field] = {'kind': 'user_correction', 'excerpt': str(value)[:400]}
-            # Explicit user completion is sufficient: no required registration form.
+            if goal['archived'] != archived:
+                goal['archived'] = archived
+                if 'archived' not in goal['automation']['overrides']:
+                    goal['automation']['overrides'].append('archived')
+                goal['automation']['fieldEvidence']['archived'] = {'kind': 'user_correction', 'excerpt': str(archived)}
             if goal['status'] == 'waiting' and not goal['waitingReason']:
                 goal['waitingReason'] = '사용자가 대기 상태로 변경했습니다.'
             self._activity(data, goal)
-            self._save_changes(data, before, _text(payload.get('reason', '사용자 작업 교정'), 2000, required=True), actor)
-            return {'goal': copy.deepcopy(goal)}
+            self._save_changes(data, before, reason, {'type': 'user', 'label': '사용자'})
 
     def link_sessions(self, source, target, *, actor_label='세션홀릭'):
         source, target = _ref(source), _ref(target)
@@ -657,6 +425,3 @@ class AutomaticWork(Goals):
                 self._activity(data, source_goal)
                 self._save_changes(data, before, '확인된 세션 인계 연결', {'type': 'agent', 'label': _text(actor_label, 120, required=True)})
             return int(changed)
-
-    def close(self):
-        """No background thread or external resource is owned by this store."""

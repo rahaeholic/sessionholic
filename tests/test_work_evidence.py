@@ -10,7 +10,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import collector
 import chat
 import server
-from automatic_work import AutomaticWork
 
 SID = '019aaaaa-0000-7000-8000-000000000005'
 REF = {'host': 'fixture', 'agent': 'codex', 'home': '.codex', 'id': SID}
@@ -87,16 +86,6 @@ class WorkEvidenceTest(unittest.TestCase):
                     {'id': 'turn-one', 'status': 'completed', 'items': [{'type': 'agentMessage', 'id': 'answer-one', 'text': '이전 결과'}]}]}})
                 self.assertEqual(result['phase'], expected)
                 self.assertEqual(result['messages'][0]['turnStatus'], 'completed')
-
-    def test_idle_read_does_not_complete_automatic_work(self):
-        result = self.read({'thread': {'id': SID, 'status': {'type': 'idle'}, 'turns': [
-            {'id': 'turn-one', 'status': 'completed', 'items': [{'type': 'agentMessage', 'id': 'answer-one', 'text': '완료했습니다.'}]}]}})
-        with tempfile.TemporaryDirectory() as temp:
-            work = AutomaticWork(temp)
-            goal = work.observe(REF, result)['goals'][0]
-            self.assertEqual(goal['latestResult'], '완료했습니다.')
-            self.assertEqual(goal['status'], 'review')
-            self.assertNotEqual(goal['status'], 'done')
 
     def test_chat_preserves_native_evidence_and_messages(self):
         with tempfile.TemporaryDirectory() as temp:

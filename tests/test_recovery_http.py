@@ -93,7 +93,7 @@ class RecoveryHttpTest(unittest.TestCase):
             return launch.recover_saved_session(args['source'], self.home)
         self.flow.transfers.rpc = rpc
         self.httpd = server.make_server('127.0.0.1', 0, self.board, 'fixture-recovery-token',
-            terminals=self.terms, workflow=self.flow, state_dir=self.state, push=False, automatic_work=False)
+            terminals=self.terms, workflow=self.flow, state_dir=self.state, push=False)
         self.thread = threading.Thread(target=self.httpd.serve_forever, kwargs={'poll_interval': .01}, daemon=True)
         self.thread.start()
         self.port = self.httpd.server_address[1]

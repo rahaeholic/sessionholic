@@ -155,7 +155,7 @@ class PromptReceiptsHttpTest(unittest.TestCase):
         requests = patch.object(server.Handler, 'log_request', lambda *_: None)
         requests.start(); self.addCleanup(requests.stop)
         self.httpd = server.make_server('127.0.0.1', 0, self.board, 'fixture-http-token',
-            terminals=self.terms, workflow=self.flow, state_dir=self.root, push=False, automatic_work=False)
+            terminals=self.terms, workflow=self.flow, state_dir=self.root, push=False)
         self.thread = threading.Thread(target=self.httpd.serve_forever, kwargs={'poll_interval': .01}, daemon=True)
         self.thread.start()
         self.addCleanup(self.close_server)

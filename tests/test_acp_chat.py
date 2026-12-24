@@ -19,9 +19,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import acp_chat  # noqa: E402
 import launch  # noqa: E402
 import server  # noqa: E402
-import test_goals_http  # noqa: E402
+import http_fixture  # noqa: E402
 
-setUpModule = test_goals_http.setUpModule
+setUpModule = http_fixture.setUpModule
 FAKE = Path(__file__).resolve().parent / "fake_acp_agent.py"
 LOCAL = {"name": "local", "label": "이 기기", "local": True, "python": "/usr/bin/python3", "ssh": None}
 SID = "0b5e7a52-3c1d-4e8f-9a2b-6c7d8e9f0a1b"

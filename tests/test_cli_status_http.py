@@ -3,17 +3,17 @@ from unittest.mock import Mock, patch
 import subprocess
 
 import unittest
-import test_goals_http
+import http_fixture
 import server
 
 
-setUpModule = test_goals_http.setUpModule
+setUpModule = http_fixture.setUpModule
 
 
 class CliStatusHTTPTest(unittest.TestCase):
-    setUpBase = test_goals_http.GoalsHTTPTest.setUp
-    tearDown = test_goals_http.GoalsHTTPTest.tearDown
-    request = test_goals_http.GoalsHTTPTest.request
+    setUpBase = http_fixture.BoardHTTPTest.setUp
+    tearDown = http_fixture.BoardHTTPTest.tearDown
+    request = http_fixture.BoardHTTPTest.request
     def setUp(self):
         self.setUpBase()
         self.monitor = SimpleNamespace(snapshot=Mock(return_value={'hosts': [], 'refreshing': False}))

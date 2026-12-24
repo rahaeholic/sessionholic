@@ -174,8 +174,6 @@ def main():
     make_server = fixture.server.make_server
 
     def seeded(*args, **kwargs):
-        # Configure the inert runner before the board's observer can start.
-        kwargs['automatic_work'] = False
         httpd = make_server(*args, **kwargs)
         fake = httpd.workflow.transfers.rpc.__self__
         httpd.bot_requests = SyntheticBotRequests(fake)
