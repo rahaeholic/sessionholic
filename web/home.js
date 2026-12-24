@@ -240,6 +240,8 @@
     const chip = usageAccountState(account, now)[0], reset = Date.parse(account.weekly?.resetsAt || "");
     const parts = [];
     if (["runout", "empty", "save", "gain"].includes(account.state) || account.status === "stale") parts.push(chip);
+    const first = usageFirst(account, now), told = usageDeadlines(state.usage).some((item) => item.alert && item.account === account.id && item.name === first?.name);
+    if (first && !told) parts.push([`${first.name} `, usageUntil(first.until, "만료", now)]);
     for (const item of usageDeadlines(state.usage)) if (item.alert && item.account === account.id) parts.push([`${usageDeadlineAction(item)}, `, usageUntil(Date.parse(item.until), "만료", now)]);
     for (const row of account.scoped || []) if (Number.isFinite(row.remaining)) parts.push(`${row.label} 몫 ${row.remaining}% 남음`);
     if (account.parts?.duet > 0) parts.push(`듀엣이 ${account.parts.duet}% 씀`);

@@ -45,7 +45,7 @@ function home({ sessions = [], windows = [], accounts, phone = false, post, sear
     card: (s) => { const row = el('div', 'card-row'); row.card = el('button', 'card'); row.card.append(el('span', 'card-title', s.title)); row.dataset.sessionKey = s.key; row.dataset.sourceKey = s.id; row.append(row.card); return row; },
     accountMark: () => el('span', 'account-mark'), sessionAccountMark: (s) => ({ text: `Claude ${s.account}`, known: true, agent: 'claude' }), writeAccountMark: (node, mark) => { node.textContent = mark.text; },
     updateCard() {}, cardBadge: () => ['열림'], cardLine: (text) => String(text || '').trim(), kstDayName: () => '오늘', kstDate: () => ({ time: '09:00', week: '일' }), ago: () => '방금',
-    usageAccountState: (a) => a.apiCredit ? [a.note || '구독 혜택', ''] : ({ runout: ['내일 소진 예상', 'red'], ok: ['여유', 'green'] })[a.state] || ['못 읽음', ''], openUsage: () => calls.push('usage'),
+    usageAccountState: (a) => a.apiCredit ? [a.note || '구독 혜택', ''] : ({ runout: ['내일 소진 예상', 'red'], ok: ['여유', 'green'], gain: ['먼저 쓰기', 'accent'] })[a.state] || ['못 읽음', ''], usageFirst: (a) => a.useFirst || null, openUsage: () => calls.push('usage'),
     usageDeadlines: (data) => data?.deadlines || [], USAGE_CREDIT_STATUS: { login_required: '로그인 필요' }, usageMoney: (value) => `US$${value}`, usageCreditLimit: (limit) => limit && { left: limit.limit - limit.used, passed: false, at: 1 },
     usageUntil: (at, word) => el('span', 'usage-until', `${word}까지 5시간 남음`), usageDeadlineAction: (item) => `지금 ${item.name} 쓰기`,
     phoneLayout: () => phone, selectedSession: () => undefined, networkOffline: () => false, sheet: (id) => ({ open: () => { $(id).open = true; } }), closeSheet: (id) => { $(id).open = false; },
@@ -176,6 +176,13 @@ test('기한이 급한 것은 그 계정 줄에도 짧게 나온다', () => {
   h.draw();
   assert.match(h.$('detail').textContent, /지금 쿠폰 쓰기, 만료까지 5시간 남음/);
   assert.doesNotMatch(h.$('detail').textContent, /먼 쿠폰/);
+});
+
+test('먼저 쓸 계정 줄에는 초기화권 기한이 한 번만 나온다', () => {
+  const first = { id: 'a', name: '가', kind: 'claude', state: 'gain', weekly: { remaining: 80 }, useFirst: { name: '쿠폰', until: 1 } };
+  const line = (deadlines) => { const h = home({ accounts: [first] }); h.state.usage.deadlines = deadlines; h.draw(); return h.$('detail').textContent; };
+  assert.match(line([]), /먼저 쓰기 · 쿠폰 만료까지 5시간 남음/);
+  assert.equal(line([{ account: 'a', alert: 'remind', name: '쿠폰', until: '2026-12-25T16:59:00+09:00' }]).match(/쿠폰/g).length, 1);
 });
 
 test('작업을 열면 사용량이 목록 아래로 가고, 처음 읽은 사용량은 바로 나타난다', () => {

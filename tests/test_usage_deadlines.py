@@ -64,6 +64,36 @@ class Deadlines(unittest.TestCase):
         self.assertEqual(names(('2026-12-22T01:00:00', 4), ('2026-12-22T01:10:00', 100)), kept, 'before it was counted')
         self.assertIsNone(ud.entry({**WEEKLY, 'limit': 'weekly'}), 'needs to say when it was counted')
 
+    def screen(self, now, items, left=89, rows=(), status='ready', read='2026-12-24T14:00:00', state='save', resets='2026-12-30T23:00:00Z'):
+        """What one card says with these resets read from its screen."""
+        card = {'id': 'a', 'name': 'A', 'status': status, 'credits': None, 'state': state, 'runsOutAt': None,
+                'weekly': {'remaining': left, 'resetsAt': resets}, 'freeCredit': {'at': at(read), 'screen': {'resets': items}}}
+        seen = [{'at': at(when), 'weekly': value, 'reset': at('2026-12-31T08:00:00')} for when, value in rows]
+        out = ud.public(ud.with_screen([], [card]), [card], at(now), {'a': seen})
+        ud.first([card], out, at(now))
+        return card['state'], (card.get('useFirst') or {}).get('until')
+
+    def test_a_reset_that_ends_before_the_limits_own_goes_first(self):
+        end = '2026-12-25T16:59:00+09:00'
+        weekly, whole, fable = ({'type': kind, 'count': 1, 'until': end} for kind in ('weekly', 'all', 'fable'))
+        now = '2026-12-24T14:15:00'
+        self.assertEqual(self.screen(now, [weekly]), ('gain', end))
+        self.assertEqual(self.screen(now, [whole], state='runout'), ('gain', end), 'running out before it is the point')
+        self.assertEqual(self.screen(now, [fable]), ('save', None), 'one model only')
+        self.assertEqual(self.screen(now, []), ('save', None), 'used, and read since')
+        self.assertEqual(self.screen('2026-12-25T16:59:00', [weekly]), ('save', None), 'over')
+        self.assertEqual(self.screen(now, [weekly], resets='2026-12-25T01:00:00Z'), ('save', None), 'its own reset comes first')
+        self.assertEqual(self.screen(now, [weekly], left=0, state='empty'), ('empty', None))
+        self.assertEqual(self.screen(now, [weekly], status='stale', state=None), (None, None))
+        self.assertEqual(self.screen(now, [weekly], read='2026-12-22T01:00:00'), ('gain', end), 'an old read stands until it ends')
+
+    def test_a_pressed_reset_is_gone_before_the_screen_is_read_again(self):
+        weekly = {'type': 'weekly', 'count': 1, 'until': '2026-12-25T16:59:00+09:00'}
+        now, before = '2026-12-24T14:15:00', ('2026-12-24T14:05:00', 60)
+        self.assertEqual(self.screen(now, [weekly], rows=(before, ('2026-12-24T14:10:00', 100))), ('save', None))
+        self.assertEqual(self.screen(now, [weekly], rows=(before, ('2026-12-24T14:10:00', 62)))[0], 'gain', 'rounding')
+        self.assertEqual(self.screen(now, [weekly], rows=(before, ('2026-12-24T14:10:00', 100)), read='2026-12-24T14:12:00')[0], 'gain', 'the later read knows')
+
     def test_over_or_used_up_is_gone(self):
         self.assertEqual([row['name'] for row in self.show('2026-12-25T16:59:00')], ['무료 크레딧', '먼 쿠폰'])
         self.assertEqual([row['name'] for row in self.show('2027-01-01T00:00:00')], ['먼 쿠폰'])

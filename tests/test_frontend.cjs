@@ -7022,6 +7022,15 @@ test('a guessed run-out is told roughly, and an earlier record keeps its own dat
   assert.equal(text('여유가 더 많아요.'), '여유가 더 많아요.');
 });
 
+test('an account whose reset to press ends first says to use it first, until then', () => {
+  const c = client(undefined, noChatTimers), now = Date.parse('2026-12-24T14:15:00+09:00');
+  const card = { kind: 'claude', status: 'ready', weekly: { remaining: 89 }, state: 'gain', useFirst: { name: '주간 초기화 쿠폰', until: '2026-12-25T16:59:00+09:00' } };
+  assert.equal(c.usageAccountState(card, now)[0], '먼저 쓰기');
+  assert.equal(c.usageAccountState(card, Date.parse('2026-12-25T17:00:00+09:00'))[0], '오늘 쓰면 이득');
+  assert.equal(c.usageAccountState({ ...card, useFirst: undefined }, now)[0], '오늘 쓰면 이득');
+  assert.equal(c.usageAccountState({ ...card, status: 'stale', state: null }, now)[0], '이전 값');
+});
+
 test('the time left runs down on an open screen, and a passed one is drawn again once', () => {
   const c = client(undefined, noChatTimers), now = Date.parse('2026-12-24T07:00:00+09:00');
   const text = () => textOf(nodes[0]).replace(/ +/g, ' ');

@@ -2578,6 +2578,11 @@ function usageDatesText(text, writtenAt) {
     return Number.isFinite(at) ? usageMoment(at - 9 * 3600000, writtenAt) : whole;
   });
 }
+// A reset to press that ends before the weekly limit's own (usage_deadlines.py `first`): what is left goes first.
+function usageFirst(account, now) {
+  const until = account.state === "gain" ? Date.parse(account.useFirst?.until || "") : NaN;
+  return until > now ? { name: account.useFirst.name, until } : null;
+}
 function usageAccountState(account, now) {
   if (account.apiCredit) return [account.apiCredit.old ? "이전 값" : account.note || "구독 혜택", account.apiCredit.old ? "orange" : ""];
   if (account.kind === "api") return ["종량제", ""];
@@ -2590,6 +2595,7 @@ function usageAccountState(account, now) {
     const out = account.runsOutAt * 1000, [left, when] = usageRunout(out, now);
     return kstDate(out).day - kstDate(now).day > 1 ? ["아껴 쓰기", "orange"] : [`${left} 소진 예상${when && ` ${when}`}`, "red"];
   }
+  if (usageFirst(account, now)) return ["먼저 쓰기", "accent"];
   return { empty: ["다 썼어요", "red"], gain: ["오늘 쓰면 이득", "accent"], save: ["아껴 쓰기", "orange"], ok: ["여유", "green"] }[account.state] || ["", ""];
 }
 function usageAlert(alert, account, now) {
@@ -2599,6 +2605,10 @@ function usageAlert(alert, account, now) {
     const [left, when] = Number.isFinite(account.runsOutAt) ? usageRunout(account.runsOutAt * 1000, now) : ["초기화 전에", ""];
     line.append(el("strong", null, `${account.name}: 이 속도면 ${left} 바닥나요.${when && ` ${when}`}`),
       " ", el("span", null, `${usageMoment(pace.since * 1000, now)}에 ${Math.round(pace.from)}%였는데 지금 ${account.weekly.remaining}%예요. `), usageUntil(reset, "초기화", now));
+  } else if (usageFirst(account, now)) {
+    const first = usageFirst(account, now), head = el("strong", null, `${account.name} 먼저 쓰기: ${account.weekly.remaining}% 남음 · `);
+    head.append(`${first.name} `, usageUntil(first.until, "만료", now));
+    line.append(head, " ", el("span", null, "쿠폰을 누르면 100%로 다시 차니 그 전에 쓸수록 이득이에요."));
   } else {
     const head = el("strong", null, `${account.name}: ${account.weekly.remaining}% 남음 · `);
     head.append(usageUntil(reset, "초기화", now));

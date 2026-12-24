@@ -10,7 +10,12 @@ answer, so an entry that was used is taken out without a restart:
 or spends anything. `alert` is "now" when the weekly limit is under `useBelow` percent and "remind"
 from `remindFrom` on, or in a reset's last day without one. An entry is gone once `until` passes, or
 with nothing left. A `limit: "weekly"` reset counts as used when the card's recorded weekly value
-rose by more than USED_JUMP after `countedAt` and before the limit's own reset time.
+rose by more than USED_JUMP after `countedAt` and before the limit's own reset time. One read from
+the account's screen counts as used on any clear rise (SCREEN_JUMP) after that read, until the next
+read says; an older read still stands until then, as an unused reset is lost at `until`.
+
+`first` marks a card whose weekly limit such a reset would refill, ending before the limit's own
+reset: pressing it overwrites what is left, so that is worth using up first.
 """
 from datetime import datetime, timedelta, timezone
 import json
@@ -20,6 +25,7 @@ KST = timezone(timedelta(hours=9))
 SOON = 14 * 86400
 LAST_DAY = timedelta(days=1)
 USED_JUMP = 60
+SCREEN_JUMP = 5
 FIELDS = {"account", "kind", "name", "until", "count", "useBelow", "remindFrom", "note", "limit", "countedAt"}
 
 
@@ -53,10 +59,30 @@ def entry(row):
     return {**row, **times}
 
 
-def used(rows, since):
+def used(rows, since, jump=USED_JUMP):
     """How often the weekly value jumped up other than at its own reset (usage history rows)."""
-    return sum(after["at"] > since and after["weekly"] - before["weekly"] > USED_JUMP
+    return sum(after["at"] > since and after["weekly"] - before["weekly"] > jump
                and bool(before.get("reset")) and after["at"] < before["reset"] - 600 for before, after in zip(rows, rows[1:]))
+
+
+def refills_weekly(row):
+    """Whether pressing this reset fills the whole weekly limit (not one model's share of it)."""
+    if row["kind"] != "reset":
+        return False
+    kind = row.get("resetType") or row.get("limit")
+    return kind in ("weekly", "all") if kind else "페이블" not in row["name"] and any(word in row["name"] for word in ("주간", "전체"))
+
+
+def first(accounts, rows, now):
+    """Set `useFirst` and the state "gain" on each card with such a reset (rows as `public` gives them)."""
+    for card in accounts:
+        weekly = card.get("weekly") or {}
+        reset = _time(weekly.get("resetsAt"))
+        if card["status"] != "ready" or not weekly.get("remaining") or not reset or reset.timestamp() <= now:
+            continue
+        row = next((r for r in rows if r["account"] == card["id"] and refills_weekly(r) and now < _time(r["until"]).timestamp() < reset.timestamp()), None)
+        if row:
+            card.update(state="gain", runsOutAt=None, useFirst={"name": row["name"], "until": row["until"]})
 
 
 def load(path):
@@ -121,6 +147,8 @@ def public(entries, accounts, now, history=None):
         count = row.get("count", 0)
         if row.get("limit"):
             count = max(0, count - used((history or {}).get(row["account"], []), row["countedAt"].timestamp()))
+        elif row.get("source") == "screen" and refills_weekly(row):
+            count = max(0, count - used((history or {}).get(row["account"], []), _time(row["screenAt"]).timestamp(), SCREEN_JUMP))
         left = f"{count}개" if row["kind"] == "reset" else row.get("balance", card.get("credits"))
         if left in ("0개", "0"):
             continue

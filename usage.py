@@ -248,12 +248,14 @@ class UsageMeter:
                     if reader and account["id"] == reader.account:
                         from usage_credit import attach
                         attach(account, reader.public(account["weekly"] if account["status"] == "ready" else None))
-            result.update(accounts=accounts, alerts=self.alerts(accounts), routes=self.routes())
             if self.deadlines_file:
                 import usage_deadlines
                 entries, whole = usage_deadlines.load(self.deadlines_file)
                 entries = usage_deadlines.with_screen(entries, accounts)
-                result.update(deadlines=usage_deadlines.public(entries, accounts, self.clock(), self.history), deadlinesReadable=whole)
+                rows = usage_deadlines.public(entries, accounts, self.clock(), self.history)
+                usage_deadlines.first(accounts, rows, self.clock())
+                result.update(deadlines=rows, deadlinesReadable=whole)
+            result.update(accounts=accounts, alerts=self.alerts(accounts), routes=self.routes())
         return result
 
     def run_helper(self, argv):
@@ -487,7 +489,8 @@ class UsageMeter:
     def alerts(accounts):
         """At most two: the first to run out before its reset, then plenty left just before one."""
         out = sorted((a for a in accounts if a["state"] == "runout"), key=lambda a: a["runsOutAt"])
-        out += sorted((a for a in accounts if a["state"] == "gain"), key=lambda a: a["weekly"]["resetsAt"])
+        out += sorted((a for a in accounts if a["state"] == "gain"),
+                      key=lambda a: (epoch((a.get("useFirst") or {}).get("until") or a["weekly"]["resetsAt"]) or 0, -a["weekly"].get("remaining", 0)))
         # One of each kind before a second of the same.
         kinds = [next((a for a in out if a["state"] == kind), None) for kind in ("runout", "gain")]
         first = [a for a in kinds if a]

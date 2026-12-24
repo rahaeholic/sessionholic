@@ -389,6 +389,8 @@ class AccountCards(unittest.TestCase):
         row = lambda i, state, out=None, reset='2027-01-01': {'id': i, 'state': state, 'runsOutAt': out, 'weekly': {'resetsAt': reset}}
         alerts = UsageMeter.alerts([row('a', 'runout', 9), row('b', 'gain'), row('c', 'runout', 5), row('d', 'ok')])
         self.assertEqual(alerts, [{'id': 'c', 'kind': 'runout'}, {'id': 'b', 'kind': 'gain'}])
+        first = {**row('e', 'gain', reset='2027-01-05'), 'useFirst': {'name': 'r', 'until': '2026-12-25T16:59:00+09:00'}}
+        self.assertEqual(UsageMeter.alerts([row('b', 'gain'), first])[0]['id'], 'e', 'a reset that ends sooner than any limit')
 
     def test_history_is_private_kept_across_restarts_and_never_repeats_a_cached_reading(self):
         with tempfile.TemporaryDirectory() as folder:
